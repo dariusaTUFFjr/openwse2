@@ -54,6 +54,18 @@ Confirmed in the code (sizes not measured):
 
 ### PanVK frame rate
 - User-reported: ~5–10 FPS on PanVK (in chat; not in a log yet).
+- **Measured in a field battle (2026-11-29, HUD screenshots, same village scene):**
+
+  | Driver | FPS | Frame | Game CPU (`cpu_ms`) | GPU (`gpu_ms`) | Inside `present()` | Scale |
+  |---|---|---|---|---|---|---|
+  | System Vulkan (swapchain) | 57.7 | 17.3 ms | 15.5 ms | 16.4 ms | ~1.8 ms | 50% |
+  | PanVK FristOneRR (CPU copy) | 26.8 | 37.3 ms | 14.8 ms | 11.3 ms | **~22.5 ms** | 75% |
+
+  `cpu_ms` is the game thread's work from the end of one `present()` to the next
+  (`d3d9_vulkan.cpp`, `reported_cpu_ms`), so the rest of the frame is spent inside `present()`. On
+  PanVK that is ~22 ms per frame, more than the GPU's 11.3 ms: the CPU copy into the window, on the
+  game thread. PanVK's GPU drew 2.25× the pixels of System Vulkan (75% against 50%) in less time.
+  Single readings of different moments; Warband's own counter showed 40 and 26.
 - PanVK presents through the CPU copy (`native_window_cpu_fallback(ANativeWindow_lock)`): the probe reports
   `swapchain=no`, `ahb=yes`, and the zero-copy path is off by default.
 - **The zero-copy path is off on purpose.** On the user's Reno 11 it drew grey static and stalled the whole
@@ -102,6 +114,11 @@ The `fps:` report line already has `cpu_ms`, `gpu_ms` (Vulkan timestamps), `scal
   Write it with a flush, so a run killed by `lmkd` still has its last line.
 - **M2. Present wait.** Time spent in `ANativeWindow_lock` + copy + `unlockAndPost` per frame on the CPU-copy
   path, and the time the game thread waited for `api_mutex`.
+  **Done (2026-11-29, not yet run on the phone):** the `fps:` line now has `present_ms` (inside
+  `present()`), `fence_ms` (of which waiting for the previous frame's GPU work) and, on the CPU-copy
+  path, `shown` (frames written to the window per second), `win_lock_ms`, `win_copy_ms`,
+  `win_post_ms` and `present_thread`; the HUD adds `/P:<present_ms>` and "shown N" when fewer
+  frames reach the window than the game draws. Not done: the `api_mutex` wait.
 - **M3. Call counts.** COM calls per frame (total and the top 10 methods) and imports per frame, logged next
   to `fps:`. Counting is one relaxed atomic add per call in the shim; no change to `runtime.h`.
 
@@ -159,8 +176,15 @@ pass and the battle `cpu_ms` drops in a phone report with the same scene.
 - **Touch overlay pass** (`d3d9_vulkan.cpp:3324-3355`): draw the overlay inside the last scene pass when no
   post-FX pass (FXAA / EASU / RCAS / menu zoom) runs, instead of a separate full-screen `LOAD_OP_LOAD` pass.
   *Worth it if* `gpu_ms` is the bottleneck.
-- **CPU-copy present:** if M2 shows the game waiting on `ANativeWindow_lock`, move the window copy off the
-  game thread (a present thread that owns the window, reading the finished readback buffers).
+- **CPU-copy present: done (2026-11-29, not yet run on the phone).** The battle reading above showed
+  ~22 ms per frame inside `present()` on PanVK. The window copy now runs on a presenter thread
+  (`wse/platform/frame_presenter.h`: three readback buffers, only the newest finished frame is
+  shown, a window change waits for a copy in progress), so the game thread goes on with the next
+  frame. `VulkanD3d9Config::cpu_present_thread` (on) turns it off. Also fixed: a frame counted as
+  finished when a mid-frame flush of the same frame number had finished, so the window (and the
+  zero-copy path) could read a readback the GPU was still writing; frames are now keyed by a
+  per-submit serial. *Done when* a PanVK battle report shows `present_ms` near `fence_ms` and the
+  frame time near `max(cpu_ms, gpu_ms)`, with `shown` close to the FPS.
 - **Zero-copy on PanVK:** stays off. Turning it on again needs a fix for the static and the stall first (e.g.
   gralloc usage flags that rule out AFBC, explicit release fences); test it behind the existing switch.
 

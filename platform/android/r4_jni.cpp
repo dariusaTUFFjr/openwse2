@@ -914,6 +914,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 if (ft.gpu_ms >= 0.0) {
                     line += " gpu_ms=" + format_fixed1(ft.gpu_ms);
                 }
+                // Where present() itself spends the frame (averaged over ~0.5 s).
+                line += " present_ms=" + format_fixed1(ft.present_ms) + " fence_ms=" + format_fixed1(ft.fence_wait_ms);
+                if (ft.shown_fps >= 0.0) {  // CPU copy into the window
+                    line += " shown=" + format_fixed1(ft.shown_fps) + " win_lock_ms=" + format_fixed1(ft.window_lock_ms) +
+                            " win_copy_ms=" + format_fixed1(ft.window_copy_ms) +
+                            " win_post_ms=" + format_fixed1(ft.window_post_ms) +
+                            " present_thread=" + (ft.present_thread ? "1" : "0");
+                }
                 line += " thermal=" + std::string(wse::platform::thermal_status_name(ft.thermal));
             }
             line += " path=" + std::string(present_path) + "\n";
@@ -970,6 +978,12 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 }
                 if (ft.gpu_ms >= 0.0) {
                     pill += "/G:" + format_fixed1(ft.gpu_ms) + "ms";
+                }
+                pill += "/P:" + format_fixed1(ft.present_ms) + "ms";  // inside present()
+                // With the present thread, frames the window could not take in time are skipped:
+                // say how many reach the screen when that differs from the game's frame rate.
+                if (ft.shown_fps >= 0.0 && ft.shown_fps < inst_fps - 1.0) {
+                    pill += " · shown " + format_fixed1(ft.shown_fps);
                 }
                 if (ft.render_scale < 0.995F) {
                     pill += " · " + std::to_string(static_cast<int>(std::lround(ft.render_scale * 100.0F))) + "%";

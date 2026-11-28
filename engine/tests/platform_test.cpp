@@ -44,6 +44,7 @@
 #include "wse/platform/clock.h"
 #include "wse/platform/log.h"
 #include "wse/platform/driver_package.h"
+#include "wse/platform/frame_presenter.h"
 #include "wse/platform/input.h"
 #include "wse/platform/performance.h"
 #include "wse/platform/rhi.h"
@@ -3551,6 +3552,117 @@ void test_r5a_vulkan_d3d9_backend() {
     }
 }
 
+// The CPU-copy presenter's frame hand-off (`wse/platform/frame_presenter.h`).
+void test_frame_presenter() {
+    using wse::platform::FrameMailbox;
+    using wse::platform::FramePresenter;
+    using State = FrameMailbox::State;
+    int target = 0;
+    {
+        FrameMailbox box(3);
+        FrameMailbox::Job j;
+        expect(!box.try_take(j), "mailbox: nothing to show at first");
+        const std::size_t a = box.acquire();
+        expect(a == 0U, "mailbox: the first free buffer");
+        box.submitted(a, 5, 64, 32, &target, 1);
+        expect(box.state(a) == State::gpu, "mailbox: a submitted frame is the GPU's");
+        expect(box.acquire() == 1U, "mailbox: an in-flight buffer is not handed out again");
+        box.completed(4);
+        expect(!box.try_take(j), "mailbox: a frame is not shown before its own submit has finished");
+        box.completed(5);
+        expect(box.state(a) == State::ready, "mailbox: its submit finished, it can be shown");
+        expect(box.try_take(j) && j.index == a && j.frame == 5 && j.width == 64 && j.height == 32 &&
+                   j.target == &target && j.epoch == 1,
+               "mailbox: the job carries what was submitted");
+        expect(box.state(a) == State::presenting, "mailbox: taken frames are being shown");
+        box.done(a, true);
+        expect(box.state(a) == State::free && box.counters().shown == 1, "mailbox: a shown frame frees its buffer");
+    }
+    {
+        FrameMailbox box(3);
+        box.submitted(0, 1, 8, 8, &target, 1);
+        box.submitted(1, 2, 8, 8, &target, 1);
+        box.completed(2);
+        expect(box.state(0) == State::free && box.state(1) == State::ready, "mailbox: only the newest finished frame waits");
+        box.submitted(0, 3, 8, 8, &target, 1);
+        box.completed(3);
+        expect(box.state(1) == State::free && box.state(0) == State::ready, "mailbox: a newer frame replaces the waiting one");
+        expect(box.counters().dropped == 2, "mailbox: replaced frames are counted as dropped");
+    }
+    {
+        // No free buffer: the waiting frame is taken back; with none waiting either, nothing.
+        FrameMailbox box(3);
+        FrameMailbox::Job j;
+        box.submitted(0, 1, 8, 8, &target, 1);
+        box.completed(1);
+        expect(box.try_take(j) && j.index == 0, "mailbox: buffer 0 is being shown");
+        box.submitted(1, 2, 8, 8, &target, 1);
+        box.submitted(2, 3, 8, 8, &target, 1);
+        box.completed(3);  // 2 waits, 1 dropped
+        box.submitted(1, 4, 8, 8, &target, 1);
+        expect(box.acquire() == 2U && box.state(2) == State::free, "mailbox: a waiting frame is taken back when no buffer is free");
+        box.submitted(2, 5, 8, 8, &target, 1);
+        expect(box.acquire() == FrameMailbox::npos, "mailbox: nothing when every buffer is in flight or being shown");
+        box.done(0, false);
+        expect(box.acquire() == 0U && box.counters().failed == 1, "mailbox: a failed show still frees its buffer");
+        box.quiesce(true);
+        expect(box.state(1) == State::free && box.state(2) == State::free, "mailbox: quiesce forgets in-flight frames when asked");
+    }
+    {
+        // quiesce() waits for a frame being shown, and the presenter shows frames in order.
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+        std::mutex seen_m;
+        std::vector<std::uint64_t> seen;
+        FramePresenter p(3, [&](const FrameMailbox::Job& j) {
+            {
+                const std::lock_guard<std::mutex> lock(seen_m);
+                seen.push_back(j.frame);
+            }
+            entered.store(true);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return true;
+        });
+        FrameMailbox& box = p.mailbox();
+        box.submitted(box.acquire(), 1, 8, 8, &target, 1);
+        box.completed(1);
+        for (int i = 0; i < 2000 && !entered.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        expect(entered.load(), "presenter: the thread takes a finished frame");
+        std::atomic<bool> quiesced{false};
+        std::thread q([&] {
+            box.quiesce(false);
+            quiesced.store(true);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        expect(!quiesced.load(), "presenter: quiesce waits while a frame is being shown");
+        release.store(true);
+        q.join();
+        expect(quiesced.load() && box.state(0) == State::free, "presenter: quiesce returns once the frame is shown");
+        // Many frames, faster than they are shown: every one is shown or dropped, in order.
+        for (std::uint64_t f = 2; f <= 200; ++f) {
+            const std::size_t i = box.acquire();
+            if (i == FrameMailbox::npos) continue;
+            box.submitted(i, f, 8, 8, &target, 1);
+            box.completed(f);
+        }
+        for (int i = 0; i < 2000; ++i) {
+            if (box.counters().shown + box.counters().dropped >= box.counters().submitted) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const FrameMailbox::Counters c = box.counters();
+        expect(c.shown + c.dropped == c.submitted, "presenter: every submitted frame is shown or dropped");
+        const std::lock_guard<std::mutex> lock(seen_m);
+        bool increasing = !seen.empty() && seen.back() == 200;
+        for (std::size_t i = 1; i < seen.size(); ++i) increasing = increasing && seen[i] > seen[i - 1];
+        expect(increasing, "presenter: frames are shown oldest first and the last one is the newest");
+    }
+    {
+        // Stopping with a frame waiting returns at once (the destructor joins the thread).
+        FramePresenter p(3, [](const FrameMailbox::Job&) { return true; });
+        p.mailbox().submitted(0, 1, 8, 8, &target, 1);
+    }
+}
+
 void test_r5b_caching_vfs_and_stamps() {
     using namespace wse::platform;
     namespace fs = std::filesystem;
@@ -3914,6 +4026,7 @@ int run_platform_suite(const char* fixture_path) {
     test_p4_vulkan_gpu_rendering();
     test_r5a_vulkan_d3d9_backend();
     test_r5b_caching_vfs_and_stamps();
+    test_frame_presenter();
     if (failures != 0) {
         std::printf("platform tests: FAIL (%d)\n", failures);
         return 1;

@@ -73,6 +73,10 @@ struct VulkanD3d9Config {
     // reference phone (Mali-G68, PanVK FristOneRR v3.7.0) the zero-copy AHardwareBuffer path drew
     // grey static and stalled the GPU for seconds per frame (2026-11-22).
     bool custom_driver_shared_buffers = false;
+    // The CPU copy into the window runs on its own thread, so the game thread goes on with the
+    // next frame meanwhile (on the reference phone that copy took the game thread ~22 ms per
+    // frame on PanVK, 2026-11-29). Off: the game thread copies at the end of `present()`.
+    bool cpu_present_thread = true;
     // Optional callback invoked once per presented frame (outside internal locks).
     std::function<void(std::uint64_t frame, double inst_fps, double avg_fps,
                        std::string_view presentation_path)>
@@ -170,6 +174,16 @@ public:
         double gpu_ms = -1.0;  // <0 when VkQueryPool timestamps are unavailable
         float render_scale = 1.0F;
         ThermalStatus thermal = ThermalStatus::None;
+        // Where `present()`'s own time goes, averaged over the last FPS window (~0.5 s). The frame
+        // time is about `cpu_ms + present_ms`.
+        double present_ms = 0.0;     // wall time inside present()
+        double fence_wait_ms = 0.0;  // of which: waiting for the previous frame's GPU work
+        // CPU-copy presentation only (<0 on other paths): per window write, wherever it ran.
+        double window_lock_ms = -1.0;  // ANativeWindow_lock (waiting for a free window buffer)
+        double window_copy_ms = -1.0;  // invalidating the readback and copying it into the window
+        double window_post_ms = -1.0;  // ANativeWindow_unlockAndPost
+        double shown_fps = -1.0;       // frames written to the window per second
+        bool present_thread = false;   // the window copy runs on the presenter thread
     };
     [[nodiscard]] FrameTimings last_frame_timings() const noexcept;
     struct DrawStats {
