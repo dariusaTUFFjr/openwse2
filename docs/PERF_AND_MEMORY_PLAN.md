@@ -1,78 +1,199 @@
-# Engine Performance, Memory & PanVK Diagnostic Plan
+# Engine Performance, Memory & PanVK Plan
 
-This document captures the root-cause findings and prioritized engineering roadmap for:
-1. Heavy-module mid-loading OOM kills (e.g. `Paradigm Chronotest`),
-2. Low FPS (~5–10 FPS) on direct-ICD PanVK (`Mali-G68 MC4`), and
-3. Genuine CPU, D3D9 shim, Vulkan renderer, and LLVM recompiler performance improvements.
+Scope:
+1. Heavy modules killed mid-load (e.g. `Paradigm Chronotest`, out of memory),
+2. Low FPS on PanVK (`Mali-G68 MC4`, direct ICD), and
+3. CPU, D3D9 shim, Vulkan renderer and translator costs.
 
----
+Revised 2026-11-29 after a review against the code (first version: `e5e1a74`). Every number below is
+labelled with where it comes from; "not measured" means nobody has a log line for it yet.
 
-## 1. Heavy-Mod Mid-Loading OOM Root Causes
+**Translator fingerprint.** The translated-code cache is keyed by `WSE_LIFTER_SOURCES_HASH`, a hash of the
+files in `_wse_lifter_sources` (`CMakeLists.txt:671-679`). That list includes
+`engine/include/wse/recomp/runtime.h` and `engine/src/recomp/r4_startup.cpp`, so any edit to either one,
+even a comment, makes every prepared cache stale. The LLVM optimization level is also part of each cache key
+(`r4_startup.cpp:303-305`), so changing a default level makes the cache miss too, without changing the
+fingerprint. Current fingerprint on `main`: `8fc568bc7e9567fd`.
 
-When loading large modules (e.g. 500+ MiB of module assets on top of ~362 MiB of translated `.so` code), Android's `lmkd` (Low Memory Killer) can terminate the process mid-load without triggering `on_signal` or `on_fault` in `engine/src/recomp/r4_startup.cpp` (evidenced by mid-line log truncation right as `D3DXCreateTextureFromFileExA` ramps up).
-
-Four concrete memory-bloat bugs in the engine and Vulkan backend drive peak RSS far higher than necessary:
-
-1. **3× Static Vertex/Index Buffer Duplication:**
-   - `engine/include/wse/recomp/shim_d3d9.h:670-675` allocates `Obj::memory[0]` on `Lock()` and retains it permanently after `Unlock()`.
-   - `platform/vulkan/d3d9_vulkan.cpp:5861-5875` keeps a second permanent CPU copy in `BufferObj::shadow` even after `upload_static_buffer()` completes.
-   - `platform/vulkan/d3d9_vulkan.cpp:5152-5168` allocates the `DEVICE_LOCAL` `vk_buf` (which shares physical system RAM on unified-memory mobile SoCs).
-   - Large BRF mesh packs therefore consume ~3× their actual size in RAM.
-2. **Unbounded Staging Ring Retention:**
-   - `stage_ring` (`platform/vulkan/d3d9_vulkan.cpp:2689-2709`) grows up to `64 MiB` per frame-in-flight slot (`2 × 64 MiB = 128 MiB`) during asset loading bursts and never shrinks back down afterward.
-3. **Retained CPU Texture Copies:**
-   - Locked textures retain their CPU buffer in `Obj::memory` (`engine/include/wse/recomp/shim_d3d9.h:1768-1778`) even after GPU upload.
-4. **Resident Startup Buffers & Duplicate PDB Symbol Tables:**
-   - `platform/android/r4_jni.cpp:584-586` keeps raw `o.exe`, `o.lua`, and `o.pdb` file buffers alive for the entire process lifetime.
-   - `engine/src/recomp/r4_startup.cpp:1063-1070` (`g_pdb_syms`) and `engine/src/recomp/r4_startup.cpp:1315-1320` (`names`) build two separate full copies of all 23,137 PDB symbol entries.
+| Phase | Files it may touch | Cache |
+|---|---|---|
+| 0 Measure | `r4_jni.cpp`, `shim_d3d9.h`, `d3d9_vulkan.{h,cpp}` | kept |
+| 1 APK-only fixes | `shim_d3d9.h`, `d3d9_vulkan.{h,cpp}`, `r4_jni.cpp` | kept |
+| 2 One rebuild | `runtime.h`, `r4_startup.cpp`, `lift_r1*.cpp`, opt-level defaults | rebuilt once |
 
 ---
 
-## 2. PanVK Low-FPS Diagnosis (`Mali-G68 MC4`)
+## 1. What is known
 
-Probing direct-ICD PanVK reports `swapchain=no`, `ahb=yes`.
+### Out of memory while loading heavy modules
+- `lmkd` kills with `SIGKILL`, which no handler sees, so `on_signal` / `on_fault` in `r4_startup.cpp` never
+  run. The report log stops mid-line while `D3DXCreateTextureFromFileExA` calls ramp up
+  (`Paradigm Chronotest` run).
+- Peak memory on the R4 phone run (Native, menu): 812 MiB (`STATUS.md:176`). No breakdown by kind exists yet.
+- The ~362 MiB of translated code is loaded from `.so` files: its pages are file-backed and clean, so the
+  kernel can drop and re-read them. It does not press on memory the way the game's own allocations do.
+  Anonymous memory (`RssAnon`) is the number that matters for `lmkd`.
 
-- In `platform/vulkan/d3d9_vulkan.cpp:1793-1821` (`setup_android_presentation_locked`), Tier 2 zero-copy presentation (`AHardwareBuffer + ASurfaceControl`) is opt-in and defaults to `custom_driver_shared_buffers = false`.
-- Consequently, PanVK silently falls back to Tier 3 `native_window_cpu_fallback(ANativeWindow_lock)` (`platform/vulkan/d3d9_vulkan.cpp:2285-2346`).
-- Every frame performs a full-resolution (`2412×1080` RGBA8 ≈ 10.4 MB/frame) GPU→CPU readback (`vkCmdCopyImageToBuffer`), memory invalidation, and CPU `memcpy` into `ANativeWindow_lock`, stalling the pipeline and capping throughput to ~5–10 FPS.
-- Enabling Tier 2 (`AHardwareBuffer + ASurfaceControl`) eliminates the per-frame CPU readback; ARM System Vulkan (`49.1.0`) uses Tier 1 native `android_surface_wsi(swapchain)`.
+Confirmed in the code (sizes not measured):
+
+1. **Static vertex/index buffers are held three times.** The shim's copy that `Lock` hands the game
+   (`Obj::memory[0]`, allocated on first lock, `shim_d3d9.h:670-675`), the Vulkan backend's copy
+   (`BufferObj::shadow`, `d3d9_vulkan.cpp:5861-5875`), and the `DEVICE_LOCAL` `VkBuffer`
+   (`d3d9_vulkan.cpp:5152-5168`), which on a phone also sits in system RAM.
+2. **The staging ring never shrinks.** `stage_bytes` (`d3d9_vulkan.cpp:2689-2709`) doubles the ring until it
+   reaches 64 MiB per frame slot (2 slots, so up to 128 MiB of host-visible memory) and keeps it for the rest
+   of the run.
+3. **Textures the game locks keep their CPU copy** in `Obj::memory` (`shim_d3d9.h:1763-1778`). Textures loaded
+   from `.dds` files, the bulk of a module, do not: `texture_from_image` sends the file straight to
+   `upload_texture_dds` and never allocates `Obj::memory` (`shim_d3d9.h:845-864`).
+4. **Startup buffers stay alive.** `r4_jni.cpp:584-586` reads `o.exe`, `o.lua` and `o.pdb` whole, and they live
+   for the whole run: startup keeps `&o.exe` / `&o.lua` (`r4_startup.cpp:1021-1022`), although the image the
+   game runs from is a separate copy (`exe.mapped`). The PDB publics are also turned into two tables,
+   `g_pdb_syms` (`r4_startup.cpp:1063-1070`) and `names` (`r4_startup.cpp:1315-1320`). Sizes of the three files
+   on the user's install: not recorded here yet.
+
+### PanVK frame rate
+- User-reported: ~5–10 FPS on PanVK (in chat; not in a log yet).
+- PanVK presents through the CPU copy (`native_window_cpu_fallback(ANativeWindow_lock)`): the probe reports
+  `swapchain=no`, `ahb=yes`, and the zero-copy path is off by default.
+- **The zero-copy path is off on purpose.** On the user's Reno 11 it drew grey static and stalled the whole
+  phone (60 frames at 153/s, then 30 frames in over a minute), most likely a gralloc layout (AFBC) the
+  compositor does not read (`STATUS.md:204`, `d3d9_vulkan.h:72-75`). With the CPU copy, both went away
+  (`STATUS.md:205`). It is already a launcher switch: Advanced > "Custom driver zero-copy buffers".
+- **The CPU copy does not stall the GPU.** Each frame slot reads back into its own buffer (preferring
+  `HOST_CACHED` memory), and the window gets a frame only after its fence has signalled
+  (`d3d9_vulkan.cpp:2185-2229`, `2337-2345`, `show_finished_cpu_locked`).
+- **Measured:** while loading, PanVK through the CPU copy ran faster than System Vulkan on a real swapchain:
+  12 presents/s against 8–9 (`STATUS.md:203-205`). The readback alone does not explain 5–10 FPS.
+- Not yet looked at: `ANativeWindow_lock` can wait for a free window buffer, and `write_window_locked` runs
+  under `api_mutex`, so the game thread could wait on it.
+
+### Per-call CPU costs (not measured)
+- **Every D3D9 COM call** goes through: `Runtime::hook_dispatch` (a hash-table miss, then `import_names_` and
+  `callables_` `std::map` lookups, `runtime.h:365-381`), a `std::function`, `obj(self)` (mutex + `std::map`,
+  `shim_d3d9.h:625-629`), the `captured(...)` wrapper (`shim_d3d9.h:931-939`), another `std::function`, and
+  often `first_call(...)` (a `std::string` built from a literal, a mutex, a `std::set<std::string>` lookup,
+  `shim_d3d9.h:583-590`). `apply_sb_op` also writes `std::map` mirrors (`render`, `sampler`, `textures`,
+  `streams`) next to the flat `DeviceState::draw` arrays (`shim_d3d9.h:684-726`).
+- **Win32 imports** add `trace_import` (`r4_startup.cpp:1090-1103`): an atomic add, a ring write and an
+  `unordered_map` lookup. The R4 phone run made 506,064 import calls over 1,000 frames (`STATUS.md:176`),
+  about 500 per frame, so this is small. The ring is also what the crash report lists as recent imports.
+  Keep it.
+- **Translated calls:** every call that is not a fast-ABI call stores and reloads all 16 GPRs, all 16 XMM
+  registers and the flags through `CpuState` (`Ctx::flush` / `Ctx::reload`, `lift_r1.cpp:454-486`).
+  1,341 of 11,544 exe functions qualify for the fast ABI (`Paradigm Chronotest` log; rules in
+  `is_fast_abi_eligible`, `lift_r1.cpp:887-920`: no calls, a small register set).
+- **Optimization levels:** batches whose names match the hot list get `-O2` (`StartupOptions::opt`), the rest
+  `-O1` (`cold_opt`, chosen to cut first-run translation time on the phone, `r4_startup.h:39-41`), and
+  PGO-promoted batches `-O3`. In the `Paradigm Chronotest` run, the 455-sample startup PGO profile produced
+  88 exe batches (80 plus 8 hot `-O3` batches), and 80 of the 88 were `-O1`. The profile was taken at startup,
+  so battle code is not in it.
 
 ---
 
-## 3. Tier A — Runtime, D3D9 Shim, Vulkan Renderer & Memory Fixes (Zero Cache Invalidation)
+## 2. Phase 0 — Measure (no cache change)
 
-All Tier A improvements preserve the existing translated `.so` cache (APK-only update):
+The `fps:` report line already has `cpu_ms`, `gpu_ms` (Vulkan timestamps), `scale`, `thermal` and `path`
+(`r4_jni.cpp:901-919`); the `load:` line has file, texture and CPU time. Missing:
 
-### A1. Strip Per-Call Overhead from `Runtime` & `shim_d3d9.h`
-- **`Runtime` lookup tables (`engine/include/wse/recomp/runtime.h:365-401, 522-527`):** Replace `std::map` (`imports_`, `import_names_`, `callables_`) with flat open-addressed hash tables + direct function pointers to eliminate red-black tree pointer chasing on every Win32 import and COM call.
-- **Opt-in import tracing (`engine/src/recomp/r4_startup.cpp:1090-1103`):** Make `rt.trace_import` opt-in/lightweight for live runs instead of running atomic counters + `unordered_map::find` on every Win32 call (`EnterCriticalSection`, `HeapAlloc`, etc.).
-- **Zero-lock COM object dispatch (`engine/include/wse/recomp/shim_d3d9.h:931-939`):** Store `Obj*` directly inside the 64-byte guest COM block right after the vtable pointer and cache the single `DeviceState*`, removing per-COM-call `std::mutex` locking and `std::map` lookups in `obj(self)`.
-- **Fast `first_call` & flat `DeviceState` (`engine/include/wse/recomp/shim_d3d9.h:583-590, 684-726`):** Replace `first_call()` (`std::string` construction + mutex + `std::set<std::string>` lookup on every draw/constant call) with a per-method `bool`, and replace `DeviceState` `std::map` mirrors (`render`, `sampler`, `textures`, `streams`) in `apply_sb_op()` with flat arrays.
+- **M1. Memory line.** Every `fps:` interval, log `mem:` with `VmRSS`, `RssAnon`, `RssFile`, `VmHWM` from
+  `/proc/self/status`, plus byte counters: shim `Obj::memory` total (buffers and textures separately),
+  backend `BufferObj::shadow` total, Vulkan memory allocated per heap, staging ring capacity per slot.
+  Write it with a flush, so a run killed by `lmkd` still has its last line.
+- **M2. Present wait.** Time spent in `ANativeWindow_lock` + copy + `unlockAndPost` per frame on the CPU-copy
+  path, and the time the game thread waited for `api_mutex`.
+- **M3. Call counts.** COM calls per frame (total and the top 10 methods) and imports per frame, logged next
+  to `fps:`. Counting is one relaxed atomic add per call in the shim; no change to `runtime.h`.
 
-### A2. Vulkan State Dirty-Flagging & Mali Tile-Bandwidth Cuts (`platform/vulkan/d3d9_vulkan.cpp`)
-- **Draw-state dirty bits (`prepare_draw`, `platform/vulkan/d3d9_vulkan.cpp:5477-5797`):** Track dirty flags on `D3d9DrawState` so unchanged pipeline keys, sampler sets (`get_sampler` / `get_sampler_set`), and UBO constant slices (`memcmp`) are skipped on consecutive draws.
-- **Avoid Mali depth store DRAM traffic (`platform/vulkan/d3d9_vulkan.cpp:4045-4065`):** Use `VK_ATTACHMENT_STORE_OP_DONT_CARE` for unsampled backbuffer depth/stencil attachments so tile-based GPUs do not flush ~10.4 MB of depth data to DRAM every frame/pass.
-- **Eliminate redundant full-screen passes (`platform/vulkan/d3d9_vulkan.cpp:1945-1964, 3324-3355`):** Merge the touch overlay pass or render directly to the swapchain when no post-FX passes (FXAA / EASU / RCAS / menu zoom) are active, avoiding full-screen `LOAD_OP_LOAD` + `vkCmdCopyImage` DRAM round-trips.
+Runs: one `Paradigm Chronotest` load until it is killed (or reaches the menu), and one field battle on each
+of PanVK and System Vulkan, same module, same settings.
 
-### A3. Memory Reclamation
-- Drop static `BufferObj::shadow` immediately after `upload_static_buffer()` completes.
-- Drop static `Obj::memory` immediately after `Unlock()` / `UnlockRect()` uploads to the backend.
-- Shrink `stage_ring` back to 4 MiB after loading bursts instead of retaining 128 MiB permanently.
-- Release raw `o.exe`, `o.lua`, and `o.pdb` buffers after startup initialization, and remove the duplicate `names` PDB map.
-
----
-
-## 4. Tier B — LLVM x86_64 → ARM64 Recompiler Improvements (One-Time Cache Rebuild)
-
-Tier B changes touch code generation and bump the lifter fingerprint (requiring one cache rebuild):
-
-- **B1. Win64-Aware Register Preservation & Expanded Fast-ABI (`engine/src/recomp/lift_r1.cpp:678-686, 887-920`):** Currently only 1,341 / 11,544 functions (~11.6%) qualify for Fast-ABI (strict leaf functions using a small register subset). All other calls flush and reload all 16 GPRs + 16 XMMs (384+ bytes) to/from `CpuState` on every call. Expanding Fast-ABI eligibility and preserving Win64 callee-saved registers across calls in ARM64 registers will substantially reduce translated memory traffic.
-- **B2. Monomorphic Inline Caching (IC) for Indirect/Virtual Calls (`engine/src/recomp/lift_r1.cpp`, `engine/include/wse/recomp/runtime.h`):** Warband's C++ engine relies heavily on virtual calls (`call [rax+offset]`). A 1-slot inline cache at indirect call sites bypasses `Runtime::hook_dispatch` hash-table lookups on repeated targets.
-- **B3. In-Battle Optimization Coverage (`engine/src/recomp/r4_startup.cpp:300-323`):** With a 455-sample startup PGO profile, 80/88 batches (~90% of the binary, including battle AI/combat/rendering loops) are compiled at `-O1`. Defaulting non-hot batches to `-O2` (keeping `-O3` for PGO hot functions) and capturing a real in-battle PGO profile unlocks full optimization across active gameplay.
+**Done when** a report from each run has `mem:` lines up to the end, present-wait and call counts, and the
+numbers are written into this section: which kind of memory grows during the heavy load, and whether PanVK's
+frame time is CPU, GPU or present wait.
 
 ---
 
-## 5. Rollout Order
+## 3. Phase 1 — APK-only fixes (cache kept)
 
-1. **Phase 1 (Tier A):** Ship runtime, D3D9 shim, Vulkan tile-bandwidth, and memory reclamation fixes first (APK-only, zero cache invalidation) to resolve the heavy-mod OOM crash and cut CPU/GPU frame overhead.
-2. **Phase 2 (Tier B):** Batch recompiler ABI, indirect-call IC, and `-O2`/battle PGO improvements together so the translated cache only needs to be rebuilt once.
+Order by what Phase 0 shows; each item says what would make it worth doing.
+
+### P1. Memory
+- **One CPU copy of each static buffer, not two.** Keep the shim's `Obj::memory` (a later `Lock` without
+  `DISCARD`, or a partial lock, must see the old bytes; texture sub-surfaces share their parent's memory,
+  `shim_d3d9.h:676-681`). Drop the backend's `BufferObj::shadow` for a **static** buffer once it has been
+  uploaded to its `VkBuffer`, and stage later partial updates from the bytes `update_buffer` receives. Keep
+  `shadow` for dynamic buffers (`dyn_write` reads it, `d3d9_vulkan.cpp:2783`) and for anything written before
+  `gpu_ready` (`upload_static_buffer` returns early, `d3d9_vulkan.cpp:5150`).
+  Saves about a third of static-buffer RAM. *Worth it if* M1 shows shadow bytes in the tens of MiB.
+  *Done when* host tests cover: re-lock without `DISCARD` returns the old bytes; partial update after the
+  shadow is gone draws the right data; a buffer created before `gpu_ready` still uploads.
+- **Shrink the staging ring.** When a slot's ring is above 4 MiB and the last N frames (e.g. 120) staged less
+  than a quarter of it, retire it through `retired_bufs` and start again at 4 MiB.
+  *Done when* the M1 staging capacity drops back after loading in the phone report, and a host test shows the
+  ring is replaced only through `retired_bufs`.
+- Not in this phase: dropping `Obj::memory` after `Unlock` (breaks D3D9 lock semantics, see above), and freeing
+  `o.exe` / `o.lua` / `o.pdb` or the second PDB table (both need `r4_startup.cpp`: Phase 2).
+
+### P2. Per-call CPU cost in the shim (`shim_d3d9.h` only)
+- `first_call`: one `std::atomic<bool>` per method, captured by its lambda, instead of building a
+  `std::string` and locking a `std::set` on every call.
+- `obj(self)`: a lookup without the global mutex (e.g. a flat open-addressed table keyed by the 64-byte block
+  address, or the `Obj*` kept in the block after the vtable word if nothing in the game reads past the
+  vtable pointer; check with the R5 capture before relying on it).
+- `apply_sb_op`: drop the `std::map` mirrors where `DeviceState::draw` already holds the value, keeping the
+  `Get*` methods working from the flat arrays.
+- The `hook_dispatch` map lookups are in `runtime.h`: Phase 2.
+
+*Worth it if* M3 shows thousands of COM calls per frame in battle. *Done when* `recomp_test` / shim tests
+pass and the battle `cpu_ms` drops in a phone report with the same scene.
+
+### P3. Vulkan
+- **Draw-state dirty bits** in `prepare_draw` (`d3d9_vulkan.cpp:5477-5797`): skip pipeline-key, sampler-set
+  and constant uploads (`memcmp`) that did not change since the last draw.
+- **Depth store.** The backend ends and reopens render passes inside a frame (flushes, uploads, render-target
+  switches) and reopens them with depth loaded (`d3d9_vulkan.cpp:4061-4064`), so `STORE_OP_DONT_CARE` would
+  lose depth between passes of the same frame. It is safe only for a depth surface's last pass before its next
+  clear, which the backend only knows at `Clear` / `Present`. Do it only with that tracking; *done when* a
+  host test that splits a frame mid-way still depth-tests correctly.
+- **Touch overlay pass** (`d3d9_vulkan.cpp:3324-3355`): draw the overlay inside the last scene pass when no
+  post-FX pass (FXAA / EASU / RCAS / menu zoom) runs, instead of a separate full-screen `LOAD_OP_LOAD` pass.
+  *Worth it if* `gpu_ms` is the bottleneck.
+- **CPU-copy present:** if M2 shows the game waiting on `ANativeWindow_lock`, move the window copy off the
+  game thread (a present thread that owns the window, reading the finished readback buffers).
+- **Zero-copy on PanVK:** stays off. Turning it on again needs a fix for the static and the stall first (e.g.
+  gralloc usage flags that rule out AFBC, explicit release fences); test it behind the existing switch.
+
+---
+
+## 4. Phase 2 — One cache rebuild
+
+Batch everything that touches the fingerprint, or the optimization level, into one change, and say the old
+and new fingerprint before pushing it (the user may have a prepared cache).
+
+- **R1. `runtime.h` dispatch:** flat tables (or direct function pointers) for `imports_`, `import_names_` and
+  `callables_` (`runtime.h:522-527`), and COM thunks checked before the import-name lookup in
+  `hook_dispatch`.
+- **R2. `r4_startup.cpp` memory:** one PDB table instead of two (`names` built from `g_pdb_syms`), and
+  `o.exe` / `o.lua` / `o.pdb` released once translation and loading are done (nothing reads them after
+  `exe.mapped` / `lua.mapped` exist; check the PGO and crash-report paths first). `trace_import` stays.
+- **B1. Register traffic around calls:** keep Win64 callee-saved registers (rbx, rbp, rdi, rsi, r12-r15,
+  xmm6-15) in host registers across calls instead of the full flush/reload, and widen fast-ABI eligibility.
+  Must keep the unwind path in `guest_call` working (`lift_r1.cpp:670-690`).
+- **B2. Inline cache for indirect calls:** a one-entry cache per `call [reg+off]` site in front of
+  `Runtime::hook_dispatch`.
+- **B3. Optimization levels:** a PGO profile recorded in a battle, not only at startup. Raising `cold_opt`
+  to 2 makes translation slower and needs more memory; the phone already ran out of memory translating the
+  three largest batches side by side (`STATUS.md:176`). Because the level is in the cache key, the PC
+  preparation and the phone must use the same levels, or every phone start misses the cache.
+
+*Done when* `build_host.ps1` and CI pass, the R2 differential is no worse than on the current fingerprint,
+the user has rebuilt the cache once, and a battle report shows the `cpu_ms` change against Phase 1.
+
+---
+
+## 5. Order
+
+1. Phase 0 (measure), then this document is updated with the numbers.
+2. Phase 1 items that the numbers point to.
+3. Phase 2 as one change, with the fingerprint change announced first.
