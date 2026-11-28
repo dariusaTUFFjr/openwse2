@@ -9,10 +9,16 @@
 #
 # Needs WSL with Ubuntu (the first run installs the build tools and builds the translator, once).
 # The translation itself runs tools/r4_run --for-phone (docs/RECOMP_PLAN.md "Preparing on a PC").
+#
+# A performance profile recorded on the phone (Advanced > "Record performance profile", then
+# "Save performance profile") speeds up the code the game runs in battles: put the saved
+# wse_pgo.txt in Downloads (or pass -PgoProfile <file>). Its hot functions are translated at -O3
+# and the zip carries the profile, so the phone's parts match it.
 
 param(
     [string]$Game = "",     # the Warband folder; asked for when not found
-    [int]$Cores = 0         # translation threads (default: what WSL's memory allows)
+    [int]$Cores = 0,        # translation threads (default: what WSL's memory allows)
+    [string]$PgoProfile = ""  # wse_pgo.txt saved on the phone (default: Downloads\wse_pgo.txt if it exists)
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,6 +83,16 @@ $wslGame = (& wsl.exe -u root -e wslpath -a "$game").Trim()
 $downloads = Join-Path $env:USERPROFILE "Downloads"
 $wslZip = (& wsl.exe -u root -e wslpath -a (Join-Path $downloads $zipName)).Trim()
 $jobs = if ($Cores -gt 0) { $Cores } else { 0 }
+$pgo = if ($PgoProfile -ne "") { $PgoProfile } else { Join-Path $downloads "wse_pgo.txt" }
+$wslPgo = ""
+if (Test-Path -LiteralPath $pgo -PathType Leaf) {
+    $wslPgo = (& wsl.exe -u root -e wslpath -a "$pgo").Trim()
+    Say "Performance profile: $pgo"
+} elseif ($PgoProfile -ne "") {
+    Fail "The performance profile $PgoProfile was not found."
+} else {
+    Say "No performance profile (Downloads\wse_pgo.txt): translating without one."
+}
 
 # 3. Build tools and the translator (first run only; later runs rebuild only what changed)
 Say ""
@@ -116,8 +132,15 @@ if [ "`$J" -le 0 ]; then
 fi
 echo "Using `$J threads."
 mkdir -p /root/wse/phone-parts /root/wse/phone-work
-/root/wse/build-phone/r4_run "$wslGame" --work /root/wse/phone-work --for-phone /root/wse/phone-parts --jobs "`$J" --quiet 2>&1 \
-  | grep --line-buffered -E "batches|batch [0-9]+ done|RESULT|error|cannot|PDB" \
+# The profile goes into the zip with the parts made from it; without one, none from an earlier run.
+rm -f /root/wse/phone-parts/wse_pgo.txt
+PGO=""
+if [ -n "$wslPgo" ]; then
+  cp "$wslPgo" /root/wse/phone-parts/wse_pgo.txt
+  PGO="--profile-in /root/wse/phone-parts/wse_pgo.txt"
+fi
+/root/wse/build-phone/r4_run "$wslGame" --work /root/wse/phone-work --for-phone /root/wse/phone-parts --jobs "`$J" --quiet `$PGO 2>&1 \
+  | grep --line-buffered -E "batches|batch [0-9]+ done|RESULT|error|cannot|PDB|PGO" \
   | sed -u -E 's/^ *(exe|lua5164) batch [0-9]+ done \(([0-9]+)\/([0-9]+), ([0-9]+) s\)/  \1: \2 of \3 parts done (\4 s)/'
 "@
 if ($code -ne 0) { Fail "Preparing the game did not finish (details above). Run this again: finished parts are kept." }

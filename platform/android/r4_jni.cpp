@@ -11,7 +11,9 @@
 #include <jni.h>
 #include <sys/auxv.h>
 #include <sys/resource.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -354,6 +356,32 @@ std::string g_progress_path;
 std::atomic<std::uint64_t> g_va_game_screen{0U};
 std::atomic<std::uint64_t> g_va_cheat_mode{0U};
 
+// Battle/scene-only PGO recording (2026-11-29). `run_startup` arms a 1 kHz `ITIMER_PROF` for the
+// whole run when a profile is recorded; the frame callback turns it off while no battle or scene
+// (`mbTacticalWindow`) is on screen, so loading screens, menus and the map do not compete with
+// battle code for the profile's -O3 batches. Done here, not in r4_startup.cpp, so the translator
+// fingerprint stays. Game thread only.
+std::atomic<bool> g_pgo_battle_only{false};  // a profile is being recorded this run
+bool g_pgo_armed = false;                     // the timer runs (run_startup started it)
+
+void set_pgo_sampling(bool on) noexcept {
+    if (!g_pgo_battle_only.load(std::memory_order_relaxed) || on == g_pgo_armed) return;
+    // Arm only while run_startup's SIGPROF handler is installed: the default action of SIGPROF
+    // ends the process.
+    struct sigaction cur {};
+    if (sigaction(SIGPROF, nullptr, &cur) != 0) return;
+    const bool handled = (cur.sa_flags & SA_SIGINFO) != 0
+                             ? cur.sa_sigaction != nullptr
+                             : (cur.sa_handler != SIG_DFL && cur.sa_handler != SIG_IGN);
+    if (on && !handled) return;
+    struct itimerval itv {};
+    if (on) {
+        itv.it_interval.tv_usec = 1000;  // as `start_pgo_timer` (r4_startup.cpp)
+        itv.it_value.tv_usec = 1000;
+    }
+    if (setitimer(ITIMER_PROF, &itv, nullptr) == 0) g_pgo_armed = on;
+}
+
 // Polls Warband's live `g_gameScreen->m_openWindows` and `rglConfig::General::bCheatMode`
 // from fixed-address guest memory (resolved from the user's PDB at startup) to drive automatic
 // per-scene touch layouts and live cheat-menu visibility.
@@ -369,12 +397,20 @@ void poll_guest_scene_and_cheats() noexcept {
     }
 
     const std::uint64_t gs_va = g_va_game_screen.load(std::memory_order_acquire);
-    if (gs_va < 0x10000000ULL) return;
+    if (gs_va < 0x10000000ULL) {
+        set_pgo_sampling(false);
+        return;
+    }
     // `g_gameScreen->m_openWindows` (+0x130) and the window slots: input_hub.h, with the evidence.
     const std::int32_t top = wse::recomp::shim::top_open_window(
         reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(gs_va)));
-    if (top < 0) return;
-    wse::recomp::shim::RecompInputHub::shared().set_inferred_scene(wse::recomp::shim::scene_for_open_window(top));
+    if (top < 0) {
+        set_pgo_sampling(false);
+        return;
+    }
+    const auto scene = wse::recomp::shim::scene_for_open_window(top);
+    set_pgo_sampling(scene == wse::recomp::shim::TouchScene::battle);
+    wse::recomp::shim::RecompInputHub::shared().set_inferred_scene(scene);
 }
 
 void report(const std::string& text) {
@@ -679,6 +715,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     g_strict_tso = (strict_tso == JNI_TRUE);
     g_profile_in = jstring_to_utf8(env, jprofile_in);
     g_profile_out = jstring_to_utf8(env, jprofile_out);
+    g_pgo_battle_only.store(!g_profile_out.empty(), std::memory_order_relaxed);
+    g_pgo_armed = !g_profile_out.empty();  // run_startup arms the timer when it records
     g_crash_report_path = jstring_to_utf8(env, jcrash_report_path);
     namespace fs = std::filesystem;
     const fs::path work = fs::path(jstring_to_utf8(env, jwork_dir)) / "r4";

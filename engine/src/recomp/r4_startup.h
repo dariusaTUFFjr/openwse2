@@ -37,7 +37,13 @@ struct StartupOptions {
     std::string module = "Native";  // seeded as last_module_warband, and passed as --module
     unsigned jobs = 2;               // translation worker threads
     int opt = 2;                     // LLVM optimization level for hot batches
-    int cold_opt = 1;                // LLVM optimization level for cold batches (-O1 cuts first-run phone time)
+    // LLVM optimization level for cold batches: everything outside the hot-symbol list, or outside
+    // a PGO profile's hot set. -O2 since 2026-11-29: at -O1, a phone run with a short startup
+    // profile had 80 of 88 exe batches (battle AI and combat included) at -O1, and with any
+    // profile every non-hot function dropped from -O2 to -O1. The PC prepares the batches, so the
+    // longer translation does not fall on the phone; the opt level is in each batch's cache key,
+    // so the PC and the phone must use the same value (both take this default).
+    int cold_opt = 2;
     int pgo_hot_opt = 3;             // LLVM optimization level for PGO-promoted top-5% hot batches
     std::size_t batch_kib = 64;      // KiB of .text per translated batch
     bool retranslate = false;        // ignore every cached batch

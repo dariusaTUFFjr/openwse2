@@ -444,6 +444,15 @@ class R4StartupRunner private constructor(private val app: Application) {
         false
     }
 
+    // The recorded performance profile (`wse_pgo.txt`), for the PC preparation to translate the
+    // battle's hot code with (`tools/prepare_for_phone.ps1` looks for it in Downloads). Null when
+    // nothing has been recorded.
+    fun pgoProfileToSave(): String? = try {
+        UserStorage.pgoProfileFile(app.filesDir).takeIf { it.isFile && it.length() > 0 }?.readText()
+    } catch (_: Throwable) {
+        null
+    }
+
     // The report of the run before this one (rotated to PREVIOUS_REPORT when a run starts).
     fun hasPreviousCrashReport(): Boolean {
         val f = File(r4Dir, PREVIOUS_REPORT)

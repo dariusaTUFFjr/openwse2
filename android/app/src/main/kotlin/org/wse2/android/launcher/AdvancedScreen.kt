@@ -512,7 +512,8 @@ fun AdvancedScreen(
                     LauncherSectionDivider()
                     SwitchListItem(
                         headline = "Record performance profile (PGO)",
-                        supporting = "Samples hot game loops during play (${state.pgoProfileSummary}) to speed up future runs.",
+                        supporting = "Samples the game while a battle or scene is on screen " +
+                            "(${state.pgoProfileSummary}), so the PC can speed those parts up.",
                         checked = state.recordPgoProfile,
                         enabled = !r4State.running,
                         onCheckedChange = onRecordPgoProfileChange
@@ -532,6 +533,27 @@ fun AdvancedScreen(
                             showDivider = true,
                             enabled = !r4State.running,
                             onClick = onClearPgoProfile
+                        )
+                        val saveProfile = rememberLauncherForActivityResult(
+                            ActivityResultContracts.CreateDocument("text/plain")
+                        ) { uri ->
+                            if (uri != null) {
+                                val text = runnerForPrev.pgoProfileToSave()
+                                val saved = text != null && runnerForPrev.saveReport(uri, text)
+                                Toast.makeText(
+                                    saveContext,
+                                    if (saved) "Profile saved." else "There is no profile to save yet.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        WseListRow(
+                            title = "Save performance profile",
+                            supporting = "Saves wse_pgo.txt. Put it in Downloads on the PC before " +
+                                "preparing the game for the phone.",
+                            showDivider = true,
+                            enabled = !r4State.running,
+                            onClick = { saveProfile.launch("wse_pgo.txt") }
                         )
                     }
                     LauncherSectionDivider()
