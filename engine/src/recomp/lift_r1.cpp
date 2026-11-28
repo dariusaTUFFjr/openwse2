@@ -12,6 +12,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include "abi_contract.h"
 #include "lift_r1_ctx.h"
 #include "llvm_common.h"
 
@@ -451,12 +452,15 @@ void Ctx::write(const DInsn& d, int i, llvm::Value* v) {
 bool Ctx::owns_gpr(int r) const { return !is_fast_abi || ((kFastGprMask >> r) & 1U) != 0U; }
 bool Ctx::owns_xmm(int r) const { return !is_fast_abi || r < 4; }
 
-void Ctx::flush() {
+void Ctx::flush() { flush(0xFFFFFFFFU); }
+void Ctx::reload() { reload(0xFFFFFFFFU); }
+
+void Ctx::flush(std::uint32_t mask) {
     for (int r = 0; r < 16; ++r) {
-        if (owns_gpr(r)) {
+        if (owns_gpr(r) && ((mask >> r) & 1U) != 0U) {
             B.CreateStore(B.CreateLoad(B.getInt64Ty(), gpr_slot[r]), state_ptr(cpu_offset::gpr + 8U * r));
         }
-        if (owns_xmm(r)) {
+        if (owns_xmm(r) && ((mask >> (16 + r)) & 1U) != 0U) {
             llvm::StoreInst* s =
                 B.CreateStore(B.CreateLoad(v2i64(), xmm_slot[r]), state_ptr(cpu_offset::xmm + 16U * r));
             s->setAlignment(llvm::Align(16));
@@ -468,12 +472,12 @@ void Ctx::flush() {
     }
 }
 
-void Ctx::reload() {
+void Ctx::reload(std::uint32_t mask) {
     for (int r = 0; r < 16; ++r) {
-        if (owns_gpr(r)) {
+        if (owns_gpr(r) && ((mask >> r) & 1U) != 0U) {
             B.CreateStore(B.CreateLoad(B.getInt64Ty(), state_ptr(cpu_offset::gpr + 8U * r)), gpr_slot[r]);
         }
-        if (owns_xmm(r)) {
+        if (owns_xmm(r) && ((mask >> (16 + r)) & 1U) != 0U) {
             llvm::LoadInst* x = B.CreateLoad(v2i64(), state_ptr(cpu_offset::xmm + 16U * r));
             x->setAlignment(llvm::Align(16));
             B.CreateStore(x, xmm_slot[r]);
@@ -674,15 +678,20 @@ using r1::Lifted;
 // `resume` when the target `rsp` is its call-site `rsp` (a function without a resume switch
 // faults there), and otherwise returns at once so the unwind continues outward; or it is a real
 // bad return, reported to the hook. The code that does not throw pays only the existing compare.
+// `save`: the registers stored before the call and reloaded after it (`Ctx::flush(mask)`); a
+// callee in `ImageInfo::abi_keepers` gets `Ctx::abi_call_mask`. The others keep this frame's own
+// values, which such a callee leaves unchanged; a frame resumed by an unwind keeps them too (the
+// values at the call, which is what Windows restores), so only rsp and a frame register need to
+// be right in the CpuState for the unwinder.
 template <typename Emit>
-void guest_call(Ctx& c, std::uint64_t ret_va, llvm::BasicBlock* resume, Emit&& emit_call) {
+void guest_call(Ctx& c, std::uint64_t ret_va, llvm::BasicBlock* resume, std::uint32_t save, Emit&& emit_call) {
     llvm::Value* site_rsp = c.gpr64(4);
     llvm::Value* rsp = c.B.CreateSub(site_rsp, c.B.getInt64(8));
     c.set_gpr64(4, rsp);
     c.store(rsp, c.B.getInt64(ret_va), r1::Mem::stack);
-    c.flush();
+    c.flush(save);
     emit_call();
-    c.reload();
+    c.reload(save);
     llvm::Value* rip = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::rip));
     llvm::BasicBlock* off_path = llvm::BasicBlock::Create(c.C, "ret_elsewhere", c.F);
     llvm::BasicBlock* unwinding = llvm::BasicBlock::Create(c.C, "unwinding", c.F);
@@ -988,6 +997,13 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
         impl.image.relaxed_tso && impl.image.strict_tso_fns.count(fn.entry) == 0 && !function_has_sync(fn, impl.image);
     c.rbp_is_frame_ptr = function_uses_rbp_frame(fn);
     c.stack_reg_mask = static_cast<std::uint16_t>((1U << 4) | (c.rbp_is_frame_ptr ? (1U << 5) : 0U));
+    // B1 (`abi_contract.h`, `guest_call`): what a call to an `abi_keepers` function stores and
+    // reloads besides the flags: the volatile registers, rsp, and this frame's frame register.
+    c.abi_call_mask = abi::kVolatile | abi::bit(4) | (c.rbp_is_frame_ptr ? abi::bit(5) : 0U);
+    if (const auto fr = impl.image.frame_regs.find(fn.entry);
+        fr != impl.image.frame_regs.end() && fr->second >= 0 && fr->second < 16) {
+        c.abi_call_mask |= abi::bit(fr->second);
+    }
     c.B.SetInsertPoint(entry);
     for (int r = 0; r < 16; ++r) {
         c.gpr_slot[r] = c.B.CreateAlloca(c.B.getInt64Ty(), nullptr, "r" + std::to_string(r));
@@ -1043,7 +1059,11 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
         resume = llvm::BasicBlock::Create(*impl.context, "resume", f);
         llvm::BasicBlock* unknown = llvm::BasicBlock::Create(*impl.context, "resume_unknown", f);
         c.B.SetInsertPoint(resume);
-        c.reload();
+        // Only the volatile registers and rsp: `guest_call` branches here after reloading what
+        // its call saved, so the nonvolatile ones already hold the values at that call (from the
+        // context after a full save; this frame's own after a call to an `abi_keepers` function,
+        // whose stale CpuState copies the unwinder restored must not replace them).
+        c.reload(abi::kVolatile | abi::bit(4));
         llvm::Value* rip = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::rip));
         llvm::SwitchInst* sw = c.B.CreateSwitch(rip, unknown, static_cast<unsigned>(blocks.size()));
         for (const auto& [va, bb] : blocks) {
@@ -1231,7 +1251,9 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
                         c.B.CreateBr(ok);
                         c.B.SetInsertPoint(ok);
                     } else {
-                        guest_call(c, ret_va, resume, [&] {
+                        const std::uint32_t save =
+                            impl.image.abi_keepers.count(target) != 0 ? c.abi_call_mask : 0xFFFFFFFFU;
+                        guest_call(c, ret_va, resume, save, [&] {
                             if (impl.functions.count(target) != 0) {
                                 c.B.CreateCall(impl.function(target), {c.state});
                             } else if (const auto il = impl.inline_leaves.find(target); il != impl.inline_leaves.end()) {
@@ -1247,16 +1269,16 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
                            o.mem.index == ZYDIS_REGISTER_NONE) {
                     const std::uint64_t slot = d.next() + static_cast<std::uint64_t>(o.mem.disp.value);
                     if (slot >= impl.image.iat_begin && slot < impl.image.iat_end) {
-                        guest_call(c, ret_va, resume, [&] {
+                        guest_call(c, ret_va, resume, 0xFFFFFFFFU, [&] {
                             c.call_hook(offsetof(RuntimeHooks, import_call), {c.B.getInt64(slot)}, {c.B.getInt64Ty()});
                         });
                     } else {
                         llvm::Value* target = c.read(d, 0);
-                        guest_call(c, ret_va, resume, [&] { call_dispatch(c, target); });
+                        guest_call(c, ret_va, resume, 0xFFFFFFFFU, [&] { call_dispatch(c, target); });
                     }
                 } else {
                     llvm::Value* target = c.B.CreateZExt(c.read(d, 0), c.B.getInt64Ty());
-                    guest_call(c, ret_va, resume, [&] { call_dispatch(c, target); });
+                    guest_call(c, ret_va, resume, 0xFFFFFFFFU, [&] { call_dispatch(c, target); });
                 }
             } else if (insn_is_trap(d)) {
                 // A deliberate stop (MSVC puts `int3` after no-return calls; `int 0x29` is

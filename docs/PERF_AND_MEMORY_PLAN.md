@@ -206,6 +206,18 @@ and new fingerprint before pushing it (the user may have a prepared cache).
 - **B1. Register traffic around calls:** keep Win64 callee-saved registers (rbx, rbp, rdi, rsi, r12-r15,
   xmm6-15) in host registers across calls instead of the full flush/reload, and widen fast-ABI eligibility.
   Must keep the unwind path in `guest_call` working (`lift_r1.cpp:670-690`).
+  **Built (2026-11-29, `perf/b1-abi` on top of `perf/battle-pgo`; CI and phone not run).** Measured first
+  on the user's v1.1.5.6 exe with the translator's own discovery: a whole-call-graph register summary
+  does not work (78% of functions reach an indirect call or a context capture through the statically
+  linked CRT's error paths: `_callnewh`, `__report_gsfailure`, `_CxxThrowException`). Checked per callee
+  instead (`engine/src/recomp/abi_contract.h`): an abstract run proves a function never uses an incoming
+  nonvolatile value except to save it on the stack (or in a register) and restores every one and rsp at
+  each return; a callee it calls while a nonvolatile is still in its register must keep the contract too.
+  Result: 11,301 of 11,462 functions (98.6%), 70,092 of 70,322 direct call sites (99.7%). A call to one
+  stores and reloads only rax/rcx/rdx/r8-r11, xmm0-5, rsp, the flags and the caller's frame register
+  (about 57% fewer register bytes per such call, static). The resume path of a frame with handlers now
+  reloads only volatile registers and rsp. Computed only when a batch is translated. Fingerprint
+  `8fc568bc7e9567fd` -> `d177f8b65b39e459` (one cache rebuild, shared with the `cold_opt` change).
 - **B2. Inline cache for indirect calls:** a one-entry cache per `call [reg+off]` site in front of
   `Runtime::hook_dispatch`.
 - **B3. Optimization levels:** a PGO profile recorded in a battle, not only at startup. Raising `cold_opt`

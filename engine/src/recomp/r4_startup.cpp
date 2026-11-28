@@ -36,6 +36,7 @@
 #include <thread>
 #include <vector>
 
+#include "abi_contract.h"
 #include "code_loader.h"
 #include "discover.h"
 #include "lift_r1.h"
@@ -597,6 +598,50 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         m.tag.c_str(), entries.size(), info.resumable.size(), eh.by_function.size(), n_batches, batch, todo.size(), o.jobs,
         largest, budget);
     if (o.progress) o.progress(m.tag, 0, todo.size());
+    // B1 (`abi_contract.h`): the functions that keep the Win64 contract for nonvolatile registers,
+    // so a direct call to one stores and reloads only the volatile registers. Decided over the
+    // whole image (a function relies on what it calls) and only when something is translated: a
+    // start that loads every batch from the cache pays nothing. The result depends only on the
+    // image and the translator, which every batch key holds.
+    if (!todo.empty()) {
+        const auto ta = std::chrono::steady_clock::now();
+        std::map<std::uint64_t, std::string> import_name;
+        for (const PeImport& imp : imports) import_name[imp.slot_va] = imp.name;
+        std::set<std::uint64_t> chkstk;  // preserve every register but r10/r11 (found by PDB name)
+        for (const PdbPublic& p : publics) {
+            if (p.section == 0 || p.section > m.img.sections.size()) continue;
+            if (p.name == "__chkstk" || p.name == "_chkstk" || p.name == "_alloca_probe" || p.name == "__alloca_probe") {
+                chkstk.insert(m.img.image_base + m.img.sections[p.section - 1].virtual_address + p.offset);
+            }
+        }
+        auto classify = [&](const DInsn& di) {
+            const ZydisDecodedOperand& op0 = di.ops[0];
+            if (op0.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                const std::uint64_t t = di.next() + static_cast<std::uint64_t>(op0.imm.value.s);
+                return chkstk.count(t) != 0 ? abi::CallKind::chkstk : abi::CallKind::keeps;
+            }
+            if (op0.type == ZYDIS_OPERAND_TYPE_MEMORY && op0.mem.base == ZYDIS_REGISTER_RIP &&
+                op0.mem.index == ZYDIS_REGISTER_NONE) {
+                const auto it = import_name.find(di.next() + static_cast<std::uint64_t>(op0.mem.disp.value));
+                if (it != import_name.end() && abi::import_never_returns(it->second)) return abi::CallKind::noreturn;
+            }
+            return abi::CallKind::keeps;  // an import or an indirect target: the standard ABI
+        };
+        std::map<std::uint64_t, abi::Facts> facts;
+        Discoverer da(view);
+        da.set_function_ranges(&m.img.functions);
+        for (const std::uint64_t e : all) {
+            const auto cont = eh.by_function.find(e);
+            const std::set<std::uint64_t>* conts = cont == eh.by_function.end() ? nullptr : &cont->second;
+            facts[e] = abi::check(da.discover(e, entries, conts), classify, conts);
+            const int fr = abi::frame_register(m.mapped, m.img.size_of_image, m.img,
+                                               static_cast<std::uint32_t>(e - m.img.image_base));
+            if (fr >= 0) info.frame_regs[e] = fr;
+        }
+        info.abi_keepers = abi::keepers(facts);
+        out("%s: %zu of %zu functions keep the nonvolatile register contract (%.1f s)\n", m.tag.c_str(),
+            info.abi_keepers.size(), all.size(), ms_since(ta) / 1000.0);
+    }
     std::atomic<std::size_t> next{0};
     std::atomic<std::size_t> done{0};
     std::atomic<bool> failed{false};
