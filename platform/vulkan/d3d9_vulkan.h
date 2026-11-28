@@ -77,6 +77,12 @@ struct VulkanD3d9Config {
     // next frame meanwhile (on the reference phone that copy took the game thread ~22 ms per
     // frame on PanVK, 2026-11-29). Off: the game thread copies at the end of `present()`.
     bool cpu_present_thread = true;
+    // The CPU-copy path reads back the frame at the size it was rendered and lets the compositor
+    // scale it to the window, instead of upscaling (EASU) to the full back buffer on the GPU and
+    // copying all of it: at 50% a quarter of the bytes and no full-size passes. PanVK on the
+    // reference phone was GPU-bound there (2026-11-29). Not with FXAA or the menu zoom on (both
+    // sample the whole image); the touch overlay is drawn into the region.
+    bool cpu_copy_render_size = true;
     // Optional callback invoked once per presented frame (outside internal locks).
     std::function<void(std::uint64_t frame, double inst_fps, double avg_fps,
                        std::string_view presentation_path)>
@@ -184,6 +190,13 @@ public:
         double window_post_ms = -1.0;  // ANativeWindow_unlockAndPost
         double shown_fps = -1.0;       // frames written to the window per second
         bool present_thread = false;   // the window copy runs on the presenter thread
+        // GPU time per frame from fence completion, averaged over the frames whose fence the game
+        // thread had to wait for (<0: none, or System Vulkan, whose queue also waits for vsync).
+        // Custom drivers' timestamp queries can read far too low (PanVK: 0.3 ms for a full-screen
+        // frame); this is what the frame actually cost the GPU when the GPU is the limit.
+        double gpu_busy_ms = -1.0;
+        std::uint32_t output_width = 0U;   // the size shown in the window (CPU copy: render size)
+        std::uint32_t output_height = 0U;
     };
     [[nodiscard]] FrameTimings last_frame_timings() const noexcept;
     struct DrawStats {

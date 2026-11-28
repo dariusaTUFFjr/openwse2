@@ -185,6 +185,24 @@ pass and the battle `cpu_ms` drops in a phone report with the same scene.
   zero-copy path) could read a readback the GPU was still writing; frames are now keyed by a
   per-submit serial. *Done when* a PanVK battle report shows `present_ms` near `fence_ms` and the
   frame time near `max(cpu_ms, gpu_ms)`, with `shown` close to the FPS.
+  **Phone result (2026-11-29, APK `f3a95c2`, power saving on, `moderate` thermal):** the window copy
+  left the game thread (lock 1.5 + copy 5 + post 2.5 ms per frame on the presenter thread; `shown` =
+  FPS), but `present_ms` ~ `fence_ms` (~10 ms at 50% scale, ~18 ms at 70%): the game thread waits for
+  the GPU. PanVK's timestamp queries read 0.3-2 ms for full-screen menu frames that still made the
+  game wait 7-13 ms, so `gpu_ms` is wrong on PanVK and the GPU, not the copy, is the limit (about
+  30 ms per frame at 50%; the earlier "PanVK's GPU is faster" reading came from those timestamps).
+- **CPU-copy readback at the render size and GPU time from fences: built (2026-11-29,
+  `perf/panvk-gpu` on top of `perf/present-thread`; not run on the phone).** With the CPU copy, the
+  frame is read back at the size it was rendered and the compositor scales it to the window
+  (`VulkanD3d9Config::cpu_copy_render_size`, on): no EASU upscale to 2412x1080, RCAS on the rendered
+  region only (`kFsrRcas` clamps to `con.zw`), the touch overlay drawn into that region; at 50% a
+  quarter of the readback bytes and of the presenter's copy. Not with FXAA or the menu zoom (both
+  sample the whole image; FXAA at a reduced scale also samples outside the rendered region on the
+  full-size path, still open). GPU time from fences: when the game thread has to wait for a frame,
+  the GPU took from max(previous frame's end, its submit) to the wait's end (`gpu_busy_ms` in the
+  report, the HUD's `G:` shows the larger of that and the timestamps, and dynamic resolution uses it);
+  CPU-copy and shared-buffer paths only (a swapchain's queue also waits for vsync). *Done when* a
+  PanVK battle at the same scale shows a lower `fence_ms` and higher FPS than the `f3a95c2` report.
 - **Zero-copy on PanVK:** stays off. Turning it on again needs a fix for the static and the stall first (e.g.
   gralloc usage flags that rule out AFBC, explicit release fences); test it behind the existing switch.
 

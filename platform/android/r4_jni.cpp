@@ -914,6 +914,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 if (ft.gpu_ms >= 0.0) {
                     line += " gpu_ms=" + format_fixed1(ft.gpu_ms);
                 }
+                // GPU time from fence completion (custom drivers' timestamps can read far too low),
+                // and the size the window gets.
+                if (ft.gpu_busy_ms >= 0.0) {
+                    line += " gpu_busy_ms=" + format_fixed1(ft.gpu_busy_ms);
+                }
+                if (ft.output_width != 0U) {
+                    line += " out=" + std::to_string(ft.output_width) + "x" + std::to_string(ft.output_height);
+                }
                 // Where present() itself spends the frame (averaged over ~0.5 s).
                 line += " present_ms=" + format_fixed1(ft.present_ms) + " fence_ms=" + format_fixed1(ft.fence_wait_ms);
                 if (ft.shown_fps >= 0.0) {  // CPU copy into the window
@@ -976,8 +984,10 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 if (ft.cpu_ms > 0.0) {
                     pill += " · " + format_fixed1(ft.cpu_ms) + "ms";
                 }
-                if (ft.gpu_ms >= 0.0) {
-                    pill += "/G:" + format_fixed1(ft.gpu_ms) + "ms";
+                // The GPU's real cost per frame: fence time when the game waited for the GPU.
+                const double gpu_shown = std::max(ft.gpu_ms, ft.gpu_busy_ms);
+                if (gpu_shown >= 0.0) {
+                    pill += "/G:" + format_fixed1(gpu_shown) + "ms";
                 }
                 pill += "/P:" + format_fixed1(ft.present_ms) + "ms";  // inside present()
                 // With the present thread, frames the window could not take in time are skipped:

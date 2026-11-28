@@ -378,6 +378,7 @@ struct VkProcs {
     PFN_vkCreateFence create_fence = nullptr;
     PFN_vkDestroyFence destroy_fence = nullptr;
     PFN_vkWaitForFences wait_for_fences = nullptr;
+    PFN_vkGetFenceStatus get_fence_status = nullptr;  // optional: GPU time from fence completion
     PFN_vkResetFences reset_fences = nullptr;
     PFN_vkCreateSemaphore create_semaphore = nullptr;
     PFN_vkDestroySemaphore destroy_semaphore = nullptr;
@@ -498,6 +499,7 @@ struct VkProcs {
         rd("vkCreateFence", create_fence);
         rd("vkDestroyFence", destroy_fence);
         rd("vkWaitForFences", wait_for_fences);
+        rd("vkGetFenceStatus", get_fence_status);
         rd("vkResetFences", reset_fences);
         rd("vkCreateSemaphore", create_semaphore);
         rd("vkDestroySemaphore", destroy_semaphore);
@@ -1008,6 +1010,7 @@ struct VulkanD3d9Backend::Impl {
         bool in_flight = false;
         std::uint64_t fence_frame = 0;
         std::uint64_t fence_serial = 0;
+        std::chrono::steady_clock::time_point submit_tp{};
         RingBuf ubo{};
         RingBuf geom{};
         RingBuf stage{};
@@ -1034,6 +1037,15 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t submit_serial = 0;
     std::uint64_t fence_serial = 0;      // the submit `frame_fence` covers
     std::uint64_t completed_serial = 0;  // every submit up to this one has finished on the GPU
+    // When the current slot's last submit went to the queue, when the last waited-for frame
+    // finished, and that frame's GPU time measured by its fence (<0: not measured).
+    std::chrono::steady_clock::time_point submit_tp{};
+    std::chrono::steady_clock::time_point last_fence_done_tp{};
+    double last_gpu_busy_ms = -1.0;
+    double win_gpu_busy_sum = 0.0;
+    std::uint64_t win_gpu_busy_n = 0U;
+    double reported_gpu_busy_ms = -1.0;
+    std::uint32_t last_output_w = 0U, last_output_h = 0U;
     // Mid-frame flushes that waited for the GPU: a draw of the current frame recorded before the
     // latest one has finished, so its dynamic buffer copy is free again.
     std::uint64_t drains = 0;
@@ -1300,6 +1312,16 @@ struct VulkanD3d9Backend::Impl {
     double reported_win_post_ms = -1.0;
     double reported_shown_fps = -1.0;
     bool reported_present_thread = false;
+    // Whether a blocked fence wait measures GPU work: not with a swapchain, whose submits also
+    // wait for an acquired image (vsync), nor off Android.
+    bool fence_timing_applies() const {
+#ifdef __ANDROID__
+        return android_path == AndroidPresentPath::native_window_cpu ||
+               android_path == AndroidPresentPath::ahb_surface_control;
+#else
+        return false;
+#endif
+    }
     // Closes an FPS window of `win_s` seconds for the CPU-copy window writes.
     void roll_cpu_window_stats_locked(double win_s) {
 #ifdef __ANDROID__
@@ -1868,6 +1890,8 @@ struct VulkanD3d9Backend::Impl {
 
     bool present_to_android_locked(std::vector<std::uint8_t>* out_rgba8) {
         if (active_window == nullptr || android_path == AndroidPresentPath::none) return false;
+        last_output_w = bb_width;  // the CPU copy sets its own
+        last_output_h = bb_height;
 
         const VkDeviceSize rb_bytes = static_cast<VkDeviceSize>(bb_width) * bb_height * 4U;
 
@@ -2410,7 +2434,14 @@ struct VulkanD3d9Backend::Impl {
         }
         VkImage src_img = bb_img;
         VkImageLayout src_layout = bb_layout;
-        run_postfx_passes_locked(src_img, src_layout);
+        // The window gets the frame at the size it was rendered (`cpu_copy_render_size`); a caller
+        // that wants the pixels gets the whole back buffer, as before.
+        std::uint32_t out_w = bb_width, out_h = bb_height;
+        run_postfx_passes_locked(src_img, src_layout, config.cpu_copy_render_size && out_rgba8 == nullptr, &out_w,
+                                 &out_h);
+        last_output_w = out_w;
+        last_output_h = out_h;
+        if (out_rgba8 == nullptr) rb_bytes = static_cast<VkDeviceSize>(out_w) * out_h * 4U;
         wse::platform::FrameMailbox& box = cpu_box();
         const std::size_t rb_index = box.acquire();
         const bool rb_ok = rb_index < cpu_rb.size() && ensure_cpu_readback(cpu_rb[rb_index], rb_bytes);
@@ -2431,7 +2462,7 @@ struct VulkanD3d9Backend::Impl {
                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
             VkBufferImageCopy cpy{};
             cpy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-            cpy.imageExtent = {bb_width, bb_height, 1U};
+            cpy.imageExtent = {out_w, out_h, 1U};  // the top-left region (tightly packed)
             vk.cmd_copy_image_to_buffer(frame_cmd, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                         slot_rb.buf, 1U, &cpy);
             bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -2454,7 +2485,7 @@ struct VulkanD3d9Backend::Impl {
         if (!rb_ok) return true;
         CpuReadback& rb = cpu_rb[rb_index];
         rb.needs_invalidate = alloc.invalidate_range(rb.mem, 0U, rb_bytes, rb.range);
-        box.submitted(rb_index, fence_serial, bb_width, bb_height, active_window, cpu_win_epoch);
+        box.submitted(rb_index, fence_serial, out_w, out_h, active_window, cpu_win_epoch);
         if (want_pixels) {  // waited: hand the pixels back, then show the frame like any other
             if (rb.needs_invalidate) (void)vk.invalidate_memory(h.device, 1U, &rb.range);
             const auto* src = static_cast<const std::uint8_t*>(rb.mem.mapped);
@@ -2678,6 +2709,7 @@ struct VulkanD3d9Backend::Impl {
         s.in_flight = frame_in_flight;
         s.fence_frame = fence_frame;
         s.fence_serial = fence_serial;
+        s.submit_tp = submit_tp;
         s.ubo = ubo_ring;
         s.geom = dyn_geom_ring;
         s.stage = stage_ring;
@@ -2693,6 +2725,7 @@ struct VulkanD3d9Backend::Impl {
         frame_in_flight = s.in_flight;
         fence_frame = s.fence_frame;
         fence_serial = s.fence_serial;
+        submit_tp = s.submit_tp;
         ubo_ring = s.ubo;
         dyn_geom_ring = s.geom;
         stage_ring = s.stage;
@@ -2756,6 +2789,7 @@ struct VulkanD3d9Backend::Impl {
         frame_in_flight = true;
         fence_frame = frame_index;
         fence_serial = ++submit_serial;
+        submit_tp = std::chrono::steady_clock::now();
         reset_bound_state();
         if (wait) wait_current_slot();
         return true;
@@ -2769,7 +2803,25 @@ struct VulkanD3d9Backend::Impl {
         stash_slot();
         cur_slot = (cur_slot + 1U) % kFramesInFlight;
         load_slot();
+        // The frame this waits for: when it went to the GPU, and whether it is still running. If
+        // the wait blocks, the GPU took from max(the previous frame's end, this submit) to now.
+        // (A frame that already ended counts its end as now: never more than the truth.)
+        const bool measure = frame_in_flight && vk.get_fence_status != nullptr && fence_timing_applies();
+        const bool blocked = measure && vk.get_fence_status(h.device, frame_fence) == VK_NOT_READY;
+        const auto submitted = submit_tp;
         wait_current_slot();
+        if (measure) {
+            const auto done = std::chrono::steady_clock::now();
+            if (blocked) {
+                const auto start = std::max(last_fence_done_tp, submitted);
+                last_gpu_busy_ms = std::chrono::duration<double, std::milli>(done - start).count();
+                win_gpu_busy_sum += last_gpu_busy_ms;
+                ++win_gpu_busy_n;
+            } else {
+                last_gpu_busy_ms = -1.0;
+            }
+            last_fence_done_tp = done;
+        }
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && slots[cur_slot].has_timestamps &&
             vk.get_query_pool_results != nullptr && timestamp_period_ns > 0.0F) {
             std::uint64_t ts[2]{0U, 0U};
@@ -3678,8 +3730,13 @@ void main() {
         return vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &post_zoom_pip) == VK_SUCCESS;
     }
 
-    void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout) {
-        if (!config.build_touch_overlay || !gpu_ready || bb_width == 0U || bb_height == 0U) {
+    // `out_w` x `out_h`: the region of the output image the frame occupies (the back buffer's
+    // size, or the render size when the CPU copy reads back at the render size): the overlay,
+    // built in back-buffer pixels, is drawn scaled into it.
+    void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout, std::uint32_t out_w,
+                                       std::uint32_t out_h) {
+        if (!config.build_touch_overlay || !gpu_ready || bb_width == 0U || bb_height == 0U || out_w == 0U ||
+            out_h == 0U) {
             return;
         }
         if (!config.build_touch_overlay(overlay_frame, bb_width, bb_height)) {
@@ -3766,11 +3823,11 @@ void main() {
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbi.renderPass = overlay_rp;
         rpbi.framebuffer = target_fb;
-        rpbi.renderArea = {{0, 0}, {bb_width, bb_height}};
+        rpbi.renderArea = {{0, 0}, {out_w, out_h}};
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlay_pip);
-        VkViewport vp{0.0F, 0.0F, static_cast<float>(bb_width), static_cast<float>(bb_height), 0.0F, 1.0F};
-        VkRect2D sc{{0, 0}, {bb_width, bb_height}};
+        VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
+        VkRect2D sc{{0, 0}, {out_w, out_h}};
         vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vp);
         vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sc);
         const float inv_ext[2] = {2.0F / static_cast<float>(bb_width), 2.0F / static_cast<float>(bb_height)};
@@ -3786,18 +3843,28 @@ void main() {
         reset_bound_state();
     }
 
-    void run_postfx_passes_locked(VkImage& out_img, VkImageLayout& out_layout) {
+    // `render_size`: leave the frame at the size it was rendered, in the output image's top-left
+    // (the CPU-copy path reads back only that and the compositor scales it): no EASU upscale,
+    // RCAS on that region. Not when FXAA or the menu zoom runs (both sample the whole image).
+    // `out_w` / `out_h`: the size of the result.
+    void run_postfx_passes_locked(VkImage& out_img, VkImageLayout& out_layout, bool render_size = false,
+                                  std::uint32_t* out_w = nullptr, std::uint32_t* out_h = nullptr) {
         out_img = bb_img;
         out_layout = bb_layout;
         const float rscale = active_scale.load(std::memory_order_relaxed);
         const bool do_fxaa = config.fxaa;
-        const bool do_easu = (rscale < 1.0F);
         const bool do_rcas = (config.sharpness > 0.0F);
         std::array<float, 3> zoom_pan{1.0F, 0.5F, 0.5F};
         if (config.query_menu_zoom) {
             zoom_pan = config.query_menu_zoom();
         }
         const bool do_zoom = (zoom_pan[0] > 1.01F);
+        const bool region = render_size && rscale < 1.0F && !do_fxaa && !do_zoom;
+        const bool do_easu = (rscale < 1.0F) && !region;
+        const auto [final_w, final_h] = region ? scaled_render_extent(bb_width, bb_height, rscale)
+                                               : std::pair<std::uint32_t, std::uint32_t>{bb_width, bb_height};
+        if (out_w != nullptr) *out_w = final_w;
+        if (out_h != nullptr) *out_h = final_h;
 
         if (do_fxaa || do_easu || do_rcas || do_zoom) {
             if (ensure_postfx_targets_locked() && ensure_frame_recording()) {
@@ -3867,8 +3934,12 @@ void main() {
                     run_pass(post_easu_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con));
                 }
                 if (do_rcas) {
-                    const RcasConstants con = rcas_constants(config.sharpness);
-                    run_pass(post_rcas_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con));
+                    RcasConstants con = rcas_constants(config.sharpness);
+                    if (region) {  // stay inside the rendered region (postfx_shaders.h kFsrRcas)
+                        con.con[2] = static_cast<float>(final_w);
+                        con.con[3] = static_cast<float>(final_h);
+                    }
+                    run_pass(post_rcas_pip, src_ds, final_w, final_h, con.con, sizeof(con.con));
                 }
                 if (do_zoom && ensure_menu_zoom_pipeline_locked()) {
                     const float zpc[4] = {zoom_pan[0], zoom_pan[1], zoom_pan[2], 0.0F};
@@ -3883,8 +3954,9 @@ void main() {
             }
         }
 
-        // Final full-resolution touch overlay pass (never upscaled or blurred).
-        run_touch_overlay_pass_locked(out_img, out_layout);
+        // Final touch overlay pass: full resolution (never upscaled or blurred), except into the
+        // rendered region when the result stays at the render size.
+        run_touch_overlay_pass_locked(out_img, out_layout, final_w, final_h);
     }
 
     void destroy_backbuffer() noexcept {
@@ -6821,9 +6893,13 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             double frame_ms = 0.0;
             bool have_frame_ms = false;
             if (impl_->last_gpu_frame_ms >= 0.0) {
-                frame_ms = impl_->last_gpu_frame_ms;
+                // A driver whose timestamps read too low is caught by the fence time.
+                frame_ms = std::max(impl_->last_gpu_frame_ms, impl_->last_gpu_busy_ms);
                 impl_->reported_gpu_ms = impl_->last_gpu_frame_ms;
                 impl_->last_gpu_frame_ms = -1.0;
+                have_frame_ms = true;
+            } else if (impl_->last_gpu_busy_ms >= 0.0) {
+                frame_ms = impl_->last_gpu_busy_ms;
                 have_frame_ms = true;
             } else if (impl_->has_last_present_tp) {
                 frame_ms = wall_ms;
@@ -6855,6 +6931,11 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
                     impl_->win_present_ms_sum = 0.0;
                     impl_->win_fence_ms_sum = 0.0;
                     impl_->roll_cpu_window_stats_locked(win_s);
+                    impl_->reported_gpu_busy_ms = impl_->win_gpu_busy_n > 0U
+                                                      ? impl_->win_gpu_busy_sum / static_cast<double>(impl_->win_gpu_busy_n)
+                                                      : -1.0;
+                    impl_->win_gpu_busy_sum = 0.0;
+                    impl_->win_gpu_busy_n = 0U;
                     impl_->fps_win_tp = now;
                     impl_->fps_win_frames = 0U;
                 }
@@ -6943,6 +7024,9 @@ VulkanD3d9Backend::FrameTimings VulkanD3d9Backend::last_frame_timings() const no
     ft.window_post_ms = impl_->reported_win_post_ms;
     ft.shown_fps = impl_->reported_shown_fps;
     ft.present_thread = impl_->reported_present_thread;
+    ft.gpu_busy_ms = impl_->reported_gpu_busy_ms;
+    ft.output_width = impl_->last_output_w;
+    ft.output_height = impl_->last_output_h;
     return ft;
 }
 

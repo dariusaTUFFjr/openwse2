@@ -275,6 +275,9 @@ void main() {
     const float rcasLimit = 0.25 - (1.0 / 16.0);
     ivec2 sz = textureSize(src, 0);
     ivec2 mx = max(sz - ivec2(1), ivec2(0));
+    // con.zw: the rendered region in the image's top-left (0: the whole image), so a pass that
+    // stays at the render size never reads the stale pixels beyond it.
+    if (pc.con.z > 0.0) mx = clamp(ivec2(pc.con.zw) - ivec2(1), ivec2(0), mx);
     ivec2 sp = ivec2(gl_FragCoord.xy);
 
     vec3 b = texelFetch(src, clamp(sp + ivec2(0, -1), ivec2(0), mx), 0).rgb;
