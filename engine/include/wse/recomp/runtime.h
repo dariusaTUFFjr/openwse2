@@ -22,6 +22,7 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -366,14 +367,16 @@ private:
         Runtime& rt = of(s);
         GuestFn fn = rt.find(va);
         if (fn == nullptr) {
+            // A COM method thunk (every D3D9/DirectInput call comes here): looked up first, as it
+            // is by far the most frequent (the sets are disjoint).
+            if (const auto c = rt.callables_.find(va); c != rt.callables_.end()) {
+                c->second(*s);
+                return;
+            }
             // An import called through a register (`mov rsi, [rip + IAT]` ... `call rsi`): the
             // slot holds its own VA (`fill_iat`).
             if (rt.import_names_.count(va) != 0) {
                 hook_import(s, va);
-                return;
-            }
-            if (const auto c = rt.callables_.find(va); c != rt.callables_.end()) {
-                c->second(*s);
                 return;
             }
             if (rt.dispatch_fallback && rt.dispatch_fallback(*s, va)) {
@@ -518,13 +521,14 @@ private:
     std::vector<FnRow> table_;
     std::vector<FnRow> hash_table_;
     std::size_t hash_mask_ = 0;
-    std::map<std::uint64_t, void*> fast_map_;
-    std::map<std::uint64_t, ImportShim> imports_;
-    std::map<std::uint64_t, std::string> import_names_;
+    // Looked up on every import and COM call, never iterated: hash maps (were std::map).
+    std::unordered_map<std::uint64_t, void*> fast_map_;
+    std::unordered_map<std::uint64_t, ImportShim> imports_;
+    std::unordered_map<std::uint64_t, std::string> import_names_;
     std::vector<PeImport> import_list_;
     std::map<std::string, ImportShim> named_;           // "kernel32.dll!TlsAlloc" -> shim
     std::map<std::uint64_t, std::uint64_t> iat_values_;  // slot -> translated export (`bind_import_to`)
-    std::map<std::uint64_t, ImportShim> callables_;     // COM method thunks (`add_callable`)
+    std::unordered_map<std::uint64_t, ImportShim> callables_;  // COM method thunks (`add_callable`)
     std::uint64_t fs_base_ = 0;
     std::uint64_t gs_base_ = 0;
     bool fs_set_ = false;
