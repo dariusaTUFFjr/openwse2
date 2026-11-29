@@ -72,7 +72,9 @@ inline constexpr int kStartupReturned = 5;    // the entry point returned
 // Runs the startup. Returns `kStartupSetupError` (after logging why) when nothing could be
 // started; otherwise it never returns and ends the process with one of the codes above, the last
 // report line saying which.
-int run_startup(const StartupOptions& options);
+// `options.exe`, `.lua` and `.pdb` are emptied once the images are translated and loaded
+// (the run never returns, so they would otherwise stay for its whole length).
+int run_startup(StartupOptions& options);
 void flush_pgo_profile_now();
 
 }  // namespace wse::recomp

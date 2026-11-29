@@ -1048,7 +1048,7 @@ void flush_pgo_profile_now() {
     flush_pgo_profile();
 }
 
-int run_startup(const StartupOptions& o) {
+int run_startup(StartupOptions& o) {
     g_log = o.log;
     std::string err;
     if (o.install == nullptr || o.user == nullptr || o.so_dir.empty()) {
@@ -1113,6 +1113,16 @@ int run_startup(const StartupOptions& o) {
         }
     }
     std::sort(g_pdb_syms.begin(), g_pdb_syms.end(), [](const PdbSym& a, const PdbSym& b) { return a.va < b.va; });
+    // The run never returns, so what this frame holds stays for its whole length. Once both
+    // images are mapped, translated and loaded and the PDB's names are copied into
+    // `g_pdb_syms`, the files as read (exe 7 MB, lua5164 0.7 MB, PDB 31 MB for v1.1.5.6) and the
+    // publics list are not used again (the images run from their own mapped copies).
+    std::vector<PdbPublic>().swap(publics);
+    std::vector<std::uint8_t>().swap(o.exe);
+    std::vector<std::uint8_t>().swap(o.lua);
+    std::vector<std::uint8_t>().swap(o.pdb);
+    exe.file = nullptr;
+    lua.file = nullptr;
     static std::atomic<bool> faulted{false};
     rt.on_fault = [](const Fault& f) {
         if (faulted.exchange(true)) return;
@@ -1357,23 +1367,20 @@ int run_startup(const StartupOptions& o) {
     // parameters, the exe return addresses on the guest stack (named by the nearest PDB public),
     // and the printable strings in the raising frames; on_fault prints them.
     static std::uint64_t main_stack_top = 0;  // set once the main stack is prepared
-    static std::map<std::uint64_t, std::string> names;
-    for (const PdbPublic& p : publics) {
-        if (p.section >= 1 && p.section <= exe.img.sections.size()) {
-            names[exe.img.image_base + exe.img.sections[p.section - 1].virtual_address + p.offset] = p.name;
-        }
-    }
     static const std::uint64_t exe_text_b = text_range(exe.img).first;
     static const std::uint64_t exe_text_e = text_range(exe.img).second;
     static const std::uint64_t exe_base = exe.img.image_base;
     static const std::uint8_t* const exe_mapped = exe.mapped;
+    // The nearest PDB public at or below `va`, from `g_pdb_syms` (sorted by address; it was a
+    // second copy of every public in a std::map).
     auto name_of = [](std::uint64_t va) {
-        auto it = names.upper_bound(va);
-        if (it == names.begin()) return std::string("?");
+        auto it = std::upper_bound(g_pdb_syms.begin(), g_pdb_syms.end(), va,
+                                   [](std::uint64_t v, const PdbSym& p) { return v < p.va; });
+        if (it == g_pdb_syms.begin()) return std::string("?");
         --it;
         char off[24];
-        std::snprintf(off, sizeof(off), "+0x%llx", static_cast<unsigned long long>(va - it->first));
-        return it->first == va ? it->second : it->second + off;
+        std::snprintf(off, sizeof(off), "+0x%llx", static_cast<unsigned long long>(va - it->va));
+        return it->va == va ? it->name : it->name + off;
     };
     if (const Runtime::ImportShim* raise = rt.named_shim("KERNEL32.dll", "RaiseException")) {
         const Runtime::ImportShim original = *raise;
