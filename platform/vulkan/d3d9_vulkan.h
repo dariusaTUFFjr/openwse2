@@ -207,6 +207,7 @@ public:
         std::uint64_t ubo_reused_vs = 0;
         std::uint64_t ubo_reused_ps = 0;
         std::uint64_t state_binds_skipped = 0;
+        std::uint64_t render_passes = 0;  // game render passes begun (each loads and stores its targets)
     };
     [[nodiscard]] DrawStats draw_stats() const noexcept;
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).

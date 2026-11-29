@@ -4944,6 +4944,15 @@ void test_d3d9() {
                com(s, device, ci::kIDirect3DDevice9, "Present", {0, 0, 0, 0}) == 0 && d3d.frames() == 1 && recorded.size() == 3 &&
                recorded[1] == "IDirect3DDevice9::DrawPrimitive" && faults.empty(),
            "d3d9: drawing is recorded; Present counts frames");
+    recorded.clear();
+    const std::uint64_t calls_before = d3d.com_calls();
+    expect(com(s, device, ci::kIDirect3DDevice9, "BeginScene", {}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "DrawPrimitive", {4, 0, 2}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "DrawPrimitive", {4, 0, 2}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "EndScene", {}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "Present", {0, 0, 0, 0}) == 0 && recorded.empty() &&
+               d3d.com_calls() == calls_before + 5U,
+           "d3d9: a method's first call is reported once (later calls take the lock-free path); COM calls are counted");
     std::uint64_t self = 0;
     const unsigned char bogus[16] = {1, 2, 3};
     expect(com(s, device, ci::kIDirect3DDevice9, "QueryInterface", {va(ci::kIDirect3DDevice9.iid), va(&self)}) == 0 && self == device &&

@@ -5333,10 +5333,19 @@ void main() {
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbi.renderPass = rp;
         rpbi.framebuffer = fb;
-        rpbi.renderArea = {{0, 0}, {ct.width, ct.height}};
+        // At a reduced render scale the game draws only into the back buffer's top-left region
+        // (viewports, scissors and clears are scaled into it, with this same extent): load, clear
+        // and store only that. A tile-based GPU (Mali) loads and stores every tile of the render
+        // area, so at 50% the full area moved four times the bytes the frame uses, on every pass.
+        const float area_scale = (active_rt == 0U) ? active_scale.load(std::memory_order_relaxed) : 1.0F;
+        const auto [area_w, area_h] = (area_scale < 1.0F)
+                                          ? scaled_render_extent(ct.width, ct.height, area_scale)
+                                          : std::pair<std::uint32_t, std::uint32_t>{ct.width, ct.height};
+        rpbi.renderArea = {{0, 0}, {area_w, area_h}};
         rpbi.clearValueCount = has_depth ? 2U : 1U;
         rpbi.pClearValues = cv.data();
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        ++draw_stats.render_passes;
         render_pass_active = true;
         if (active_rt == 0U) frame_touched_rt = true;
         pending_clear_color = false;

@@ -438,6 +438,8 @@ std::string_view driver_label(wse::platform::DriverMode mode) noexcept {
 
 // Live Vulkan R5a state shared across the render thread and UI `SurfaceHolder.Callback`.
 std::mutex g_vk_m;
+// The live D3D9 shim (its COM call count goes into the report's per-frame work).
+std::atomic<wse::recomp::shim::D3d9*> g_d3d9_shim{nullptr};
 std::shared_ptr<wse::platform::VulkanD3d9Backend> g_vk_backend;
 ANativeWindow* g_pending_window = nullptr;
 std::unique_ptr<wse::platform::android_perf::PerformanceHintSession> g_adpf_session;
@@ -662,6 +664,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
     g_progress_path = (work / "progress.txt").string();
     wse::recomp::shim::D3d9::created_hook() = nullptr;
+    g_d3d9_shim.store(nullptr, std::memory_order_release);
     wse::recomp::shim::User32::created_hook() = nullptr;
     wse::recomp::shim::SystemDlls::created_hook() = nullptr;
     wse::recomp::shim::FmodSteam::created_hook() = nullptr;
@@ -911,6 +914,24 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                         " pipelines=" + std::to_string(bk->cached_pipeline_count()) +
                         " scale=" + format_fixed2(ft.render_scale) +
                         " cpu_ms=" + format_fixed1(ft.cpu_ms);
+                // Work per frame since the previous line: draws, game render passes (each loads and
+                // stores its targets on a tile-based GPU), and D3D9 COM calls through the shim.
+                {
+                    static std::uint64_t last_frame = 0, last_draws = 0, last_passes = 0, last_com = 0;
+                    const auto ds = bk->draw_stats();
+                    const auto* shim = g_d3d9_shim.load(std::memory_order_acquire);
+                    const std::uint64_t com = shim != nullptr ? shim->com_calls() : 0U;
+                    if (last_frame != 0U && frame > last_frame) {
+                        const std::uint64_t nf = frame - last_frame;
+                        line += " draws_pf=" + std::to_string((ds.draws - last_draws) / nf) +
+                                " passes_pf=" + std::to_string((ds.render_passes - last_passes) / nf) +
+                                " com_pf=" + std::to_string((com - last_com) / nf);
+                    }
+                    last_frame = frame;
+                    last_draws = ds.draws;
+                    last_passes = ds.render_passes;
+                    last_com = com;
+                }
                 if (ft.gpu_ms >= 0.0) {
                     line += " gpu_ms=" + format_fixed1(ft.gpu_ms);
                 }
@@ -1059,6 +1080,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     // Hook into the R4/R5/R6 shims without modifying `r4_startup.cpp` (preserves translator_fingerprint).
     wse::recomp::shim::D3d9::created_hook() = [](wse::recomp::shim::D3d9& d3d) {
         const std::lock_guard<std::mutex> lock(g_vk_m);
+        g_d3d9_shim.store(&d3d, std::memory_order_release);
         if (g_vk_backend) d3d.backend = g_vk_backend.get();
         d3d.input_hub = &wse::recomp::shim::RecompInputHub::shared();
     };

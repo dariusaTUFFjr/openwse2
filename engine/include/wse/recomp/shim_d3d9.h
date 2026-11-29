@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <set>
 #include <string>
@@ -80,6 +81,9 @@ public:
     }
     // Called with every device the moment it is built: a tool sets it before a run (`r4_run
     // --capture` sets `on_call`), so the startup code itself needs no change.
+    // COM method calls dispatched so far (all interfaces), for the per-frame count in reports.
+    [[nodiscard]] std::uint64_t com_calls() const noexcept { return com_calls_.load(std::memory_order_relaxed); }
+
     static std::function<void(D3d9&)>& created_hook() {
         static std::function<void(D3d9&)> hook;
         return hook;
@@ -476,8 +480,11 @@ private:
         }
     }
     // Runs `m` and, when capturing, reports the call with its data.
+    // `run` is taken as is (not a std::function: wrapping the per-call lambda allocated on every
+    // D3D9 call, since its captures do not fit the small-object buffer).
+    template <typename Run>
     void captured(const std::string& iface, const std::string& method, CpuState& s, Obj* o, std::uint64_t self, bool com_method,
-                  const std::function<void()>& run) {
+                  Run&& run) {
         if (!on_call) {
             run();
             return;
@@ -580,14 +587,34 @@ private:
         return d;
     }
 
-    void first_call(const std::string& name) {
+    // Reports a method's first call (`on_first_call`). It runs on every call of hot methods
+    // (DrawIndexedPrimitive, the shader constants, effect passes, buffer Unlock), where it built a
+    // std::string, took the lock and searched `seen_` each time. Now a name already reported is
+    // found by its address in `seen_fast_` without a lock or an allocation (string literals and
+    // the per-method names the tables hold do not move); a miss takes the old path, which still
+    // decides by content, so the address table is only a cache.
+    void first_call(const char* name) {
+        const auto key = reinterpret_cast<std::uintptr_t>(name);
+        std::size_t h = (key >> 4) & (kSeenFastSlots - 1U);
+        for (std::size_t i = 0; i < kSeenFastSlots; ++i, h = (h + 1U) & (kSeenFastSlots - 1U)) {
+            const std::uintptr_t v = seen_fast_[h].load(std::memory_order_acquire);
+            if (v == key) return;
+            if (v == 0U) break;
+        }
         bool first = false;
         {
             const std::lock_guard<std::mutex> lock(m_);
             first = seen_.insert(name).second;
         }
+        // Remember the address (first free slot; never removed, so probing stays valid).
+        h = (key >> 4) & (kSeenFastSlots - 1U);
+        for (std::size_t i = 0; i < kSeenFastSlots; ++i, h = (h + 1U) & (kSeenFastSlots - 1U)) {
+            std::uintptr_t expected = 0U;
+            if (seen_fast_[h].compare_exchange_strong(expected, key, std::memory_order_acq_rel) || expected == key) break;
+        }
         if (first && on_first_call) on_first_call(name);
     }
+    void first_call(const std::string& name) { first_call(name.c_str()); }
 
     // A guest object: 64 bytes whose first word is the vtable of `kind`.
     std::uint64_t create(Kind kind, int variant = 0, Desc desc = {}, std::uint64_t parent = 0, bool child = false) {
@@ -929,6 +956,7 @@ private:
                 };
             }
             rt_.add_callable(va, [this, m, iname = std::string(iface.name), name](CpuState& s) {
+                com_calls_.fetch_add(1U, std::memory_order_relaxed);
                 const std::uint64_t self = s.gpr[1];
                 Obj* o = obj(self);
                 if (o == nullptr) {
@@ -1059,6 +1087,7 @@ private:
     Runtime& rt_;
     D3d9Config cfg_;
     mutable std::mutex m_;
+    std::atomic<std::uint64_t> com_calls_{0};
     std::map<int, Table> tables_;
     std::map<std::uint64_t, std::unique_ptr<Obj>> objs_;
     std::set<std::uint64_t> released_;  // count reached zero; freed at the next Present when unused
@@ -1067,6 +1096,9 @@ private:
     std::map<std::uint64_t, std::unique_ptr<DeviceState>> devices_;
     std::vector<std::unique_ptr<std::uint8_t[]>> blocks_;
     std::set<std::string> seen_;
+    // `first_call`'s lock-free cache: addresses of names already reported (0: free slot).
+    static constexpr std::size_t kSeenFastSlots = 512;
+    std::array<std::atomic<std::uintptr_t>, kSeenFastSlots> seen_fast_{};
     std::uint64_t frames_ = 0;
     std::uint64_t next_handle_ = 0x7E000000;
     std::uint64_t next_effect_shader_ = 0xE000000000000000ULL;
