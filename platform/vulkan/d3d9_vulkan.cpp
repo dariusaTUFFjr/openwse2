@@ -59,6 +59,8 @@ constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // un
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
 // frame N+1 while the GPU draws frame N. Each slot owns its command buffers, fence and host rings.
 constexpr std::size_t kFramesInFlight = 2U;
+// A fence wait at least this long means the GPU held the frame back (`advance_frame_slot`).
+constexpr double kGpuLimitedWaitMs = 1.0;
 // Upload staging per frame slot: grows as needed; past this size an upload first waits for the
 // frame so far (long loads that never present would otherwise grow it without bound).
 constexpr VkDeviceSize kInitialStagingBytes = 4ULL * 1024ULL * 1024ULL;
@@ -2809,10 +2811,17 @@ struct VulkanD3d9Backend::Impl {
         const bool measure = frame_in_flight && vk.get_fence_status != nullptr && fence_timing_applies();
         const bool blocked = measure && vk.get_fence_status(h.device, frame_fence) == VK_NOT_READY;
         const auto submitted = submit_tp;
+        const auto wait_start = std::chrono::steady_clock::now();
         wait_current_slot();
         if (measure) {
             const auto done = std::chrono::steady_clock::now();
-            if (blocked) {
+            // A wait that barely blocked only says the GPU ended about when the CPU did: at a frame
+            // cap the game paces itself to (WSE2's iMaxFrameRate), every GPU frame then "takes" a
+            // whole frame (PanVK menus read 16.7 ms at 60 FPS, 2026-11-29), and dynamic resolution
+            // dropped a menu that held 60 FPS from 95% to 50%. Only a wait of
+            // `kGpuLimitedWaitMs` or more shows the GPU holding the frame back.
+            const double waited = std::chrono::duration<double, std::milli>(done - wait_start).count();
+            if (blocked && waited >= kGpuLimitedWaitMs) {
                 const auto start = std::max(last_fence_done_tp, submitted);
                 last_gpu_busy_ms = std::chrono::duration<double, std::milli>(done - start).count();
                 win_gpu_busy_sum += last_gpu_busy_ms;
