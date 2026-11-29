@@ -1215,11 +1215,18 @@ void test_abi_contract(const char* dir) {
     put(kCallsClobberer, {0xE8, 0xBB, 0xFF, 0xFF, 0xFF, 0xC3});           // call kClobbers; ret
     put(kClobberCallee, {0x48, 0xC7, 0xC3, 0x07, 0x00, 0x00, 0x00, 0xC3}); // mov rbx,7; ret
     put(kCaller, {0x48, 0x89, 0xCB, 0xE8, 0xE8, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xD8, 0xC3});  // mov rbx,rcx; call kClobberCallee; mov rax,rbx; ret
-    const ImageView view(img.data(), kAbiBase, img.size(), kAbiBase + 0x1000U, kAbiBase + 0x1100U);
+    // Context readers (a call or a tail jump to RtlCaptureContext / setjmp): no keepers.
+    constexpr std::uint64_t kCallsCapture = 0x401140, kCaptureThunk = 0x401150;
+    put(kCallsCapture, {0x53, 0xE8, 0xBA, 0xFE, 0xFF, 0xFF, 0x5B, 0xC3});  // push rbx; call kSaves; pop rbx; ret
+    put(kCaptureThunk, {0xFF, 0x25, 0xAA, 0x06, 0x00, 0x00});              // jmp [rip+0x6AA] (slot 0x401800)
+    const ImageView view(img.data(), kAbiBase, img.size(), kAbiBase + 0x1000U, kAbiBase + 0x1200U);
     const std::set<std::uint64_t> entries{kSaves, kClobbers, kUsesIncoming, kStoresThroughPointer, kSavesInVolatile,
-                                          kCallsClobberer, kClobberCallee, kCaller};
+                                          kCallsClobberer, kClobberCallee, kCaller, kCallsCapture, kCaptureThunk};
     Discoverer disc(view);
-    auto classify = [](const DInsn&) { return abi::CallKind::keeps; };
+    auto classify = [](const DInsn& d) {
+        // The two context readers stand in for calls to RtlCaptureContext / setjmp.
+        return d.va == kCallsCapture + 1 || d.va == kCaptureThunk ? abi::CallKind::reads_context : abi::CallKind::keeps;
+    };
     std::map<std::uint64_t, abi::Facts> facts;
     for (const std::uint64_t e : entries) facts[e] = abi::check(disc.discover(e, entries), classify);
     expect(facts[kSaves].ok, "B1 abi: a function that saves and restores rbx keeps the contract");
@@ -1232,6 +1239,24 @@ void test_abi_contract(const char* dir) {
     const std::set<std::uint64_t> keep = abi::keepers(facts);
     expect(keep.count(kSaves) == 1U && keep.count(kCallsClobberer) == 0U && keep.count(kClobbers) == 0U,
            "B1 abi: keepers drops a function whose callee breaks the contract");
+    expect(!facts[kCallsCapture].ok && !facts[kCaptureThunk].ok,
+           "B1 abi: calling or tail-jumping to a context reader (RtlCaptureContext, setjmp) is no keeper");
+    expect(abi::import_reads_context("RtlCaptureContext") && abi::import_reads_context("_setjmp") &&
+               !abi::import_reads_context("HeapAlloc"),
+           "B1 abi: the context-reading imports are named");
+
+    // The frame register of a function that starts inside a .pdata range is that range's.
+    {
+        PeImage pe;
+        pe.functions.push_back(PeFunctionRange{0x1000, 0x1100, 0x1F00, 0});
+        std::vector<std::uint8_t> raw(0x2000U, 0U);
+        raw[0x1F00 + 3] = 0x05;  // UNWIND_INFO FrameRegister = rbp
+        expect(abi::frame_register(raw.data(), raw.size(), pe, 0x1000) == 5 &&
+                   abi::frame_register(raw.data(), raw.size(), pe, 0x1050) == 5 &&
+                   abi::frame_register(raw.data(), raw.size(), pe, 0x1100) == -1 &&
+                   abi::frame_register(raw.data(), raw.size(), pe, 0x0800) == -1,
+               "B1 abi: a function inside a .pdata range uses that range's frame register");
+    }
 
     // The caller keeps rbx in its own register across the call when (and only when) the callee
     // is listed: with the clobbering callee listed, rax is the caller's rbx; unlisted, the
@@ -1270,6 +1295,76 @@ void test_abi_contract(const char* dir) {
         expect(ran && s.gpr[0] == (listed == 1 ? 0x42ULL : 7ULL),
                listed == 1 ? "B1 abi: a call to a listed callee keeps the caller's rbx in its register"
                            : "B1 abi: a call to an unlisted callee reloads rbx after it");
+    }
+
+    // A restore that names every register (longjmp, a captured context) after a call to a keeper.
+    // F sets rbx = 0x42, calls S (setjmp's stand-in, returns 0), sets rbx = 7, calls the keeper G,
+    // whose import restores to S's return address with rax = 1 and rbx = 0x42 (the jump buffer).
+    // With the full-context bit F must see 0x42; a plain unwind keeps F's own 7 (B1's design).
+    {
+        constexpr std::uint64_t kS = 0x401100, kG = 0x401110, kF = 0x401120, kR1 = 0x401128, kSlot = 0x401800;
+        put(kS, {0x31, 0xC0, 0xC3});                          // xor eax,eax; ret
+        put(kG, {0xFF, 0x15, 0xEA, 0x06, 0x00, 0x00, 0xC3});  // call [rip+0x6EA] (kSlot); ret
+        put(kF, {0x48, 0x89, 0xCB,                            // mov rbx,rcx
+                 0xE8, 0xD8, 0xFF, 0xFF, 0xFF,                // call kS (returns to kR1)
+                 0x85, 0xC0,                                  // kR1: test eax,eax
+                 0x75, 0x0C,                                  // jnz done
+                 0x48, 0xC7, 0xC3, 0x07, 0x00, 0x00, 0x00,    // mov rbx,7
+                 0xE8, 0xD8, 0xFF, 0xFF, 0xFF,                // call kG
+                 0x48, 0x89, 0xD8,                            // done: mov rax,rbx
+                 0xC3});                                      // ret
+        const ImageView rview(img.data(), kAbiBase, img.size(), kAbiBase + 0x1000U, kAbiBase + 0x1200U);
+        const std::set<std::uint64_t> rentries{kS, kG, kF};
+        Discoverer rdisc(rview);
+        for (int full = 0; full < 2; ++full) {
+            ImageInfo info;
+            info.base = kAbiBase;
+            info.iat_begin = kSlot;
+            info.iat_end = kSlot + 8;
+            info.resumable.insert(kF);
+            info.abi_keepers.insert(kS);
+            info.abi_keepers.insert(kG);
+            R1Translator tr(info);
+            tr.declare({kS, kG, kF});
+            std::string why;
+            const bool lifted = tr.lift(rdisc.discover(kS, rentries), &why) && tr.lift(rdisc.discover(kG, rentries), &why) &&
+                                tr.lift(rdisc.discover(kF, rentries), &why);
+            expect(lifted, "B1 restore: lift F, S and G");
+            std::vector<char> obj;
+            std::string err;
+            expect(tr.emit_object(2, obj, nullptr, &err) && !obj.empty(), "B1 restore: emit");
+            const std::string o = std::string(dir) + "/b1_restore_" + std::to_string(full) + ".o";
+            const std::string so = std::string(dir) + "/b1_restore_" + std::to_string(full) + ".so";
+            std::ofstream(o, std::ios::binary).write(obj.data(), static_cast<std::streamsize>(obj.size()));
+            std::string log;
+            expect(link_shared_object({o}, so, &log), "B1 restore: link");
+            void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+            expect(h != nullptr, "B1 restore: dlopen");
+            if (h == nullptr) continue;
+            LoadedCode code;
+            code.adopt_handle(h);
+            Runtime rt;
+            rt.add_table(static_cast<const FnRow*>(code.sym("wse_fn_table")),
+                         static_cast<std::size_t>(*static_cast<const std::uint64_t*>(code.sym("wse_fn_table_count"))));
+            // The import G calls: F's call-site rsp is 16 above (G's return address and F's).
+            rt.set_import(kSlot, [full](CpuState& st) {
+                const std::uint64_t site = st.gpr[4] + 16;
+                st.gpr[0] = 1;
+                st.gpr[3] = 0x42;
+                st.gpr[4] = site;
+                st.rip = kR1;
+                st.unwind_rsp = site | (full == 1 ? 2U : 0U);
+            });
+            GuestStack stack;
+            CpuState s;
+            stack.prepare(s);
+            s.gpr[1] = 0x42;
+            s.gpr[3] = 0xDEADBEEFULL;
+            const bool ran = rt.run(s, kF);
+            expect(ran && s.gpr[0] == (full == 1 ? 0x42ULL : 7ULL),
+                   full == 1 ? "B1 restore: a full-context restore after a keeper call reloads the nonvolatile registers"
+                             : "B1 restore: a plain unwind after a keeper call keeps the frame's own values");
+        }
     }
 }
 

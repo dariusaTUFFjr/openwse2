@@ -635,6 +635,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                 op0.mem.index == ZYDIS_REGISTER_NONE) {
                 const auto it = import_name.find(di.next() + static_cast<std::uint64_t>(op0.mem.disp.value));
                 if (it != import_name.end() && abi::import_never_returns(it->second)) return abi::CallKind::noreturn;
+                if (it != import_name.end() && abi::import_reads_context(it->second)) return abi::CallKind::reads_context;
             }
             return abi::CallKind::keeps;  // an import or an indirect target: the standard ABI
         };

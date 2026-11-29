@@ -63,7 +63,18 @@ enum class CallKind {
     keeps,     // direct callee, import or indirect target: assumed to keep the contract
     noreturn,  // transfers elsewhere for good (RtlUnwindEx, RtlRestoreContext, longjmp, exit)
     chkstk,    // __chkstk / _alloca_probe: preserves every register but r10 and r11, no home area
+    reads_context,  // reads the caller's nonvolatile registers (RtlCaptureContext, setjmp): the
+                    // calling function is no keeper, so its callers store them before the call
 };
+
+// Imports that read the caller's nonvolatile registers as data. A caller that skipped storing
+// them (a call to a keeper) would hand over stale CpuState copies.
+inline bool import_reads_context(const std::string& name) {
+    for (const char* p : {"RtlCaptureContext", "GetThreadContext", "setjmp", "_setjmp", "_setjmpex"}) {
+        if (name == p) return true;
+    }
+    return false;
+}
 
 // Imports that never come back to the instruction after the call.
 inline bool import_never_returns(const std::string& name) {
@@ -380,6 +391,7 @@ Facts check(const DFunction& f, Classify&& classify,
                 } else {
                     kind = classify(d);
                 }
+                if (kind == CallKind::reads_context) return fail("calls a function that reads the caller's registers", d.va);
                 path_ends = kind == CallKind::noreturn;
                 for (int r = 0; r < kRegs; ++r) {
                     if (kind == CallKind::chkstk ? (r == 10 || r == 11) : ((kVolatile >> r) & 1U) != 0U) s.r[r] = Val{};
@@ -428,6 +440,8 @@ Facts check(const DFunction& f, Classify&& classify,
                         const auto ti = idx.find(t);
                         if (ti != idx.end()) succ.push_back(ti->second);
                     }
+                } else if (classify(d) == CallKind::reads_context) {
+                    return fail("tail-jumps to a function that reads the caller's registers", d.va);
                 } else if (classify(d) != CallKind::noreturn && !restored(s)) {
                     return fail("tail-jumps through memory or a register before restoring", d.va);
                 }
@@ -501,15 +515,17 @@ inline std::set<std::uint64_t> keepers(const std::map<std::uint64_t, Facts>& fac
 // The frame register a function's unwind info names (UNWIND_INFO.FrameRegister), or -1. `begin`
 // is the function's entry RVA; `image` is mapped at `pe.image_base`.
 inline int frame_register(const std::uint8_t* image, std::size_t size, const PeImage& pe, std::uint32_t begin) {
+    // The range that holds `begin`: a function that starts inside another's range (hand-written
+    // assembly such as LuaJIT's VM, `add_interior_resumable`) runs in that range's frame.
     const auto& fns = pe.functions;
     std::size_t lo = 0, hi = fns.size();
     while (lo < hi) {
         const std::size_t mid = (lo + hi) / 2;
-        if (fns[mid].begin < begin) lo = mid + 1;
+        if (fns[mid].begin <= begin) lo = mid + 1;
         else hi = mid;
     }
-    if (lo == fns.size() || fns[lo].begin != begin) return -1;
-    const std::uint32_t uw = fns[lo].unwind;
+    if (lo == 0 || begin >= fns[lo - 1].end) return -1;
+    const std::uint32_t uw = fns[lo - 1].unwind;
     if (static_cast<std::size_t>(uw) + 4U > size) return -1;
     const int reg = image[uw + 3] & 0x0F;
     return reg == 0 ? -1 : reg;

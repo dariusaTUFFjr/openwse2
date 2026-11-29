@@ -704,13 +704,16 @@ void guest_call(Ctx& c, std::uint64_t ret_va, llvm::BasicBlock* resume, std::uin
     llvm::Value* target = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::unwind_rsp));
     c.B.CreateCondBr(c.B.CreateICmpNE(target, c.B.getInt64(0)), unwinding, bad);
     c.B.SetInsertPoint(unwinding);
-    c.B.CreateCondBr(c.B.CreateICmpEQ(target, site_rsp), here, outward);
+    // Bit 1 marks a restore whose context names every register (`Seh::kUnwindFullContext`).
+    llvm::Value* target_rsp = c.B.CreateAnd(target, c.B.getInt64(~std::uint64_t{2}));
+    c.B.CreateCondBr(c.B.CreateICmpEQ(target_rsp, site_rsp), here, outward);
     c.B.SetInsertPoint(outward);
     c.B.CreateRetVoid();  // the state already holds the target's context: just return
     c.B.SetInsertPoint(here);
     c.B.CreateStore(c.B.getInt64(0), c.state_ptr(cpu_offset::unwind_rsp));
     if (resume != nullptr) {
-        c.B.CreateBr(resume);
+        llvm::Value* full = c.B.CreateICmpNE(c.B.CreateAnd(target, c.B.getInt64(2)), c.B.getInt64(0));
+        c.B.CreateCondBr(full, c.resume_full, resume);
     } else {
         c.emit_unsupported(ret_va, "unwind into a frame with no exception handler");
     }
@@ -1076,13 +1079,23 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
     llvm::BasicBlock* resume = nullptr;
     if (resumable) {
         resume = llvm::BasicBlock::Create(*impl.context, "resume", f);
+        c.resume_full = llvm::BasicBlock::Create(*impl.context, "resume_full", f);
+        llvm::BasicBlock* dispatch = llvm::BasicBlock::Create(*impl.context, "resume_dispatch", f);
         llvm::BasicBlock* unknown = llvm::BasicBlock::Create(*impl.context, "resume_unknown", f);
         c.B.SetInsertPoint(resume);
-        // Only the volatile registers and rsp: `guest_call` branches here after reloading what
-        // its call saved, so the nonvolatile ones already hold the values at that call (from the
-        // context after a full save; this frame's own after a call to an `abi_keepers` function,
-        // whose stale CpuState copies the unwinder restored must not replace them).
+        // An unwind (RtlUnwindEx, consolidation): only the volatile registers and rsp.
+        // `guest_call` branches here after reloading what its call saved, so the nonvolatile ones
+        // already hold the values at that call (from the context after a full save; this frame's
+        // own after a call to an `abi_keepers` function, whose stale CpuState copies the unwinder
+        // restored must not replace them).
         c.reload(abi::kVolatile | abi::bit(4));
+        c.B.CreateBr(dispatch);
+        // A restore that names every register (longjmp's jump buffer, a captured context): the
+        // nonvolatile values come from it, not from this frame (they changed since the capture).
+        c.B.SetInsertPoint(c.resume_full);
+        c.reload();
+        c.B.CreateBr(dispatch);
+        c.B.SetInsertPoint(dispatch);
         llvm::Value* rip = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::rip));
         llvm::SwitchInst* sw = c.B.CreateSwitch(rip, unknown, static_cast<unsigned>(blocks.size()));
         for (const auto& [va, bb] : blocks) {
