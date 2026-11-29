@@ -267,7 +267,7 @@ private fun PerformanceSettingsSection(
             selectedIndex = resIdx,
             columns = 3,
             valueReadout = if (resIdx == 0) "Auto" else resolutionLabels[resIdx],
-            enabled = true,
+            enabled = enabled,
             onSelected = onPictureResolutionChange
         )
         LauncherSectionDivider()
@@ -276,7 +276,7 @@ private fun PerformanceSettingsSection(
             headline = "Sharpen picture (FSR)",
             supporting = "Recovers crisp edges when resolution scales down",
             checked = pictureSharpen,
-            enabled = true,
+            enabled = enabled,
             onCheckedChange = onPictureSharpenChange
         )
         LauncherSectionDivider()
@@ -284,7 +284,7 @@ private fun PerformanceSettingsSection(
         SwitchListItem(
             headline = "Smooth jagged edges (FXAA)",
             checked = pictureFxaa,
-            enabled = true,
+            enabled = enabled,
             onCheckedChange = onPictureFxaaChange
         )
         LauncherSectionDivider()

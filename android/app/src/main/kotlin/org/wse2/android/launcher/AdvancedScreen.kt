@@ -302,6 +302,58 @@ fun AdvancedScreen(
                 }
             }
 
+            // Reports stay out of the collapsed developer tools: players are asked to send them.
+            val saveContext = LocalContext.current
+            val saveReport = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("text/plain")
+            ) { uri ->
+                if (uri != null) {
+                    val runner = R4StartupRunner.get(saveContext.applicationContext as Application)
+                    val text = runner.reportToSave()
+                    val saved = text != null && runner.saveReport(uri, text)
+                    Toast.makeText(
+                        saveContext,
+                        if (saved) "Report saved." else "There is no report to save yet.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            val runnerForPrev = remember(saveContext) {
+                R4StartupRunner.get(saveContext.applicationContext as Application)
+            }
+            val hasPrevCrashReport = remember(r4State) { runnerForPrev.hasPreviousCrashReport() }
+            val savePrevReport = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("text/plain")
+            ) { uri ->
+                if (uri != null) {
+                    val text = runnerForPrev.previousCrashReportToSave()
+                    val saved = text != null && runnerForPrev.saveReport(uri, text)
+                    Toast.makeText(
+                        saveContext,
+                        if (saved) "Previous report saved." else "There is no previous report to save.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            LauncherSectionHeader(title = "Reports")
+            LauncherGroupedCard {
+                WseListRow(
+                    title = "Save the game test report",
+                    supporting = "Saves what the game test has written so far as a text file, even " +
+                        "while it is running.",
+                    showDivider = hasPrevCrashReport,
+                    onClick = { saveReport.launch("wse2-game-test-report.txt") }
+                )
+                if (hasPrevCrashReport) {
+                    WseListRow(
+                        title = "Save the previous report",
+                        supporting = "Saves the report from the run before this one as a text file.",
+                        showDivider = false,
+                        onClick = { savePrevReport.launch("wse2-previous-report.txt") }
+                    )
+                }
+            }
+
             LauncherSectionHeader(title = "Developer tools")
             LauncherGroupedCard {
                 WseListRow(
@@ -446,53 +498,6 @@ fun AdvancedScreen(
                         enabled = liveVulkanEnabled,
                         onClick = onLaunchRecompVulkan
                     )
-                    val saveContext = LocalContext.current
-                    val saveReport = rememberLauncherForActivityResult(
-                        ActivityResultContracts.CreateDocument("text/plain")
-                    ) { uri ->
-                        if (uri != null) {
-                            val runner = R4StartupRunner.get(saveContext.applicationContext as Application)
-                            val text = runner.reportToSave()
-                            val saved = text != null && runner.saveReport(uri, text)
-                            Toast.makeText(
-                                saveContext,
-                                if (saved) "Report saved." else "There is no report to save yet.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                    WseListRow(
-                        title = "Save the game test report",
-                        supporting = "Saves what the game test has written so far as a text file, even " +
-                            "while it is running.",
-                        showDivider = true,
-                        onClick = { saveReport.launch("wse2-game-test-report.txt") }
-                    )
-                    val runnerForPrev = remember(saveContext) {
-                        R4StartupRunner.get(saveContext.applicationContext as Application)
-                    }
-                    val hasPrevCrashReport = remember(r4State) { runnerForPrev.hasPreviousCrashReport() }
-                    val savePrevReport = rememberLauncherForActivityResult(
-                        ActivityResultContracts.CreateDocument("text/plain")
-                    ) { uri ->
-                        if (uri != null) {
-                            val text = runnerForPrev.previousCrashReportToSave()
-                            val saved = text != null && runnerForPrev.saveReport(uri, text)
-                            Toast.makeText(
-                                saveContext,
-                                if (saved) "Previous report saved." else "There is no previous report to save.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                    if (hasPrevCrashReport) {
-                        WseListRow(
-                            title = "Save the previous report",
-                            supporting = "Saves the report from the run before this one as a text file.",
-                            showDivider = true,
-                            onClick = { savePrevReport.launch("wse2-previous-report.txt") }
-                        )
-                    }
                     SwitchListItem(
                         headline = "Work from a copy of the game folder",
                         supporting = "Copies the game folder (without other modules) into the app " +

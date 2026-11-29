@@ -3652,6 +3652,12 @@ void test_r5a_vulkan_d3d9_backend() {
                                 rgba[rpx], rgba[rpx + 1], rgba[rpx + 2]);
                 }
                 expect(p4, "P3 draw caches (system): a texture recreated mid-frame is sampled, not its old view");
+
+                // The report's "textures live" count: a destroyed texture leaves it.
+                const std::uint64_t live = bk.memory_stats().textures_live;
+                bk.destroy_texture(8);
+                expect(live >= 2U && bk.memory_stats().textures_live == live - 1U,
+                       "memory stats (system): textures_live counts created minus destroyed textures");
             }
         }
 

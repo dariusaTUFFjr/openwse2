@@ -6847,6 +6847,31 @@ void test_r6_input_shims_and_adaptive_touch() {
         expect(battle_vis.size() <= 11U,
                "R6 Minimal Battle HUD: default battle screen stays uncluttered (<= 11 buttons)");
 
+        // The "Mods" toggle follows detection, which the app always runs: hidden with no mod
+        // buttons, shown with one.
+        {
+            RecompInputHub dhub;
+            dhub.set_screen_size(2412, 1080);
+            dhub.set_surface_size(2412, 1080);
+            dhub.on_show_cursor(false);
+            auto has_mod_menu = [&dhub] {
+                for (const auto& b : dhub.visible_buttons_snapshot()) {
+                    if (b.id == "mod_menu") return true;
+                }
+                return false;
+            };
+            dhub.apply_detected_mod_controls(wse::platform::DetectedModControls{});
+            expect(!has_mod_menu(), "R6 Minimal Battle HUD: no detected mod buttons, no Mods toggle");
+            wse::platform::DetectedModControls one;
+            wse::platform::DetectedModButton whistle;
+            whistle.id = "mod_whistle";
+            whistle.label = "Whistle";
+            whistle.dik_code = dik::kV;
+            one.buttons.push_back(whistle);
+            dhub.apply_detected_mod_controls(one);
+            expect(has_mod_menu(), "R6 Minimal Battle HUD: one detected mod button shows the Mods toggle");
+        }
+
         // Orders button: hold & flick up -> Charge! macro (F1 then F3).
         for (const auto& b : battle_vis) {
             if (b.id == "orders") {

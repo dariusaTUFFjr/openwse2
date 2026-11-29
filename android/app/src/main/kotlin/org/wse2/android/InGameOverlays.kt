@@ -920,12 +920,15 @@ internal class InGameKeyboardOverlay(
                 repeat(deleted) { onText("\b") }
                 if (added.isNotEmpty()) {
                     if (stickyCtrl || stickyAlt) {
-                        val ch = added.last().uppercaseChar()
+                        // The modifier applies to the first character; the rest of a multi-character
+                        // commit goes on as text.
+                        val ch = added.first().uppercaseChar()
                         val dik = asciiToDik(ch)
                         val vk = ch.code
                         if (dik != 0) {
                             sendKey(dik, vk)
                             refreshModifiers()
+                            if (added.length > 1) onText(added.substring(1))
                         } else {
                             onText(added)
                         }

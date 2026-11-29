@@ -569,6 +569,7 @@ public:
             dst.enabled = true;
             ++slot;
         }
+        detected_mod_count_ = slot;  // the buttons placed, before the loop below runs `slot` to 10
         // Hide unused extra slots unless manually enabled.
         for (; slot < 10U; ++slot) {
             const std::size_t idx = extra_start_index_ + slot;
@@ -576,7 +577,6 @@ public:
                 buttons_[idx].visible = false;
             }
         }
-        detected_mod_count_ = slot;
         mods_expanded_ = false;
         for (auto& b : buttons_) {
             if (b.id == "mod_menu") {
@@ -1251,7 +1251,7 @@ public:
         }
 
         // 3. Minimal Iron & Gold hold-and-flick radial wheel (Orders 6-wedge or Weapon/Gear 4-wedge).
-        if (radial_mode_ != RadialMode::none && radial_open_) {
+        if (radial_mode_ != RadialMode::none && radial_open_ && scene_ == TouchScene::battle) {
             emit_radial_overlay_locked(out_frame, base_vtx, w, h, short_side);
         }
 
@@ -1940,6 +1940,21 @@ private:
             for (auto& b : buttons_) {
                 if (b.action == OverlayActionKind::zoom_hold) b.latched = false;
             }
+        }
+        // Leaving the battle (the Orders sub-pad is part of it): a held radial wheel closes
+        // without firing, and queued order keys are dropped, so none reach a menu.
+        if (next != TouchScene::battle && next != TouchScene::orders) {
+            radial_mode_ = RadialMode::none;
+            radial_pointer_ = -1;
+            radial_open_ = false;
+            radial_selected_ = -1;
+            if (macro_active_dik_ != 0U) {
+                set_key_locked(macro_active_dik_, false);
+                macro_active_dik_ = 0U;
+            }
+            macro_keys_.clear();
+            macro_hold_frames_ = 0;
+            macro_gap_frames_ = 0;
         }
         if (next != TouchScene::campaign_map) {
             map_look_mode_ = false;

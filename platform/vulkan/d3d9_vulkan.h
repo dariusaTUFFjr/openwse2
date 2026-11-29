@@ -222,6 +222,7 @@ public:
         std::uint64_t vk_host_visible = 0;  // host-visible blocks (rings, readbacks, staging)
         std::uint64_t buffer_shadow = 0;    // CPU copies of vertex/index buffers (`BufferObj::shadow`)
         std::uint64_t staging = 0;          // staging rings, all frame slots
+        std::uint64_t textures_live = 0;    // texture objects alive (created and not destroyed)
     };
     [[nodiscard]] MemoryStats memory_stats() const noexcept;
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).

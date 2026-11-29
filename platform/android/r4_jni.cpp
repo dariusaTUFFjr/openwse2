@@ -522,11 +522,14 @@ void log_memory_line() {
         line += " | vk=" + mib(ms.vk_in_use) + "/" + mib(ms.vk_reserved) + " img=" + mib(ms.vk_images) +
                 " host=" + mib(ms.vk_host_visible) + " vb_copy=" + mib(ms.buffer_shadow) + " staging=" + mib(ms.staging);
     }
+    std::string counts;  // whether the game frees what it loads (WSE2's on-demand textures unload)
+    if (bk) counts += " | textures live=" + std::to_string(bk->memory_stats().textures_live);
     if (const auto* shim = g_d3d9_shim.load(std::memory_order_acquire)) {
         const auto mb = shim->cpu_memory_bytes();
         line += " | shim_vb=" + mib(mb.buffers) + " shim_tex=" + mib(mb.textures) + " shim_other=" + mib(mb.other);
+        counts += " released=" + std::to_string(shim->freed());
     }
-    report(line + " MiB\n");
+    report(line + " MiB" + counts + "\n");
 }
 
 std::atomic<bool> g_memory_logger_started{false};
@@ -666,6 +669,28 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         if (cheats_on) {
             report("cheats-menu: enabled (cheat mode active in config)\n");
         }
+    }
+    // WSE2 loads a texture when it is first drawn and unloads it after `iOnDemandTextureTimeout`
+    // only with `bOnDemandTextures` on; off, it loads every texture at start (a heavy module's
+    // GPU memory and load time). The launcher shows "on" when the key is missing, so say what the
+    // game itself reads. While `[General] bFirstRun` is true (or missing), WSE2's first-run setup
+    // (in WinMain, before `mbCoreGame::saveConfig`) overrides the key: off on any 64-bit system.
+    {
+        std::string cfg;
+        std::string what;
+        if (!user.read_text("Documents/Mount&Blade Warband WSE2/rgl_config.ini", cfg)) {
+            what = "no rgl_config.ini (first-run setup turns it off on 64-bit)";
+        } else {
+            bool on = false;
+            bool first_run = true;
+            const std::string low = wse::platform::mod_detect_detail::to_lower_ascii(cfg);
+            const bool has_key = wse::platform::mod_detect_detail::parse_ini_bool(low, "bondemandtextures", on);
+            const bool has_first = wse::platform::mod_detect_detail::parse_ini_bool(low, "bfirstrun", first_run);
+            what = has_key ? (on ? "on" : "off") : "not in rgl_config.ini";
+            what += std::string(", bFirstRun=") + (has_first ? (first_run ? "true" : "false") : "missing");
+            if (!has_first || first_run) what += " (first-run setup will turn it off on 64-bit)";
+        }
+        report("textures on demand: " + what + "\n");
     }
 
     wse::recomp::StartupOptions o;

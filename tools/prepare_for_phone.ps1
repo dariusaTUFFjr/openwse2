@@ -4,7 +4,7 @@
 #
 # It translates YOUR OWN mb_warband_wse2_x64.exe and lua5164.dll for Android phones and writes
 # Downloads\wse2-prepared-for-phone.zip. Copy that zip into the Warband folder on your phone (the
-# one you picked in the app); the app's Game test finds it and imports it by itself. The zip is
+# one you picked in the app); pressing Play in the app finds it and asks before importing it. The zip is
 # made from your copy of the game: keep it for yourself, do not share it.
 #
 # Needs WSL with Ubuntu (the first run installs the build tools and builds the translator, once).
@@ -204,6 +204,6 @@ Say ""
 Say "Next:"
 Say "  1. Copy $zipName into the Warband folder on your phone (the folder you picked in the app)."
 Say "     USB cable (choose 'File transfer' on the phone), Quick Share, or Google Drive all work."
-Say "  2. In the app, open Advanced and tap Game test. It finds the file and imports it by itself."
+Say "  2. In the app, press Play. It finds the file and asks you before using it."
 Say ""
 Read-Host "Press Enter to close" | Out-Null

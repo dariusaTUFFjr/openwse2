@@ -1115,8 +1115,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val mod = _modulesState.value.selectedModule?.folderName?.ifBlank { "Native" } ?: "Native"
         val filesDir = app.filesDir
         executor.execute {
-            val current = ModuleProfileStore.loadControlsPrefs(filesDir, mod)
-            ModuleProfileStore.saveControlsPrefs(filesDir, mod, current.copy(gyroEnabled = enabled))
+            // Only a module that has its own controls file gets it updated: without one, the game
+            // falls back to `wse2_r6_prefs` (written above), and creating the file here would
+            // replace the player's other controls with defaults.
+            val none = ModuleControlsPrefs()
+            val current = ModuleProfileStore.loadControlsPrefs(filesDir, mod, none)
+            if (current !== none) {
+                ModuleProfileStore.saveControlsPrefs(filesDir, mod, current.copy(gyroEnabled = enabled))
+            }
         }
     }
 

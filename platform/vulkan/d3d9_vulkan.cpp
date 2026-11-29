@@ -7210,6 +7210,7 @@ VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept 
     for (std::size_t i = 0; i < kFramesInFlight; ++i) {
         ms.staging += (i == impl_->cur_slot) ? impl_->stage_ring.cap : impl_->slots[i].stage.cap;
     }
+    ms.textures_live = impl_->textures.size();
     return ms;
 }
 
