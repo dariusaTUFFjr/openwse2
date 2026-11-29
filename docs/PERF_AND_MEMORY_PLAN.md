@@ -95,11 +95,13 @@ Confirmed in the code (sizes not measured):
   registers and the flags through `CpuState` (`Ctx::flush` / `Ctx::reload`, `lift_r1.cpp:454-486`).
   1,341 of 11,544 exe functions qualify for the fast ABI (`Paradigm Chronotest` log; rules in
   `is_fast_abi_eligible`, `lift_r1.cpp:887-920`: no calls, a small register set).
-- **Optimization levels:** batches whose names match the hot list get `-O2` (`StartupOptions::opt`), the rest
-  `-O1` (`cold_opt`, chosen to cut first-run translation time on the phone, `r4_startup.h:39-41`), and
-  PGO-promoted batches `-O3`. In the `Paradigm Chronotest` run, the 455-sample startup PGO profile produced
-  88 exe batches (80 plus 8 hot `-O3` batches), and 80 of the 88 were `-O1`. The profile was taken at startup,
-  so battle code is not in it.
+- **Optimization levels** (`translate`, `r4_startup.cpp`): without a profile, an address-window batch
+  holding a function from the hot-symbol list (Bullet, `rglSkeleton`, `rglMatrix`, ..., `lua`, `WSE`) gets
+  `-O2` (`StartupOptions::opt`) and every other window `-O1` (`cold_opt`); **with any profile, every window
+  batch gets `cold_opt`**, so loading a profile moved all non-hot code from `-O2` to `-O1`, and only the
+  profile's hot functions (`<tag>_hot_<n>`) get `-O3`. In the `Paradigm Chronotest` run, the 455-sample
+  startup PGO profile produced 88 exe batches (80 windows plus 8 hot `-O3` batches), and 80 of the 88 were
+  `-O1`. The profile was taken at startup, so battle code is not in it.
 
 ---
 
@@ -248,12 +250,32 @@ and new fingerprint before pushing it (the user may have a prepared cache).
 - **B1. Register traffic around calls:** keep Win64 callee-saved registers (rbx, rbp, rdi, rsi, r12-r15,
   xmm6-15) in host registers across calls instead of the full flush/reload, and widen fast-ABI eligibility.
   Must keep the unwind path in `guest_call` working (`lift_r1.cpp:670-690`).
+  **Built (2026-11-29, `perf/b1-abi` on top of `perf/battle-pgo`; CI and phone not run).** Measured first
+  on the user's v1.1.5.6 exe with the translator's own discovery: a whole-call-graph register summary
+  does not work (78% of functions reach an indirect call or a context capture through the statically
+  linked CRT's error paths: `_callnewh`, `__report_gsfailure`, `_CxxThrowException`). Checked per callee
+  instead (`engine/src/recomp/abi_contract.h`): an abstract run proves a function never uses an incoming
+  nonvolatile value except to save it on the stack (or in a register) and restores every one and rsp at
+  each return; a callee it calls while a nonvolatile is still in its register must keep the contract too.
+  Result: 11,301 of 11,462 functions (98.6%), 70,092 of 70,322 direct call sites (99.7%). A call to one
+  stores and reloads only rax/rcx/rdx/r8-r11, xmm0-5, rsp, the flags and the caller's frame register
+  (about 57% fewer register bytes per such call, static). The resume path of a frame with handlers now
+  reloads only volatile registers and rsp. Computed only when a batch is translated. Fingerprint
+  `8fc568bc7e9567fd` -> `d177f8b65b39e459` (one cache rebuild, shared with the `cold_opt` change).
 - **B2. Inline cache for indirect calls:** a one-entry cache per `call [reg+off]` site in front of
   `Runtime::hook_dispatch`.
 - **B3. Optimization levels:** a PGO profile recorded in a battle, not only at startup. Raising `cold_opt`
   to 2 makes translation slower and needs more memory; the phone already ran out of memory translating the
   three largest batches side by side (`STATUS.md:176`). Because the level is in the cache key, the PC
   preparation and the phone must use the same levels, or every phone start misses the cache.
+  **Built (2026-11-29, `perf/battle-pgo`, held until the present-thread phone test; nothing run yet):**
+  `cold_opt` defaults to 2 (`r4_startup.h`; the PC and the phone both take the default), so every batch
+  is at least `-O2`, with or without a profile. Recording samples only while a battle or scene
+  (`mbTacticalWindow`) is on screen: `r4_jni.cpp` turns the 1 kHz `ITIMER_PROF` off elsewhere, without
+  touching `r4_startup.cpp`. Advanced > "Save performance profile" writes `wse_pgo.txt`, and
+  `tools/prepare_for_phone.ps1` translates with `Downloads\wse_pgo.txt` (or `-PgoProfile`) and puts it in
+  the zip. The translator fingerprint stays `8fc568bc7e9567fd`, but the cache keys of the window batches
+  change (`opt2` instead of `opt1`), so the cache is prepared again once.
 
 *Done when* `build_host.ps1` and CI pass, the R2 differential is no worse than on the current fingerprint,
 the user has rebuilt the cache once, and a battle report shows the `cpu_ms` change against Phase 1.

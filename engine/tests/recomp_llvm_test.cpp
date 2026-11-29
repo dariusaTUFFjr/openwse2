@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "../src/recomp/abi_contract.h"
 #include "../src/recomp/code_loader.h"
 #include "../src/recomp/discover.h"
 #include "../src/recomp/lift_r1.h"
@@ -1195,6 +1196,83 @@ void test_r9_features(const char* dir) {
     }
 }
 
+// B1 (`abi_contract.h`): which functions keep the Win64 contract for nonvolatile registers, and
+// what a call to one of them stores and reloads (`ImageInfo::abi_keepers`, `guest_call`).
+void test_abi_contract(const char* dir) {
+    constexpr std::uint64_t kAbiBase = 0x400000ULL;
+    std::vector<std::uint8_t> img(0x2000U, 0xCCU);
+    auto put = [&](std::uint64_t va, std::initializer_list<std::uint8_t> bytes) {
+        std::copy(bytes.begin(), bytes.end(), img.begin() + static_cast<std::ptrdiff_t>(va - kAbiBase));
+    };
+    constexpr std::uint64_t kSaves = 0x401000, kClobbers = 0x401010, kUsesIncoming = 0x401020,
+                            kStoresThroughPointer = 0x401030, kSavesInVolatile = 0x401040, kCallsClobberer = 0x401050,
+                            kClobberCallee = 0x401080, kCaller = 0x401090;
+    put(kSaves, {0x53, 0x48, 0x89, 0xCB, 0x89, 0xD8, 0x5B, 0xC3});        // push rbx; mov rbx,rcx; mov eax,ebx; pop rbx; ret
+    put(kClobbers, {0x48, 0x89, 0xCB, 0xC3});                             // mov rbx,rcx; ret
+    put(kUsesIncoming, {0x48, 0x89, 0xD8, 0x48, 0x83, 0xC0, 0x01, 0xC3}); // mov rax,rbx; add rax,1; ret
+    put(kStoresThroughPointer, {0x48, 0x89, 0x19, 0x31, 0xC0, 0xC3});     // mov [rcx],rbx; xor eax,eax; ret (setjmp)
+    put(kSavesInVolatile, {0x49, 0x89, 0xF3, 0x48, 0x89, 0xCE, 0x4C, 0x89, 0xDE, 0xC3});  // mov r11,rsi; mov rsi,rcx; mov rsi,r11; ret
+    put(kCallsClobberer, {0xE8, 0xBB, 0xFF, 0xFF, 0xFF, 0xC3});           // call kClobbers; ret
+    put(kClobberCallee, {0x48, 0xC7, 0xC3, 0x07, 0x00, 0x00, 0x00, 0xC3}); // mov rbx,7; ret
+    put(kCaller, {0x48, 0x89, 0xCB, 0xE8, 0xE8, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xD8, 0xC3});  // mov rbx,rcx; call kClobberCallee; mov rax,rbx; ret
+    const ImageView view(img.data(), kAbiBase, img.size(), kAbiBase + 0x1000U, kAbiBase + 0x1100U);
+    const std::set<std::uint64_t> entries{kSaves, kClobbers, kUsesIncoming, kStoresThroughPointer, kSavesInVolatile,
+                                          kCallsClobberer, kClobberCallee, kCaller};
+    Discoverer disc(view);
+    auto classify = [](const DInsn&) { return abi::CallKind::keeps; };
+    std::map<std::uint64_t, abi::Facts> facts;
+    for (const std::uint64_t e : entries) facts[e] = abi::check(disc.discover(e, entries), classify);
+    expect(facts[kSaves].ok, "B1 abi: a function that saves and restores rbx keeps the contract");
+    expect(facts[kSavesInVolatile].ok, "B1 abi: a save of rsi in a volatile register counts (memcpy's pattern)");
+    expect(!facts[kClobbers].ok, "B1 abi: writing rbx without restoring it breaks the contract");
+    expect(!facts[kUsesIncoming].ok, "B1 abi: computing with rbx's incoming value breaks the contract");
+    expect(!facts[kStoresThroughPointer].ok, "B1 abi: storing rbx through a pointer (setjmp) breaks the contract");
+    expect(facts[kCallsClobberer].ok && facts[kCallsClobberer].depends == std::vector<std::uint64_t>{kClobbers},
+           "B1 abi: a caller that leaves rbx in place relies on its callee");
+    const std::set<std::uint64_t> keep = abi::keepers(facts);
+    expect(keep.count(kSaves) == 1U && keep.count(kCallsClobberer) == 0U && keep.count(kClobbers) == 0U,
+           "B1 abi: keepers drops a function whose callee breaks the contract");
+
+    // The caller keeps rbx in its own register across the call when (and only when) the callee
+    // is listed: with the clobbering callee listed, rax is the caller's rbx; unlisted, the
+    // caller reloads rbx after the call and gets the callee's 7, as on hardware.
+    for (int listed = 0; listed < 2; ++listed) {
+        ImageInfo info;
+        info.base = kAbiBase;
+        if (listed == 1) info.abi_keepers.insert(kClobberCallee);
+        R1Translator tr(info);
+        tr.declare({kClobberCallee, kCaller});
+        std::string why;
+        const bool lifted = tr.lift(disc.discover(kClobberCallee, entries), &why) && tr.lift(disc.discover(kCaller, entries), &why);
+        expect(lifted, "B1 abi: lift caller and callee");
+        std::vector<char> obj;
+        std::string err;
+        expect(tr.emit_object(2, obj, nullptr, &err) && !obj.empty(), "B1 abi: emit caller and callee");
+        const std::string o = std::string(dir) + "/b1_abi_" + std::to_string(listed) + ".o";
+        const std::string so = std::string(dir) + "/b1_abi_" + std::to_string(listed) + ".so";
+        std::ofstream(o, std::ios::binary).write(obj.data(), static_cast<std::streamsize>(obj.size()));
+        std::string log;
+        expect(link_shared_object({o}, so, &log), "B1 abi: link caller and callee");
+        void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+        expect(h != nullptr, "B1 abi: dlopen caller and callee");
+        if (h == nullptr) continue;
+        LoadedCode code;
+        code.adopt_handle(h);
+        Runtime rt;
+        rt.add_table(static_cast<const FnRow*>(code.sym("wse_fn_table")),
+                     static_cast<std::size_t>(*static_cast<const std::uint64_t*>(code.sym("wse_fn_table_count"))));
+        GuestStack stack;
+        CpuState s;
+        stack.prepare(s);
+        s.gpr[1] = 0x42;              // rcx: the value the caller puts in rbx
+        s.gpr[3] = 0xDEADBEEFULL;     // rbx in the CpuState before the call
+        const bool ran = rt.run(s, kCaller);
+        expect(ran && s.gpr[0] == (listed == 1 ? 0x42ULL : 7ULL),
+               listed == 1 ? "B1 abi: a call to a listed callee keeps the caller's rbx in its register"
+                           : "B1 abi: a call to an unlisted callee reloads rbx after it");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1235,6 +1313,7 @@ int main(int argc, char** argv) {
     test_discover_leaf_byte_jump_table();
     test_cross_batch_direct_calls(dir);
     test_r9_features(dir);
+    test_abi_contract(dir);
     if (corpus != nullptr) {
         test_corpus(corpus);
     } else {

@@ -41,6 +41,13 @@ struct ImageInfo {
     bool relaxed_tso = true;
     // Cross-batch functions eligible for the R9 register-passing fast ABI (`wse_fast_<va>`).
     std::set<std::uint64_t> fast_abi_vas;
+    // Functions that keep the Win64 contract for nonvolatile registers (`abi_contract.h`): a direct
+    // call to one stores and reloads only the volatile registers, rsp, the flags and the caller's
+    // frame register, not rbx/rbp/rsi/rdi/r12-r15/xmm6-15 (empty: every call saves everything).
+    std::set<std::uint64_t> abi_keepers;
+    // Frame registers named by `.pdata` unwind info (function entry -> GPR index), kept stored at
+    // such calls so an unwind can find the frame.
+    std::map<std::uint64_t, int> frame_regs;
 };
 
 struct LiftReport {

@@ -111,6 +111,12 @@ public:
     llvm::Value* state_ptr(std::size_t offset);
     void flush();   // slots -> CpuState (before anything that may read or change the state)
     void reload();  // CpuState -> slots (after it)
+    // Only the registers in `mask` (bit r: GPR r, bit 16 + r: xmm r), and the flags.
+    void flush(std::uint32_t mask);
+    void reload(std::uint32_t mask);
+    // What a direct call to a function in `ImageInfo::abi_keepers` stores and reloads: the
+    // volatile registers, rsp and this function's frame register (set in `lift_body`).
+    std::uint32_t abi_call_mask = 0xFFFFFFFFU;
     // Calls hook `offset` of `RuntimeHooks` (`offsetof`) with (state, extra args...).
     llvm::CallInst* call_hook(std::size_t offset, llvm::ArrayRef<llvm::Value*> extra,
                               llvm::ArrayRef<llvm::Type*> extra_types, llvm::Type* ret = nullptr);
