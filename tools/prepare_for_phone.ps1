@@ -38,7 +38,8 @@ function Wsl-Run([string]$script) {
     $tmp = Join-Path $env:TEMP "wse2_prepare_step.sh"
     [System.IO.File]::WriteAllText($tmp, ($script -replace "`r", ""))
     $wslTmp = (& wsl.exe -u root -e wslpath -a "$tmp").Trim()
-    & wsl.exe -u root -e bash "$wslTmp"
+    # Out-Host: without it the output joins the return value and any printed line reads as a failure.
+    & wsl.exe -u root -e bash "$wslTmp" | Out-Host
     return $LASTEXITCODE
 }
 
