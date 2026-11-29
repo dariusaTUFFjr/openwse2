@@ -4937,6 +4937,8 @@ void test_d3d9() {
                com(s, vb, ci::kIDirect3DVertexBuffer9, "Lock", {0, 0, va(&vbmem), 0}) == 0 && vbmem != 0 &&
                com(s, vb, ci::kIDirect3DVertexBuffer9, "Unlock", {}) == 0,
            "d3d9: render state is stored; vertex buffers lock to real memory");
+    expect(d3d.cpu_memory_bytes().buffers >= 1024U,
+           "d3d9: the shim counts the CPU copy a locked vertex buffer holds (report mem: line)");
     recorded.clear();
     expect(com(s, device, ci::kIDirect3DDevice9, "BeginScene", {}) == 0 &&
                com(s, device, ci::kIDirect3DDevice9, "DrawPrimitive", {4, 0, 2}) == 0 &&

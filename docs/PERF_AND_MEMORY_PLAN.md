@@ -112,6 +112,10 @@ The `fps:` report line already has `cpu_ms`, `gpu_ms` (Vulkan timestamps), `scal
   `/proc/self/status`, plus byte counters: shim `Obj::memory` total (buffers and textures separately),
   backend `BufferObj::shadow` total, Vulkan memory allocated per heap, staging ring capacity per slot.
   Write it with a flush, so a run killed by `lmkd` still has its last line.
+  **Done (2026-11-29, `perf/memory`; not run on the phone):** every 5 s, from its own thread (loading
+  presents few frames), the report gets `mem: rss= anon= file= shmem= peak= swap= MiB | vk=<in use>/<reserved>
+  img= host= vb_copy= staging= | shim_vb= shim_tex= shim_other= MiB` (`VulkanD3d9Backend::memory_stats`,
+  `shim::D3d9::cpu_memory_bytes`, `/proc/self/status`). Every report line is flushed.
 - **M2. Present wait.** Time spent in `ANativeWindow_lock` + copy + `unlockAndPost` per frame on the CPU-copy
   path, and the time the game thread waited for `api_mutex`.
   **Done (2026-11-29, not yet run on the phone):** the `fps:` line now has `present_ms` (inside
@@ -147,6 +151,8 @@ Order by what Phase 0 shows; each item says what would make it worth doing.
   shadow is gone draws the right data; a buffer created before `gpu_ready` still uploads.
 - **Shrink the staging ring.** When a slot's ring is above 4 MiB and the last N frames (e.g. 120) staged less
   than a quarter of it, retire it through `retired_bufs` and start again at 4 MiB.
+  **Done (2026-11-29, `perf/memory`):** checked when the slot's cursor resets, after its fence (the GPU is
+  done with that ring), so the ring is destroyed there directly and the next upload makes a 4 MiB one.
   *Done when* the M1 staging capacity drops back after loading in the phone report, and a host test shows the
   ring is replaced only through `retired_bufs`.
 - Not in this phase: dropping `Obj::memory` after `Unlock` (breaks D3D9 lock semantics, see above), and freeing

@@ -81,6 +81,25 @@ public:
     }
     // Called with every device the moment it is built: a tool sets it before a run (`r4_run
     // --capture` sets `on_call`), so the startup code itself needs no change.
+    // CPU copies the shim holds for the game's locks (`Obj::memory`): vertex/index buffers,
+    // textures/surfaces, other (ID3DXBuffer, ...), for the report's `mem:` line.
+    struct MemoryBytes {
+        std::uint64_t buffers = 0, textures = 0, other = 0;
+    };
+    [[nodiscard]] MemoryBytes cpu_memory_bytes() const {
+        MemoryBytes mb;
+        const std::lock_guard<std::mutex> lock(m_);
+        for (const auto& [addr, o] : objs_) {
+            (void)addr;
+            std::uint64_t n = 0;
+            for (const std::vector<std::uint8_t>& v : o->memory) n += v.capacity();
+            if (o->kind == Kind::vbuffer || o->kind == Kind::ibuffer) mb.buffers += n;
+            else if (o->kind == Kind::texture || o->kind == Kind::cube || o->kind == Kind::volume || o->kind == Kind::surface) mb.textures += n;
+            else mb.other += n;
+        }
+        return mb;
+    }
+
     // COM method calls dispatched so far (all interfaces), for the per-frame count in reports.
     [[nodiscard]] std::uint64_t com_calls() const noexcept { return com_calls_.load(std::memory_order_relaxed); }
 

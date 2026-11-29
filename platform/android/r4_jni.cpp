@@ -23,14 +23,17 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../../engine/src/recomp/r4_startup.h"
@@ -441,6 +444,65 @@ std::mutex g_vk_m;
 // The live D3D9 shim (its COM call count goes into the report's per-frame work).
 std::atomic<wse::recomp::shim::D3d9*> g_d3d9_shim{nullptr};
 std::shared_ptr<wse::platform::VulkanD3d9Backend> g_vk_backend;
+
+// The report's `mem:` line (`docs/PERF_AND_MEMORY_PLAN.md` M1): the process's memory from
+// /proc/self/status (kB values) and what the Vulkan device and the D3D9 shim hold. Written every
+// 5 s from its own thread, so loading (few frames) is covered and the last line before an
+// out-of-memory kill is in the report (each report line is flushed). `anon` is what Android's
+// low-memory killer weighs; `file` (the translated code, mapped from files) can be dropped.
+std::map<std::string, std::uint64_t> read_proc_status_kib() {
+    std::map<std::string, std::uint64_t> out;
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string key = line.substr(0, colon);
+        if (key != "VmRSS" && key != "RssAnon" && key != "RssFile" && key != "RssShmem" && key != "VmHWM" &&
+            key != "VmSwap") {
+            continue;
+        }
+        out[key] = std::strtoull(line.c_str() + colon + 1, nullptr, 10);
+    }
+    return out;
+}
+
+void log_memory_line() {
+    auto mib = [](std::uint64_t bytes) { return std::to_string((bytes + (1U << 19)) >> 20); };
+    const auto st = read_proc_status_kib();
+    auto kib = [&](const char* k) {
+        const auto it = st.find(k);
+        return it == st.end() ? std::string("?") : std::to_string((it->second + 512U) / 1024U);
+    };
+    std::string line = "mem: rss=" + kib("VmRSS") + " anon=" + kib("RssAnon") + " file=" + kib("RssFile") +
+                       " shmem=" + kib("RssShmem") + " peak=" + kib("VmHWM") + " swap=" + kib("VmSwap") + " MiB";
+    std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
+    {
+        const std::lock_guard<std::mutex> lock(g_vk_m);
+        bk = g_vk_backend;
+    }
+    if (bk) {
+        const auto ms = bk->memory_stats();
+        line += " | vk=" + mib(ms.vk_in_use) + "/" + mib(ms.vk_reserved) + " img=" + mib(ms.vk_images) +
+                " host=" + mib(ms.vk_host_visible) + " vb_copy=" + mib(ms.buffer_shadow) + " staging=" + mib(ms.staging);
+    }
+    if (const auto* shim = g_d3d9_shim.load(std::memory_order_acquire)) {
+        const auto mb = shim->cpu_memory_bytes();
+        line += " | shim_vb=" + mib(mb.buffers) + " shim_tex=" + mib(mb.textures) + " shim_other=" + mib(mb.other);
+    }
+    report(line + " MiB\n");
+}
+
+std::atomic<bool> g_memory_logger_started{false};
+void start_memory_logger() {
+    if (g_memory_logger_started.exchange(true)) return;  // one per process (each game run is one)
+    std::thread([] {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            log_memory_line();
+        }
+    }).detach();
+}
 ANativeWindow* g_pending_window = nullptr;
 std::unique_ptr<wse::platform::android_perf::PerformanceHintSession> g_adpf_session;
 std::atomic<bool> g_notified_first_frame{false};
@@ -691,6 +753,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         const std::lock_guard<std::mutex> lock(g_report_m);
         g_report = std::fopen((work / "report.txt").c_str(), "w");
     }
+    start_memory_logger();
     g_progress_path = (work / "progress.txt").string();
     g_reported_driver_summary.store(false);
     g_saved_menu_cache.store(false);

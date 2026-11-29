@@ -210,6 +210,17 @@ public:
         std::uint64_t render_passes = 0;  // game render passes begun (each loads and stores its targets)
     };
     [[nodiscard]] DrawStats draw_stats() const noexcept;
+    // What the device holds in memory (on a phone, GPU memory is system RAM), for the report's
+    // `mem:` line (`docs/PERF_AND_MEMORY_PLAN.md` M1).
+    struct MemoryStats {
+        std::uint64_t vk_reserved = 0;      // VkDeviceMemory blocks allocated
+        std::uint64_t vk_in_use = 0;        // of which handed out
+        std::uint64_t vk_images = 0;        // in use by images (textures, targets)
+        std::uint64_t vk_host_visible = 0;  // host-visible blocks (rings, readbacks, staging)
+        std::uint64_t buffer_shadow = 0;    // CPU copies of vertex/index buffers (`BufferObj::shadow`)
+        std::uint64_t staging = 0;          // staging rings, all frame slots
+    };
+    [[nodiscard]] MemoryStats memory_stats() const noexcept;
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;
     [[nodiscard]] std::string active_presentation_path() const;

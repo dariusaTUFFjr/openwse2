@@ -65,6 +65,9 @@ constexpr double kGpuLimitedWaitMs = 1.0;
 // frame so far (long loads that never present would otherwise grow it without bound).
 constexpr VkDeviceSize kInitialStagingBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr VkDeviceSize kStagingFlushBytes = 64ULL * 1024ULL * 1024ULL;
+// Frames of one slot in a row that must use under a quarter of a grown staging ring before it
+// shrinks back (about 4 s at 60 FPS with two slots).
+constexpr std::uint32_t kStagingShrinkFrames = 120U;
 // D3DLOCK_* flags passed to `update_buffer`.
 constexpr std::uint32_t kLockNoOverwrite = 0x1000U;
 constexpr std::uint32_t kLockDiscard = 0x2000U;
@@ -759,6 +762,26 @@ public:
         return find_type(bits, req, pref);
     }
 
+    // Bytes in VkDeviceMemory blocks (reserved) and handed out (in use); of those, in use by
+    // images and in host-visible blocks.
+    struct Usage {
+        VkDeviceSize reserved = 0, in_use = 0, images = 0, host_visible = 0;
+    };
+    [[nodiscard]] Usage usage() const noexcept {
+        Usage u;
+        for (const Block& b : blocks_) {
+            if (b.memory == VK_NULL_HANDLE) continue;
+            VkDeviceSize free_bytes = 0;
+            for (const Range& r : b.free) free_bytes += r.len;
+            const VkDeviceSize used = b.size > free_bytes ? b.size - free_bytes : 0U;
+            u.reserved += b.size;
+            u.in_use += used;
+            if (b.is_image) u.images += used;
+            if (b.host_vis) u.host_visible += b.size;
+        }
+        return u;
+    }
+
     void release_all() noexcept {
         if (dev_ != VK_NULL_HANDLE && vk_ != nullptr) {
             for (std::size_t i = 0; i < blocks_.size(); ++i) free_block(i);
@@ -993,6 +1016,7 @@ struct VulkanD3d9Backend::Impl {
         MemAlloc mem{};
         VkDeviceSize cap = 0;
         VkDeviceSize cursor = 0;
+        std::uint32_t quiet = 0;  // staging: frames in a row that used under a quarter of `cap`
     };
     RingBuf ubo_ring{};
     RingBuf dyn_geom_ring{};
@@ -2680,6 +2704,7 @@ struct VulkanD3d9Backend::Impl {
         alloc.free(r.mem);
         r.cap = 0;
         r.cursor = 0;
+        r.quiet = 0;
     }
 
     void free_retired() noexcept {
@@ -2845,6 +2870,15 @@ struct VulkanD3d9Backend::Impl {
         }
         ubo_ring.cursor = 0U;
         dyn_geom_ring.cursor = 0U;
+        // A staging ring a loading burst grew (doubling up to 64 MiB per slot, 128 MiB in all)
+        // was kept for the rest of the run. Once this slot's frames used under a quarter of it
+        // for `kStagingShrinkFrames` frames in a row, it goes (the GPU finished this slot's work
+        // above) and the next upload makes a ring of the first size again.
+        if (stage_ring.cap > kInitialStagingBytes && stage_ring.cursor < stage_ring.cap / 4U) {
+            if (++stage_ring.quiet >= kStagingShrinkFrames) destroy_ring(stage_ring);
+        } else {
+            stage_ring.quiet = 0U;
+        }
         stage_ring.cursor = 0U;
     }
     // Waits until the GPU has finished everything (before destroying or replacing a resource that
@@ -7051,6 +7085,25 @@ VulkanD3d9Backend::FrameTimings VulkanD3d9Backend::last_frame_timings() const no
 VulkanD3d9Backend::DrawStats VulkanD3d9Backend::draw_stats() const noexcept {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     return impl_->draw_stats;
+}
+
+VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    MemoryStats ms{};
+    const auto u = impl_->alloc.usage();
+    ms.vk_reserved = u.reserved;
+    ms.vk_in_use = u.in_use;
+    ms.vk_images = u.images;
+    ms.vk_host_visible = u.host_visible;
+    for (const auto& [id, b] : impl_->buffers) {
+        (void)id;
+        ms.buffer_shadow += b.shadow.capacity();
+    }
+    // The current slot's ring lives in `stage_ring`; the others are parked in `slots`.
+    for (std::size_t i = 0; i < kFramesInFlight; ++i) {
+        ms.staging += (i == impl_->cur_slot) ? impl_->stage_ring.cap : impl_->slots[i].stage.cap;
+    }
+    return ms;
 }
 
 void VulkanD3d9Backend::flush_pipeline_cache() noexcept {
