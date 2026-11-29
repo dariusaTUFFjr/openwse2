@@ -767,7 +767,10 @@ class R4StartupRunner private constructor(private val app: Application) {
     // reach the log. After each run a copy goes back into the Warband folder, where it is on a PC.
     private fun copyGameLogToFolder(tree: Uri) {
         val log = File(UserStorage.userDir(app.filesDir), "install/$GAME_LOG")
-        if (!log.isFile) return
+        if (!log.isFile) {
+            noteGameLog("the game wrote no $GAME_LOG")
+            return
+        }
         Thread {
             try {
                 val bytes = log.readBytes()
@@ -790,12 +793,31 @@ class R4StartupRunner private constructor(private val app: Application) {
                         "text/plain",
                         GAME_LOG
                     )
-                    ?: return@Thread
-                app.contentResolver.openOutputStream(target, "wt")?.use { it.write(bytes) }
-            } catch (_: Throwable) {
-                // Best effort: the run's own report already holds what the player needs.
+                    ?: run {
+                        noteGameLog("could not create $GAME_LOG in the Warband folder")
+                        return@Thread
+                    }
+                val out = app.contentResolver.openOutputStream(target, "wt")
+                if (out == null) {
+                    noteGameLog("could not write $GAME_LOG in the Warband folder")
+                    return@Thread
+                }
+                out.use { it.write(bytes) }
+                noteGameLog("copied to the Warband folder as $GAME_LOG (${bytes.size} bytes)")
+            } catch (t: Throwable) {
+                noteGameLog("copy to the Warband folder failed (${t.javaClass.simpleName}: ${t.message})")
             }
         }.start()
+    }
+
+    // Adds a "game log:" line to the shown report and to report.txt, which Save report writes.
+    private fun noteGameLog(what: String) {
+        val line = "game log: $what\n"
+        try {
+            File(r4Dir, "report.txt").appendText(line)
+        } catch (_: Throwable) {
+        }
+        main.post { state.report?.let { update(state.copy(report = it + line)) } }
     }
 
     // The headline (the given error, or a plain-language diagnostic from the report) and the report.
@@ -832,7 +854,7 @@ class R4StartupRunner private constructor(private val app: Application) {
                     (if (faultLine != null) " ($faultLine)." else ".") + " Please share this report."
             }
         }
-        return "$headline\n\nDetails for the developers:\n$text"
+        return "$headline\n\nDetails for the developers:\napp: ${org.wse2.android.BuildConfig.GIT_COMMIT}\n$text"
     }
 
     private fun statusLine(): String {

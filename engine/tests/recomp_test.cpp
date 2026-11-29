@@ -3835,6 +3835,25 @@ void test_files() {
     const char more[] = "!";
     (void)call(s, "WriteFile", {h, va(more), 1, va(&n), 0});
     (void)call(s, "CloseHandle", {h});
+
+    // A file the game keeps open to the end (rgl_log.txt): the run ends with std::_Exit, which
+    // closes no handle, so each write must already be in the layer.
+    {
+        const char log_name[] = "rgl_log.txt";
+        const std::uint64_t lh = call(s, "CreateFileA", {va(log_name), 0x40000000ULL, 1, 0, 2, 0x80, 0});
+        const char line1[] = "Loading Module...\n";
+        const char line2[] = "Finished All...\n";
+        alignas(4) std::uint32_t wn = 0;
+        (void)call(s, "WriteFile", {lh, va(line1), sizeof(line1) - 1, va(&wn), 0});
+        std::string after1;
+        const bool first = user.read_text("install/rgl_log.txt", after1) && after1 == line1;
+        (void)call(s, "WriteFile", {lh, va(line2), sizeof(line2) - 1, va(&wn), 0});
+        std::string after2;
+        const bool second = user.read_text("install/rgl_log.txt", after2) && after2 == std::string(line1) + line2;
+        expect(lh != ~0ULL && first && second,
+               "files: a file still open has each write in the layer (a run ending in _Exit keeps its log)");
+        (void)call(s, "CloseHandle", {lh});
+    }
     std::string layer;
     std::string original;
     expect(read && user.read_text("install/Modules/Native/module.ini", layer) && layer == "native!" &&

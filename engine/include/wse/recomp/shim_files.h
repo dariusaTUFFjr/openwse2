@@ -31,6 +31,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -170,6 +171,21 @@ public:
     }
     Files(const Files&) = delete;
     Files& operator=(const Files&) = delete;
+    // Writes every changed open file to its layer, as closing it would. The run ends in
+    // `std::_Exit`, which runs no destructor (`r4_startup.cpp` `flush_pgo_profile_now`).
+    void flush_all() {
+        std::vector<std::shared_ptr<OpenFile>> live;
+        {
+            std::lock_guard<std::mutex> lock(opened_m_);
+            for (const std::weak_ptr<OpenFile>& w : opened_) {
+                if (std::shared_ptr<OpenFile> f = w.lock()) live.push_back(std::move(f));
+            }
+        }
+        for (const std::shared_ptr<OpenFile>& f : live) {
+            std::lock_guard<std::mutex> fl(f->m);
+            flush_locked(*f);
+        }
+    }
     ~Files() {
         std::vector<std::shared_ptr<OpenFile>> live;
         {
@@ -440,6 +456,11 @@ private:
         bool deletable = false;
         bool dirty = false;
         bool console = false;
+        // Written to the layer by `WriteFile` itself (`write_file`), not only when the last handle
+        // closes: every writable file but a savegame.
+        bool commit_on_write = false;
+        static constexpr std::size_t kCommitEveryWriteBytes = 1U << 20U;
+        std::chrono::steady_clock::time_point committed_at{};
         std::mutex m;
         ~OpenFile() {
             if (owner != nullptr && dirty) {
@@ -837,6 +858,8 @@ private:
                 f->dirty = false;
             }
         }
+        f->commit_on_write = write && l.mount != nullptr && l.mount->upper != nullptr &&
+                             !is_savegame_rel(join(l.mount->upper_root, l.rel));
         lock.unlock();
         const std::uint64_t h = file_handle(std::move(f));
         teb::set_error(s, success_error);
@@ -897,6 +920,17 @@ private:
             f->pos += n;
             if (f->logical_size < f->pos) f->logical_size = f->pos;
             f->dirty = true;
+            // The run ends with `std::_Exit`, which closes no guest handle, so a file the game
+            // keeps open to the end (rgl_log.txt) would keep only what CreateFile wrote. Each
+            // write reaches the layer at once (at most once a second above 1 MiB, as the layer
+            // rewrites the whole file); a savegame still commits whole at flush or close.
+            if (f->commit_on_write) {
+                const auto now = std::chrono::steady_clock::now();
+                if (f->data.size() <= OpenFile::kCommitEveryWriteBytes || now - f->committed_at >= std::chrono::seconds(1)) {
+                    flush_locked(*f);
+                    f->committed_at = now;
+                }
+            }
         }
         if (out != 0) files_detail::put<std::uint32_t>(out, n);
         win64_return(s, 1);

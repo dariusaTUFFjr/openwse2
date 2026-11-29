@@ -153,6 +153,16 @@ tasks.named("preBuild") {
     dependsOn(stageSelfTestAssets)
 }
 
+// The commit the APK was built from, for the game test report ("app:" line).
+val appGitCommit: String = try {
+    providers.exec {
+        commandLine("git", "rev-parse", "--short=7", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim().ifEmpty { "unknown" }
+} catch (_: Exception) {
+    "unknown"
+}
+
 val resolvedNdkVersion = providers.gradleProperty("wse.ndkVersion").orNull
     ?: detectSdkSubdir("ndk")
 val resolvedCmakeVersion = providers.gradleProperty("wse.cmakeVersion").orNull
@@ -175,6 +185,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "GIT_COMMIT", "\"$appGitCommit\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -229,6 +240,7 @@ android {
     buildFeatures {
         prefab = true
         compose = true
+        buildConfig = true
     }
 
     externalNativeBuild {

@@ -806,6 +806,9 @@ struct SampleRange {
 std::vector<SampleRange> g_pgo_ranges;
 std::unique_ptr<std::atomic<std::uint64_t>[]> g_pgo_hits;
 std::string g_pgo_out_path;
+// The run's file shims, for `flush_pgo_profile_now` (the run ends in std::_Exit, which closes
+// no file: the game keeps rgl_log.txt open to the end).
+shim::Files* g_files = nullptr;
 PgoProfile g_pgo_baseline;  // what the output file held before this run (samples accumulate)
 
 void init_pgo_sampler(const Loaded& lx, const std::string& out_path) {
@@ -1069,6 +1072,7 @@ void on_signal(int sig, siginfo_t* info, void* uctx) {
 
 void flush_pgo_profile_now() {
     flush_pgo_profile();
+    if (g_files != nullptr) g_files->flush_all();
 }
 
 int run_startup(StartupOptions& o) {
@@ -1303,7 +1307,7 @@ int run_startup(StartupOptions& o) {
     out("command line: %s\n", process_config.command_line.c_str());
     static shim::Crt crt(rt, process_config);
     crt.on_exit = [](std::uint32_t code) {
-        flush_pgo_profile();
+        flush_pgo_profile_now();
         out("\nExitProcess(%u)\n", code);
         print_recent();
         out("RESULT exit-process %u\n", code);
@@ -1316,6 +1320,7 @@ int run_startup(StartupOptions& o) {
     files_cfg.install = o.install;
     files_cfg.user = o.user;
     static shim::Files files(rt, kern, files_cfg);
+    g_files = &files;
     static shim::Advapi advapi(rt, o.user);
     // The module, as the Warband launcher records it: the exe reads last_module_warband (REG_SZ)
     // from this key at startup.
@@ -1352,7 +1357,7 @@ int run_startup(StartupOptions& o) {
         const std::uint64_t limit = o.frame_limit;
         d3d9.on_present = [limit](std::uint64_t frames) {
             if (frames < limit) return;
-            flush_pgo_profile();
+            flush_pgo_profile_now();
             const std::lock_guard<std::mutex> lock(g_trace_m);
             out("\n%llu frames presented in %.1f s with no fault: %llu import calls, %zu distinct\n",
                 static_cast<unsigned long long>(frames), ms_since(t_start) / 1000.0,
@@ -1574,7 +1579,7 @@ int run_startup(StartupOptions& o) {
         }).detach();
     }
     const bool ran = rt.run(s, exe.img.image_base + exe.img.entry_rva);
-    flush_pgo_profile();
+    flush_pgo_profile_now();
     out("\nentry point returned (%s) rax 0x%llx after %.1f s, %llu frames presented\n", ran ? "ok" : "fault",
         static_cast<unsigned long long>(s.gpr[0]), ms_since(t0) / 1000.0, static_cast<unsigned long long>(d3d9.frames()));
     print_recent();

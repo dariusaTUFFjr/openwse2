@@ -77,6 +77,8 @@ inline constexpr int kStartupReturned = 5;    // the entry point returned
 // `options.exe`, `.lua` and `.pdb` are emptied once the images are translated and loaded
 // (the run never returns, so they would otherwise stay for its whole length).
 int run_startup(StartupOptions& options);
+// Saves the PGO profile and every changed file the game still has open (the run ends in
+// std::_Exit, which closes none).
 void flush_pgo_profile_now();
 
 }  // namespace wse::recomp
