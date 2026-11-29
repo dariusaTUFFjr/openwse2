@@ -505,12 +505,6 @@ private:
     // own nonvolatile values, which are the values at its call (`lift_r1.cpp` `guest_call`).
     static constexpr std::uint64_t kUnwindFullContext = 2;
 
-    // Bit 1 of `unwind_rsp` (call-site rsp values are 8-byte aligned): the restored context names
-    // every register (longjmp's jump buffer, or a context RtlCaptureContext took), so the frame
-    // that resumes reloads them all. Without it (RtlUnwindEx, consolidation) the frame keeps its
-    // own nonvolatile values, which are the values at its call (`lift_r1.cpp` `guest_call`).
-    static constexpr std::uint64_t kUnwindFullContext = 2;
-
     void restore_context(CpuState& s) {
         const std::uint64_t context = win64_arg(s, 0);
         const std::uint64_t record = win64_arg(s, 1);

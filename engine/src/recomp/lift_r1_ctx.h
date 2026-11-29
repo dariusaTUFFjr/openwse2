@@ -120,9 +120,6 @@ public:
     // The resume path after a restore that names every register (`Seh::kUnwindFullContext`):
     // reloads them all, where `resume` keeps this frame's nonvolatile values.
     llvm::BasicBlock* resume_full = nullptr;
-    // The resume path after a restore that names every register (`Seh::kUnwindFullContext`):
-    // reloads them all, where `resume` keeps this frame's nonvolatile values.
-    llvm::BasicBlock* resume_full = nullptr;
     // Calls hook `offset` of `RuntimeHooks` (`offsetof`) with (state, extra args...).
     llvm::CallInst* call_hook(std::size_t offset, llvm::ArrayRef<llvm::Value*> extra,
                               llvm::ArrayRef<llvm::Type*> extra_types, llvm::Type* ret = nullptr);
