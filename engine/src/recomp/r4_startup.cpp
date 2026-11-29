@@ -394,6 +394,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         for (const std::uint64_t e : all) {
             const auto cont = eh.by_function.find(e);
             const DFunction f = d0.discover(e, entries, cont == eh.by_function.end() ? nullptr : &cont->second);
+            add_interior_resumable(info, m.img.functions, m.mapped, m.img.size_of_image, f);
             std::array<std::size_t, 4> v{f.jump_tables.size(), 0, f.unresolved_indirect_jumps.size(), 0};
             for (const JumpTable& jt : f.jump_tables) {
                 v[1] += jt.targets.size();

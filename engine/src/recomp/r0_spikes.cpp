@@ -571,6 +571,7 @@ static void run_r1_coverage(Report& rep, const PeImage& img, const std::vector<P
         }
         const auto cont = eh.by_function.find(all[i]);
         const DFunction f = disc.discover(all[i], entries, cont == eh.by_function.end() ? nullptr : &cont->second);
+        add_interior_resumable(info, img.functions, image, img.size_of_image, f);
         insns += f.insns.size();
         if (!f.error.empty()) {
             discover_errors[f.error.substr(0, f.error.find(" at "))]++;

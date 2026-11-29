@@ -924,6 +924,10 @@ Phase 5 R0 recompiler (`wse/recomp/`, `src/recomp/`):
   Catch continuations come from the `FuncInfo` try-block maps (`find_eh_continuations`); a
   continuation that a funclet computes some other way than `lea rax, [rip + X]` is not found and
   faults at the resume ("unwind continuation is not a block of this function").
+  A function that starts inside another's handler range (hand-written assembly: LuaJIT's VM is one
+  `.pdata` entry) and makes calls is resumable too, and a resume target that is not one of the
+  function's blocks continues through the dispatcher, as an indirect jump does (LuaJIT's
+  `lj_vm_unwind_*_eh`, reached only through `RtlUnwindEx`; corpus case `t_seh_vm`).
 - **R3 thread environment (`teb.h`):** a TLS, FLS or last-error shim called on a `CpuState` with no
   TEB (`teb::Process::attach` not called) faults (`unsupported`, naming the shim) instead of
   reading address 0. `TlsAlloc`/`FlsAlloc` with every slot taken return `TLS_OUT_OF_INDEXES` with

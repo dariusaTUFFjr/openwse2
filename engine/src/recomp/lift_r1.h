@@ -98,5 +98,12 @@ private:
 [[nodiscard]] std::string r1_symbol(std::uint64_t va);
 [[nodiscard]] std::string r1_fast_symbol(std::uint64_t va);
 [[nodiscard]] bool is_fast_abi_eligible(const DFunction& fn, const ImageInfo& image);
+// Adds `fn` to `image.resumable` when it makes calls and starts inside a `.pdata` range with an
+// exception or termination handler, not at the range's start. Hand-written assembly covers many
+// functions with one range (LuaJIT's VM: one entry for all of `lj_vm_*`), and its handler can
+// unwind to any of their call sites (`lj_err_unwind_win`). `ranges` sorted by `begin`, as `.pdata`
+// is. Call before `is_fast_abi_eligible`.
+void add_interior_resumable(ImageInfo& image, const std::vector<PeFunctionRange>& ranges, const std::uint8_t* mapped,
+                            std::size_t mapped_size, const DFunction& fn);
 
 }  // namespace wse::recomp

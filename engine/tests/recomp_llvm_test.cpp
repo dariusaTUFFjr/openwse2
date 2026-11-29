@@ -339,6 +339,10 @@ bool translate_image(const char* tag, Mapped& m, bool is_exe, const char* work_d
             info.resumable.insert(img.image_base + r.begin);
         }
     }
+    for (const auto& [va, f] : fns) {
+        (void)va;
+        add_interior_resumable(info, img.functions, mapped, img.size_of_image, f);
+    }
     R1Translator tr(info);
     expect(tr.init_error().empty(), "corpus: the R1 translator initializes");
     tr.declare(std::vector<std::uint64_t>(entries.begin(), entries.end()));

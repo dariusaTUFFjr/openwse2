@@ -570,6 +570,39 @@ __asm__(
     "  .text\n"
     "  .seh_endproc\n"
 
+    /* LuaJIT's VM, in miniature: one .pdata entry (with a handler) covers several functions.
+     * t_seh_vm calls from inside the range, not at its start; the handler unwinds to that frame
+     * with seh_vm_unwind_eh as the target, which is not a block of t_seh_vm (LuaJIT's
+     * lj_vm_unwind_c_eh, which lj_err_unwind_win passes to RtlUnwindEx). rax = 0x600D there. */
+    ".globl seh_vm_begin\n"
+    ".def seh_vm_begin; .scl 2; .type 32; .endef\n"
+    ".seh_proc seh_vm_begin\n"
+    "seh_vm_begin:\n"
+    "  subq $40, %rsp\n"
+    "  .seh_stackalloc 40\n"
+    "  .seh_endprologue\n"
+    "  movl $0xBAD, %eax\n"
+    "  addq $40, %rsp\n"
+    "  retq\n"
+    ".globl t_seh_vm\n"
+    "t_seh_vm:\n"
+    "  subq $40, %rsp\n"
+    "  movl $0xE0000001, %ecx\n"
+    "  callq seh_raise\n"
+    "  movl $0xBAD, %eax\n"
+    "  addq $40, %rsp\n"
+    "  retq\n"
+    ".globl seh_vm_unwind_eh\n"
+    "seh_vm_unwind_eh:\n"
+    "  addq $40, %rsp\n"
+    "  retq\n"
+    "  .seh_handler seh_test_handler, @except\n"
+    "  .seh_handlerdata\n"
+    "  .long seh_vm_unwind_eh@IMGREL\n"
+    "  .long seh_vm_unwind_eh@IMGREL\n"
+    "  .text\n"
+    "  .seh_endproc\n"
+
     ".section .rdata,\"dr\"\n"
     ".p2align 2\n"
     "t_cxx_rethrow_funcinfo:\n"
@@ -588,7 +621,7 @@ __asm__(
     ".section .drectve,\"yn\"\n"
     "  .ascii \" -export:t_cxx_rethrow -export:seh_rethrow_outer_funclet -export:seh_rethrow_inner\"\n"
     "  .ascii \" -export:seh_rethrow_funclet -export:t_seh_nested_raise -export:t_seh_collided\"\n"
-    "  .ascii \" -export:seh_collide_middle\"\n"
+    "  .ascii \" -export:seh_collide_middle -export:seh_vm_begin -export:t_seh_vm -export:seh_vm_unwind_eh\"\n"
     "  .ascii \" -export:t_seh_unwind -export:t_seh_consolidate -export:t_seh_continue\"\n"
     "  .ascii \" -export:t_seh_nested -export:seh_middle -export:t_cxx_catch -export:seh_cxx_funclet\"\n"
     ".text\n");

@@ -884,6 +884,25 @@ void update_stack_reg_mask(Ctx& c, const DInsn& d) {
 
 }  // namespace
 
+void add_interior_resumable(ImageInfo& image, const std::vector<PeFunctionRange>& ranges, const std::uint8_t* mapped,
+                            std::size_t mapped_size, const DFunction& fn) {
+    if (fn.entry < image.base || image.resumable.count(fn.entry) != 0) return;
+    const std::uint64_t rva = fn.entry - image.base;
+    auto it = std::upper_bound(ranges.begin(), ranges.end(), rva,
+                               [](std::uint64_t v, const PeFunctionRange& r) { return v < r.begin; });
+    if (it == ranges.begin()) return;
+    --it;
+    if (rva <= it->begin || rva >= it->end || it->unwind >= mapped_size) return;
+    const std::uint8_t f = static_cast<std::uint8_t>(mapped[it->unwind] >> 3);
+    if ((f & 0x3) == 0 || (f & 0x4) != 0) return;  // no handler, or chained (the primary has it)
+    for (const auto& kv : fn.insns) {
+        if (kv.second.ins.meta.category == ZYDIS_CATEGORY_CALL) {
+            image.resumable.insert(fn.entry);
+            return;
+        }
+    }
+}
+
 bool is_fast_abi_eligible(const DFunction& fn, const ImageInfo& image) {
     if (!fn.error.empty() || fn.insns.empty()) return false;
     if (image.resumable.count(fn.entry) != 0) return false;
@@ -1049,8 +1068,13 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
         for (const auto& [va, bb] : blocks) {
             sw->addCase(c.B.getInt64(va), bb);
         }
+        // A target outside this function (LuaJIT's `lj_vm_unwind_*_eh`, a label reached only
+        // through `RtlUnwindEx`): continue there in the restored context, as an indirect jump
+        // does; the dispatcher faults with the address if it is no function.
         c.B.SetInsertPoint(unknown);
-        c.emit_unsupported(fn.entry, "unwind continuation is not a block of this function");
+        c.flush();
+        call_dispatch(c, rip)->setTailCall();
+        c.B.CreateRetVoid();
     }
 
     std::string first_failure;
