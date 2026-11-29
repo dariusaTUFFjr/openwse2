@@ -23,14 +23,17 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../../engine/src/recomp/r4_startup.h"
@@ -438,7 +441,68 @@ std::string_view driver_label(wse::platform::DriverMode mode) noexcept {
 
 // Live Vulkan R5a state shared across the render thread and UI `SurfaceHolder.Callback`.
 std::mutex g_vk_m;
+// The live D3D9 shim (its COM call count goes into the report's per-frame work).
+std::atomic<wse::recomp::shim::D3d9*> g_d3d9_shim{nullptr};
 std::shared_ptr<wse::platform::VulkanD3d9Backend> g_vk_backend;
+
+// The report's `mem:` line (`docs/PERF_AND_MEMORY_PLAN.md` M1): the process's memory from
+// /proc/self/status (kB values) and what the Vulkan device and the D3D9 shim hold. Written every
+// 5 s from its own thread, so loading (few frames) is covered and the last line before an
+// out-of-memory kill is in the report (each report line is flushed). `anon` is what Android's
+// low-memory killer weighs; `file` (the translated code, mapped from files) can be dropped.
+std::map<std::string, std::uint64_t> read_proc_status_kib() {
+    std::map<std::string, std::uint64_t> out;
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string key = line.substr(0, colon);
+        if (key != "VmRSS" && key != "RssAnon" && key != "RssFile" && key != "RssShmem" && key != "VmHWM" &&
+            key != "VmSwap") {
+            continue;
+        }
+        out[key] = std::strtoull(line.c_str() + colon + 1, nullptr, 10);
+    }
+    return out;
+}
+
+void log_memory_line() {
+    auto mib = [](std::uint64_t bytes) { return std::to_string((bytes + (1U << 19)) >> 20); };
+    const auto st = read_proc_status_kib();
+    auto kib = [&](const char* k) {
+        const auto it = st.find(k);
+        return it == st.end() ? std::string("?") : std::to_string((it->second + 512U) / 1024U);
+    };
+    std::string line = "mem: rss=" + kib("VmRSS") + " anon=" + kib("RssAnon") + " file=" + kib("RssFile") +
+                       " shmem=" + kib("RssShmem") + " peak=" + kib("VmHWM") + " swap=" + kib("VmSwap") + " MiB";
+    std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
+    {
+        const std::lock_guard<std::mutex> lock(g_vk_m);
+        bk = g_vk_backend;
+    }
+    if (bk) {
+        const auto ms = bk->memory_stats();
+        line += " | vk=" + mib(ms.vk_in_use) + "/" + mib(ms.vk_reserved) + " img=" + mib(ms.vk_images) +
+                " host=" + mib(ms.vk_host_visible) + " vb_copy=" + mib(ms.buffer_shadow) + " staging=" + mib(ms.staging);
+    }
+    if (const auto* shim = g_d3d9_shim.load(std::memory_order_acquire)) {
+        const auto mb = shim->cpu_memory_bytes();
+        line += " | shim_vb=" + mib(mb.buffers) + " shim_tex=" + mib(mb.textures) + " shim_other=" + mib(mb.other);
+    }
+    report(line + " MiB\n");
+}
+
+std::atomic<bool> g_memory_logger_started{false};
+void start_memory_logger() {
+    if (g_memory_logger_started.exchange(true)) return;  // one per process (each game run is one)
+    std::thread([] {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            log_memory_line();
+        }
+    }).detach();
+}
 ANativeWindow* g_pending_window = nullptr;
 std::unique_ptr<wse::platform::android_perf::PerformanceHintSession> g_adpf_session;
 std::atomic<bool> g_notified_first_frame{false};
@@ -662,6 +726,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
     g_progress_path = (work / "progress.txt").string();
     wse::recomp::shim::D3d9::created_hook() = nullptr;
+    g_d3d9_shim.store(nullptr, std::memory_order_release);
     wse::recomp::shim::User32::created_hook() = nullptr;
     wse::recomp::shim::SystemDlls::created_hook() = nullptr;
     wse::recomp::shim::FmodSteam::created_hook() = nullptr;
@@ -688,6 +753,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         const std::lock_guard<std::mutex> lock(g_report_m);
         g_report = std::fopen((work / "report.txt").c_str(), "w");
     }
+    start_memory_logger();
     g_progress_path = (work / "progress.txt").string();
     g_reported_driver_summary.store(false);
     g_saved_menu_cache.store(false);
@@ -911,8 +977,42 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                         " pipelines=" + std::to_string(bk->cached_pipeline_count()) +
                         " scale=" + format_fixed2(ft.render_scale) +
                         " cpu_ms=" + format_fixed1(ft.cpu_ms);
+                // Work per frame since the previous line: draws, game render passes (each loads and
+                // stores its targets on a tile-based GPU), and D3D9 COM calls through the shim.
+                {
+                    static std::uint64_t last_frame = 0, last_draws = 0, last_passes = 0, last_com = 0;
+                    const auto ds = bk->draw_stats();
+                    const auto* shim = g_d3d9_shim.load(std::memory_order_acquire);
+                    const std::uint64_t com = shim != nullptr ? shim->com_calls() : 0U;
+                    if (last_frame != 0U && frame > last_frame) {
+                        const std::uint64_t nf = frame - last_frame;
+                        line += " draws_pf=" + std::to_string((ds.draws - last_draws) / nf) +
+                                " passes_pf=" + std::to_string((ds.render_passes - last_passes) / nf) +
+                                " com_pf=" + std::to_string((com - last_com) / nf);
+                    }
+                    last_frame = frame;
+                    last_draws = ds.draws;
+                    last_passes = ds.render_passes;
+                    last_com = com;
+                }
                 if (ft.gpu_ms >= 0.0) {
                     line += " gpu_ms=" + format_fixed1(ft.gpu_ms);
+                }
+                // GPU time from fence completion (custom drivers' timestamps can read far too low),
+                // and the size the window gets.
+                if (ft.gpu_busy_ms >= 0.0) {
+                    line += " gpu_busy_ms=" + format_fixed1(ft.gpu_busy_ms);
+                }
+                if (ft.output_width != 0U) {
+                    line += " out=" + std::to_string(ft.output_width) + "x" + std::to_string(ft.output_height);
+                }
+                // Where present() itself spends the frame (averaged over ~0.5 s).
+                line += " present_ms=" + format_fixed1(ft.present_ms) + " fence_ms=" + format_fixed1(ft.fence_wait_ms);
+                if (ft.shown_fps >= 0.0) {  // CPU copy into the window
+                    line += " shown=" + format_fixed1(ft.shown_fps) + " win_lock_ms=" + format_fixed1(ft.window_lock_ms) +
+                            " win_copy_ms=" + format_fixed1(ft.window_copy_ms) +
+                            " win_post_ms=" + format_fixed1(ft.window_post_ms) +
+                            " present_thread=" + (ft.present_thread ? "1" : "0");
                 }
                 line += " thermal=" + std::string(wse::platform::thermal_status_name(ft.thermal));
             }
@@ -968,8 +1068,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 if (ft.cpu_ms > 0.0) {
                     pill += " · " + format_fixed1(ft.cpu_ms) + "ms";
                 }
-                if (ft.gpu_ms >= 0.0) {
-                    pill += "/G:" + format_fixed1(ft.gpu_ms) + "ms";
+                // The GPU's real cost per frame: fence time when the game waited for the GPU.
+                const double gpu_shown = std::max(ft.gpu_ms, ft.gpu_busy_ms);
+                if (gpu_shown >= 0.0) {
+                    pill += "/G:" + format_fixed1(gpu_shown) + "ms";
+                }
+                pill += "/P:" + format_fixed1(ft.present_ms) + "ms";  // inside present()
+                // With the present thread, frames the window could not take in time are skipped:
+                // say how many reach the screen when that differs from the game's frame rate.
+                if (ft.shown_fps >= 0.0 && ft.shown_fps < inst_fps - 1.0) {
+                    pill += " · shown " + format_fixed1(ft.shown_fps);
                 }
                 if (ft.render_scale < 0.995F) {
                     pill += " · " + std::to_string(static_cast<int>(std::lround(ft.render_scale * 100.0F))) + "%";
@@ -1035,6 +1143,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     // Hook into the R4/R5/R6 shims without modifying `r4_startup.cpp` (preserves translator_fingerprint).
     wse::recomp::shim::D3d9::created_hook() = [](wse::recomp::shim::D3d9& d3d) {
         const std::lock_guard<std::mutex> lock(g_vk_m);
+        g_d3d9_shim.store(&d3d, std::memory_order_release);
         if (g_vk_backend) d3d.backend = g_vk_backend.get();
         d3d.input_hub = &wse::recomp::shim::RecompInputHub::shared();
     };

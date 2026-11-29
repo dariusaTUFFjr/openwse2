@@ -14,6 +14,7 @@
 #include "wse/asset/shader_compiler.h"
 #include "wse/asset/texture_cache.h"
 #include "wse/platform/dynres.h"
+#include "wse/platform/frame_presenter.h"
 #include "wse/platform/postfx_shaders.h"
 #include "wse/recomp/d3d9_shader.h"
 
@@ -58,10 +59,15 @@ constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // un
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
 // frame N+1 while the GPU draws frame N. Each slot owns its command buffers, fence and host rings.
 constexpr std::size_t kFramesInFlight = 2U;
+// A fence wait at least this long means the GPU held the frame back (`advance_frame_slot`).
+constexpr double kGpuLimitedWaitMs = 1.0;
 // Upload staging per frame slot: grows as needed; past this size an upload first waits for the
 // frame so far (long loads that never present would otherwise grow it without bound).
 constexpr VkDeviceSize kInitialStagingBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr VkDeviceSize kStagingFlushBytes = 64ULL * 1024ULL * 1024ULL;
+// Frames of one slot in a row that must use under a quarter of a grown staging ring before it
+// shrinks back (about 4 s at 60 FPS with two slots).
+constexpr std::uint32_t kStagingShrinkFrames = 120U;
 // D3DLOCK_* flags passed to `update_buffer`.
 constexpr std::uint32_t kLockNoOverwrite = 0x1000U;
 constexpr std::uint32_t kLockDiscard = 0x2000U;
@@ -377,6 +383,7 @@ struct VkProcs {
     PFN_vkCreateFence create_fence = nullptr;
     PFN_vkDestroyFence destroy_fence = nullptr;
     PFN_vkWaitForFences wait_for_fences = nullptr;
+    PFN_vkGetFenceStatus get_fence_status = nullptr;  // optional: GPU time from fence completion
     PFN_vkResetFences reset_fences = nullptr;
     PFN_vkCreateSemaphore create_semaphore = nullptr;
     PFN_vkDestroySemaphore destroy_semaphore = nullptr;
@@ -497,6 +504,7 @@ struct VkProcs {
         rd("vkCreateFence", create_fence);
         rd("vkDestroyFence", destroy_fence);
         rd("vkWaitForFences", wait_for_fences);
+        rd("vkGetFenceStatus", get_fence_status);
         rd("vkResetFences", reset_fences);
         rd("vkCreateSemaphore", create_semaphore);
         rd("vkDestroySemaphore", destroy_semaphore);
@@ -730,21 +738,48 @@ public:
     }
 
     void invalidate(const MemAlloc& a, VkDeviceSize local_off, VkDeviceSize len) const noexcept {
-        if (!a.valid() || a.coherent || len == 0U || dev_ == VK_NULL_HANDLE || a.block >= blocks_.size()) return;
+        VkMappedMemoryRange rng{};
+        if (invalidate_range(a, local_off, len, rng)) (void)vk_->invalidate_memory(dev_, 1U, &rng);
+    }
+    // The range `invalidate` would pass (false: coherent memory, nothing to do), for a thread that
+    // invalidates without touching the allocator (the CPU-copy presenter thread).
+    [[nodiscard]] bool invalidate_range(const MemAlloc& a, VkDeviceSize local_off, VkDeviceSize len,
+                                        VkMappedMemoryRange& rng) const noexcept {
+        if (!a.valid() || a.coherent || len == 0U || dev_ == VK_NULL_HANDLE || a.block >= blocks_.size()) return false;
         const Block& b = blocks_[a.block];
         const VkDeviceSize start = ((a.offset + local_off) / atom_) * atom_;
         const VkDeviceSize end = std::min(b.size, align_up(a.offset + local_off + len, atom_));
-        VkMappedMemoryRange rng{};
+        rng = VkMappedMemoryRange{};
         rng.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
         rng.memory = b.memory;
         rng.offset = start;
         rng.size = end >= b.size ? VK_WHOLE_SIZE : (end - start);
-        (void)vk_->invalidate_memory(dev_, 1U, &rng);
+        return true;
     }
 
     [[nodiscard]] std::uint32_t find_memory_type(std::uint32_t bits, VkMemoryPropertyFlags req,
                                                  VkMemoryPropertyFlags pref) const noexcept {
         return find_type(bits, req, pref);
+    }
+
+    // Bytes in VkDeviceMemory blocks (reserved) and handed out (in use); of those, in use by
+    // images and in host-visible blocks.
+    struct Usage {
+        VkDeviceSize reserved = 0, in_use = 0, images = 0, host_visible = 0;
+    };
+    [[nodiscard]] Usage usage() const noexcept {
+        Usage u;
+        for (const Block& b : blocks_) {
+            if (b.memory == VK_NULL_HANDLE) continue;
+            VkDeviceSize free_bytes = 0;
+            for (const Range& r : b.free) free_bytes += r.len;
+            const VkDeviceSize used = b.size > free_bytes ? b.size - free_bytes : 0U;
+            u.reserved += b.size;
+            u.in_use += used;
+            if (b.is_image) u.images += used;
+            if (b.host_vis) u.host_visible += b.size;
+        }
+        return u;
     }
 
     void release_all() noexcept {
@@ -981,6 +1016,7 @@ struct VulkanD3d9Backend::Impl {
         MemAlloc mem{};
         VkDeviceSize cap = 0;
         VkDeviceSize cursor = 0;
+        std::uint32_t quiet = 0;  // staging: frames in a row that used under a quarter of `cap`
     };
     RingBuf ubo_ring{};
     RingBuf dyn_geom_ring{};
@@ -999,6 +1035,8 @@ struct VulkanD3d9Backend::Impl {
         VkFence fence = VK_NULL_HANDLE;
         bool in_flight = false;
         std::uint64_t fence_frame = 0;
+        std::uint64_t fence_serial = 0;
+        std::chrono::steady_clock::time_point submit_tp{};
         RingBuf ubo{};
         RingBuf geom{};
         RingBuf stage{};
@@ -1019,6 +1057,21 @@ struct VulkanD3d9Backend::Impl {
     bool frame_in_flight = false;      // `frame_fence` is pending
     std::uint64_t fence_frame = 0;     // the frame `frame_fence` covers
     std::uint64_t completed_frame = 0; // every frame up to this one has finished on the GPU
+    // Every queue submit gets its own serial. A frame's number is shared by its mid-frame flushes,
+    // so "frame N finished" can be true of a flush while N's last submit (with its readback) still
+    // runs; a frame shown to the window is keyed by the serial of the submit that read it back.
+    std::uint64_t submit_serial = 0;
+    std::uint64_t fence_serial = 0;      // the submit `frame_fence` covers
+    std::uint64_t completed_serial = 0;  // every submit up to this one has finished on the GPU
+    // When the current slot's last submit went to the queue, when the last waited-for frame
+    // finished, and that frame's GPU time measured by its fence (<0: not measured).
+    std::chrono::steady_clock::time_point submit_tp{};
+    std::chrono::steady_clock::time_point last_fence_done_tp{};
+    double last_gpu_busy_ms = -1.0;
+    double win_gpu_busy_sum = 0.0;
+    std::uint64_t win_gpu_busy_n = 0U;
+    double reported_gpu_busy_ms = -1.0;
+    std::uint32_t last_output_w = 0U, last_output_h = 0U;
     // Mid-frame flushes that waited for the GPU: a draw of the current frame recorded before the
     // latest one has finished, so its dynamic buffer copy is free again.
     std::uint64_t drains = 0;
@@ -1096,6 +1149,11 @@ struct VulkanD3d9Backend::Impl {
         MemAlloc vk_mem{};
         // Changed bytes not yet copied to `vk_buf` (static buffers).
         std::size_t dirty_lo = SIZE_MAX, dirty_hi = 0;
+        // Static buffers: once `vk_buf` holds the bytes, `shadow` is freed (the D3D9 shim keeps
+        // the copy the game locks, so a third one here only cost RAM, which on a phone is also
+        // where `vk_buf` lives). Later updates are staged from the bytes `update_buffer` gets.
+        bool shadow_dropped = false;
+        VkDeviceSize vk_size = 0;
         std::uint64_t last_used_frame = 0;  // the frame whose draws last read `vk_buf`
         // Dynamic buffers: persistent host-visible copies, renamed like a D3D9 driver does. A
         // NOOVERWRITE lock writes the current copy in place; a DISCARD (or a plain lock of a copy
@@ -1213,6 +1271,30 @@ struct VulkanD3d9Backend::Impl {
         std::uint32_t index_count = 0U;
     } pending_draw;
 
+    // One-entry caches in `prepare_draw` for what consecutive draws repeat: the shader pair, the
+    // pipeline for an unchanged key, and the sampler set for unchanged textures and samplers.
+    // `draw_cache_gen` changes whenever what they could return changes (a texture view made or
+    // destroyed, a shader id changed, the caches behind them cleared), which drops them.
+    std::uint64_t draw_cache_gen = 1U;
+    struct ShaderPairCache {
+        std::uint64_t gen = 0, vs_id = 0, ps_id = 0, vs_hash = 0, ps_hash = 0;
+        const CompiledShader* vs = nullptr;
+        const CompiledShader* ps = nullptr;
+    } last_shaders;
+    struct PipelineHit {
+        std::uint64_t gen = 0;
+        PipelineKey key{};
+        VkPipeline pip = VK_NULL_HANDLE;
+    } last_pipeline;
+    struct SamplerSetHit {
+        std::uint64_t gen = 0, frame = 0;
+        const void* vs = nullptr;
+        const void* ps = nullptr;
+        std::array<std::uint64_t, kMaxSamplers> textures{};
+        std::array<D3d9SamplerState, kMaxSamplers> samplers{};
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    } last_sampler_set;
+
     VulkanD3d9Backend::DrawStats draw_stats{};
     std::uint64_t etc2_cache_bytes = 0U;  // size of texture_cache_dir as last measured + this run's writes
 
@@ -1275,6 +1357,50 @@ struct VulkanD3d9Backend::Impl {
     double reported_gpu_ms = -1.0;
     double reported_frame_ms = 0.0;
     double reported_cpu_ms = 0.0;
+    // present()'s own time over the current FPS window, and its averages over the last one.
+    double win_present_ms_sum = 0.0;
+    double win_fence_ms_sum = 0.0;
+    double reported_present_ms = 0.0;
+    double reported_fence_ms = 0.0;
+    double reported_win_lock_ms = -1.0;
+    double reported_win_copy_ms = -1.0;
+    double reported_win_post_ms = -1.0;
+    double reported_shown_fps = -1.0;
+    bool reported_present_thread = false;
+    // Whether a blocked fence wait measures GPU work: not with a swapchain, whose submits also
+    // wait for an acquired image (vsync), nor off Android.
+    bool fence_timing_applies() const {
+#ifdef __ANDROID__
+        return android_path == AndroidPresentPath::native_window_cpu ||
+               android_path == AndroidPresentPath::ahb_surface_control;
+#else
+        return false;
+#endif
+    }
+    // Closes an FPS window of `win_s` seconds for the CPU-copy window writes.
+    void roll_cpu_window_stats_locked(double win_s) {
+#ifdef __ANDROID__
+        if (android_path != AndroidPresentPath::native_window_cpu) {
+            reported_win_lock_ms = reported_win_copy_ms = reported_win_post_ms = reported_shown_fps = -1.0;
+            reported_present_thread = false;
+            return;
+        }
+        CpuWindowStats s;
+        {
+            const std::lock_guard<std::mutex> lock(cpu_stats_m);
+            s = cpu_stats;
+            cpu_stats = CpuWindowStats{};
+        }
+        const double n = static_cast<double>(s.writes);
+        reported_win_lock_ms = n > 0.0 ? s.lock_ms / n : 0.0;
+        reported_win_copy_ms = n > 0.0 ? s.copy_ms / n : 0.0;
+        reported_win_post_ms = n > 0.0 ? s.post_ms / n : 0.0;
+        reported_shown_fps = win_s > 0.0 ? n / win_s : 0.0;
+        reported_present_thread = static_cast<bool>(cpu_presenter);
+#else
+        (void)win_s;
+#endif
+    }
     bool has_last_present_tp = false;
     std::chrono::steady_clock::time_point last_present_tp{};
     // When the previous present() returned: the game thread's CPU work for a frame is the time
@@ -1370,9 +1496,8 @@ struct VulkanD3d9Backend::Impl {
     std::uint32_t ahb_height = 0U;
     ASurfaceControl* ahb_surface_control = nullptr;
 
-    // Path C: Universal CPU readback + ANativeWindow_lock fallback.
-    std::uint32_t cpu_win_w = 0U;
-    std::uint32_t cpu_win_h = 0U;
+    // Path C: Universal CPU readback + ANativeWindow_lock fallback (`cpu_rb` and the presenter
+    // thread, below).
 
     static void compute_letterbox_rect(std::int32_t src_w, std::int32_t src_h,
                                        std::int32_t dst_w, std::int32_t dst_h,
@@ -1480,8 +1605,6 @@ struct VulkanD3d9Backend::Impl {
         vk_surface = VK_NULL_HANDLE;
         destroy_ahb_ring_locked();
         destroy_cpu_readback_locked();
-        cpu_win_w = 0U;
-        cpu_win_h = 0U;
         android_path = AndroidPresentPath::none;
     }
 
@@ -1822,6 +1945,8 @@ struct VulkanD3d9Backend::Impl {
 
     bool present_to_android_locked(std::vector<std::uint8_t>* out_rgba8) {
         if (active_window == nullptr || android_path == AndroidPresentPath::none) return false;
+        last_output_w = bb_width;  // the CPU copy sets its own
+        last_output_h = bb_height;
 
         const VkDeviceSize rb_bytes = static_cast<VkDeviceSize>(bb_width) * bb_height * 4U;
 
@@ -2117,7 +2242,7 @@ struct VulkanD3d9Backend::Impl {
             // `show_finished_ahb_locked()` shows it (one frame of latency, no stall).
             if (!submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, do_rb)) return false;
             ahb_pending[ahb_pending_count < ahb_pending.size() ? ahb_pending_count++ : ahb_pending.size() - 1U] =
-                {&slot - ahb_slots.data(), fence_frame};
+                {&slot - ahb_slots.data(), fence_serial};
 
             if (do_rb) {
                 alloc.invalidate(readback_mem, 0U, rb_bytes);
@@ -2134,7 +2259,7 @@ struct VulkanD3d9Backend::Impl {
     // AHB slots whose frames were submitted but not yet shown (oldest first).
     struct AhbPending {
         std::ptrdiff_t slot = 0;
-        std::uint64_t frame = 0;
+        std::uint64_t serial = 0;  // the submit that drew it (`fence_serial`)
     };
     std::array<AhbPending, kFramesInFlight + 1U> ahb_pending{};
     std::size_t ahb_pending_count = 0;
@@ -2142,7 +2267,7 @@ struct VulkanD3d9Backend::Impl {
     // Shows every pending AHB slot whose frame has finished on the GPU.
     void show_finished_ahb_locked() {
         std::size_t done = 0;
-        while (done < ahb_pending_count && ahb_pending[done].frame <= completed_frame) {
+        while (done < ahb_pending_count && ahb_pending[done].serial <= completed_serial) {
             show_ahb_slot_locked(ahb_slots[static_cast<std::size_t>(ahb_pending[done].slot)]);
             ++done;
         }
@@ -2181,23 +2306,70 @@ struct VulkanD3d9Backend::Impl {
         }
     }
 
-    // Tier 3: CPU readback + ANativeWindow_lock upload (waits for the frame: it copies the pixels).
-    // Each frame slot reads its frame back into its own buffer; the window gets a frame once it has
-    // finished on the GPU (after `advance_frame_slot()`), so the CPU copy no longer stalls the game
-    // (2026-11-22). A caller that wants the pixels (`out_rgba8`) waits, as before.
+    // Tier 3: CPU readback + ANativeWindow_lock upload.
+    // Each frame is read back into one of `cpu_rb` (the mailbox says which is free). Once it has
+    // finished on the GPU (after `advance_frame_slot()`), the presenter thread copies it into the
+    // window while the game thread goes on with the next frame: on the user's phone that copy
+    // (lock, 10 MB copy, post) took the game thread ~22 ms per frame (2026-11-29). With
+    // `VulkanD3d9Config::cpu_present_thread` off, the game thread copies it at the end of
+    // `present()`, as before. A caller that wants the pixels (`out_rgba8`) waits for its frame.
     struct CpuReadback {
         VkBuffer buf = VK_NULL_HANDLE;
         MemAlloc mem{};
         VkDeviceSize cap = 0;
+        // Set when a frame is submitted into it (under `api_mutex`): the range to invalidate before
+        // the CPU reads it, so the presenter thread never touches the allocator.
+        VkMappedMemoryRange range{};
+        bool needs_invalidate = false;
     };
-    std::array<CpuReadback, kFramesInFlight> cpu_rb{};
-    struct CpuPending {
-        std::size_t slot = 0;
-        std::uint64_t frame = 0;
-        std::uint32_t width = 0, height = 0;
+    // Two frames in flight, one being shown, one waiting: `FrameMailbox` never runs out with three.
+    static constexpr std::size_t kCpuReadbackBuffers = 3U;
+    std::array<CpuReadback, kCpuReadbackBuffers> cpu_rb{};
+    wse::platform::FrameMailbox cpu_inline_box{kCpuReadbackBuffers};  // used without the thread
+    // Window geometry last set by a writer; `cpu_win_epoch` changes when the window or the back
+    // buffer does, so the next write sets it again.
+    struct WindowWriter {
+        void* win = nullptr;
+        std::uint32_t w = 0U, h = 0U;
+        std::uint64_t epoch = 0U;
     };
-    std::array<CpuPending, kFramesInFlight + 1U> cpu_pending{};
-    std::size_t cpu_pending_count = 0;
+    std::uint64_t cpu_win_epoch = 1U;
+    WindowWriter cpu_inline_writer{};
+    WindowWriter cpu_thread_writer{};  // presenter thread only
+    // Where the window copy's time goes, added by whichever thread writes the window.
+    struct CpuWindowStats {
+        double lock_ms = 0.0;  // ANativeWindow_lock: waiting for a free window buffer
+        double copy_ms = 0.0;  // invalidating the readback and copying it into the window buffer
+        double post_ms = 0.0;  // ANativeWindow_unlockAndPost
+        std::uint64_t writes = 0U;
+    };
+    std::mutex cpu_stats_m;
+    CpuWindowStats cpu_stats{};
+    // Declared after everything its thread uses, so it is joined before they are destroyed.
+    std::unique_ptr<wse::platform::FramePresenter> cpu_presenter;
+    bool cpu_presenter_failed = false;
+
+    wse::platform::FrameMailbox& cpu_box() noexcept {
+        return cpu_presenter ? cpu_presenter->mailbox() : cpu_inline_box;
+    }
+    // Started at the first CPU-copy present, while no frame is in either mailbox; it then stays
+    // until shutdown (a window change only quiesces it).
+    void start_cpu_presenter_locked() {
+        if (cpu_presenter || cpu_presenter_failed || !config.cpu_present_thread) return;
+        try {
+            cpu_presenter = std::make_unique<wse::platform::FramePresenter>(
+                kCpuReadbackBuffers, [this](const wse::platform::FrameMailbox::Job& j) {
+                    return write_window_frame(cpu_thread_writer, j);
+                });
+        } catch (...) {  // no thread: the game thread copies, as before
+            cpu_presenter.reset();
+            cpu_presenter_failed = true;
+            report.missing_features.push_back("present thread could not start -> window copy on the game thread");
+        }
+    }
+    // Stops the presenter thread (before the device or a window it may hold goes away). The
+    // caller holds `api_mutex`; the thread never takes it.
+    void stop_cpu_presenter_locked() noexcept { cpu_presenter.reset(); }
 
     bool ensure_cpu_readback(CpuReadback& r, VkDeviceSize needed) {
         if (r.buf != VK_NULL_HANDLE && r.cap >= needed) return true;
@@ -2228,59 +2400,87 @@ struct VulkanD3d9Backend::Impl {
         return true;
     }
 
+    // Called after the GPU is idle (teardown): waits for a window copy in progress, then forgets
+    // every frame, so no buffer is read while it is destroyed and no frame goes to an old window.
     void destroy_cpu_readback_locked() noexcept {
+        try {
+            cpu_box().quiesce(true);
+        } catch (...) {
+        }
         for (CpuReadback& r : cpu_rb) {
             if (r.buf != VK_NULL_HANDLE && h.device != VK_NULL_HANDLE) vk.destroy_buffer(h.device, r.buf, nullptr);
             r.buf = VK_NULL_HANDLE;
             alloc.free(r.mem);
             r.cap = 0;
+            r.needs_invalidate = false;
         }
-        cpu_pending_count = 0;
+        ++cpu_win_epoch;
     }
 
-    void write_window_locked(const std::uint8_t* src, std::uint32_t w, std::uint32_t ht) {
-        if (active_window == nullptr || src == nullptr) return;
-        if (cpu_win_w != w || cpu_win_h != ht) {
-            (void)ANativeWindow_setBuffersGeometry(active_window, static_cast<std::int32_t>(w),
-                                                   static_cast<std::int32_t>(ht), WINDOW_FORMAT_RGBA_8888);
-            cpu_win_w = w;
-            cpu_win_h = ht;
+    // Copies the frame `j` (read back into `cpu_rb[j.index]`) into the window it was submitted
+    // for. Runs on the presenter thread, or on the game thread without one: it reads only that
+    // buffer (the mailbox keeps it from being reused meanwhile), `vk` and `h.device`, and never
+    // takes `api_mutex`.
+    bool write_window_frame(WindowWriter& wr, const wse::platform::FrameMailbox::Job& j) {
+        auto* win = static_cast<ANativeWindow*>(j.target);
+        if (win == nullptr || j.index >= cpu_rb.size()) return false;
+        const CpuReadback& r = cpu_rb[j.index];
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(j.width) * j.height * 4U;
+        if (r.buf == VK_NULL_HANDLE || r.mem.mapped == nullptr || r.cap < bytes || bytes == 0U) return false;
+        using clock = std::chrono::steady_clock;
+        const auto t0 = clock::now();
+        if (r.needs_invalidate) (void)vk.invalidate_memory(h.device, 1U, &r.range);
+        if (wr.win != win || wr.w != j.width || wr.h != j.height || wr.epoch != j.epoch) {
+            (void)ANativeWindow_setBuffersGeometry(win, static_cast<std::int32_t>(j.width),
+                                                   static_cast<std::int32_t>(j.height), WINDOW_FORMAT_RGBA_8888);
+            wr = WindowWriter{win, j.width, j.height, j.epoch};
         }
+        const auto t1 = clock::now();
         ANativeWindow_Buffer wb{};
-        if (ANativeWindow_lock(active_window, &wb, nullptr) != 0 || wb.bits == nullptr) return;
-        const std::uint32_t copy_w = std::min<std::uint32_t>(w, static_cast<std::uint32_t>(std::max<std::int32_t>(0, wb.width)));
-        const std::uint32_t copy_h = std::min<std::uint32_t>(ht, static_cast<std::uint32_t>(std::max<std::int32_t>(0, wb.height)));
+        if (ANativeWindow_lock(win, &wb, nullptr) != 0 || wb.bits == nullptr) return false;
+        const auto t2 = clock::now();
+        const auto* src = static_cast<const std::uint8_t*>(r.mem.mapped);
+        const std::uint32_t copy_w = std::min<std::uint32_t>(j.width, static_cast<std::uint32_t>(std::max<std::int32_t>(0, wb.width)));
+        const std::uint32_t copy_h = std::min<std::uint32_t>(j.height, static_cast<std::uint32_t>(std::max<std::int32_t>(0, wb.height)));
         auto* dst = static_cast<std::uint8_t*>(wb.bits);
-        const std::size_t src_stride = static_cast<std::size_t>(w) * 4U;
+        const std::size_t src_stride = static_cast<std::size_t>(j.width) * 4U;
         const std::size_t dst_stride = static_cast<std::size_t>(std::max<std::int32_t>(0, wb.stride)) * 4U;
         const std::size_t row_bytes = static_cast<std::size_t>(copy_w) * 4U;
         if (row_bytes > 0U && dst_stride >= row_bytes) {
-            if (dst_stride == src_stride && copy_w == w) {
+            if (dst_stride == src_stride && copy_w == j.width) {
                 std::memcpy(dst, src, src_stride * copy_h);
             } else {
                 for (std::uint32_t y = 0; y < copy_h; ++y) std::memcpy(dst + y * dst_stride, src + y * src_stride, row_bytes);
             }
         }
-        (void)ANativeWindow_unlockAndPost(active_window);
+        const auto t3 = clock::now();
+        (void)ANativeWindow_unlockAndPost(win);
+        const auto t4 = clock::now();
+        const auto ms = [](clock::time_point a, clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const std::lock_guard<std::mutex> lock(cpu_stats_m);
+        cpu_stats.lock_ms += ms(t1, t2);
+        cpu_stats.copy_ms += ms(t0, t1) + ms(t2, t3);
+        cpu_stats.post_ms += ms(t3, t4);
+        ++cpu_stats.writes;
+        return true;
     }
 
-    // Writes every pending frame that has finished to the window (only the newest is worth showing).
+    // Frames whose readback has finished become showable (only the newest is worth showing);
+    // without the presenter thread the game thread copies it now.
     void show_finished_cpu_locked() {
-        std::size_t done = 0;
-        while (done < cpu_pending_count && cpu_pending[done].frame <= completed_frame) ++done;
-        if (done == 0U) return;
-        const CpuPending& p = cpu_pending[done - 1U];
-        CpuReadback& r = cpu_rb[p.slot];
-        const VkDeviceSize bytes = static_cast<VkDeviceSize>(p.width) * p.height * 4U;
-        if (r.buf != VK_NULL_HANDLE && r.cap >= bytes) {
-            alloc.invalidate(r.mem, 0U, bytes);
-            write_window_locked(static_cast<const std::uint8_t*>(r.mem.mapped), p.width, p.height);
-        }
-        for (std::size_t i = done; i < cpu_pending_count; ++i) cpu_pending[i - done] = cpu_pending[i];
-        cpu_pending_count -= done;
+        if (android_path != AndroidPresentPath::native_window_cpu) return;
+        cpu_box().completed(completed_serial);
+        if (cpu_presenter) return;
+        wse::platform::FrameMailbox::Job j;
+        if (!cpu_inline_box.try_take(j)) return;
+        const bool shown = write_window_frame(cpu_inline_writer, j);
+        cpu_inline_box.done(j.index, shown);
     }
 
     bool present_cpu_window_locked(VkDeviceSize rb_bytes, std::vector<std::uint8_t>* out_rgba8) {
+        start_cpu_presenter_locked();
         if (!ensure_frame_recording()) return false;
         flush_pending_draw();
         if (render_pass_active) {
@@ -2289,10 +2489,19 @@ struct VulkanD3d9Backend::Impl {
         }
         VkImage src_img = bb_img;
         VkImageLayout src_layout = bb_layout;
-        run_postfx_passes_locked(src_img, src_layout);
-        CpuReadback& slot_rb = cpu_rb[cur_slot];
-        const bool rb_ok = ensure_cpu_readback(slot_rb, rb_bytes);
+        // The window gets the frame at the size it was rendered (`cpu_copy_render_size`); a caller
+        // that wants the pixels gets the whole back buffer, as before.
+        std::uint32_t out_w = bb_width, out_h = bb_height;
+        run_postfx_passes_locked(src_img, src_layout, config.cpu_copy_render_size && out_rgba8 == nullptr, &out_w,
+                                 &out_h);
+        last_output_w = out_w;
+        last_output_h = out_h;
+        if (out_rgba8 == nullptr) rb_bytes = static_cast<VkDeviceSize>(out_w) * out_h * 4U;
+        wse::platform::FrameMailbox& box = cpu_box();
+        const std::size_t rb_index = box.acquire();
+        const bool rb_ok = rb_index < cpu_rb.size() && ensure_cpu_readback(cpu_rb[rb_index], rb_bytes);
         if (rb_ok) {
+            CpuReadback& slot_rb = cpu_rb[rb_index];
             VkImageMemoryBarrier bar{};
             bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             bar.oldLayout = src_layout;
@@ -2308,7 +2517,7 @@ struct VulkanD3d9Backend::Impl {
                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
             VkBufferImageCopy cpy{};
             cpy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-            cpy.imageExtent = {bb_width, bb_height, 1U};
+            cpy.imageExtent = {out_w, out_h, 1U};  // the top-left region (tightly packed)
             vk.cmd_copy_image_to_buffer(frame_cmd, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                         slot_rb.buf, 1U, &cpy);
             bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -2327,20 +2536,16 @@ struct VulkanD3d9Backend::Impl {
             if (src_img == bb_img) bb_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         }
         const bool want_pixels = out_rgba8 != nullptr;
-        if (!submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, want_pixels)) return false;
+        if (!submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, want_pixels && rb_ok)) return false;
         if (!rb_ok) return true;
-        if (want_pixels) {  // waited: show it now and hand the pixels back
-            alloc.invalidate(slot_rb.mem, 0U, rb_bytes);
-            const auto* src = static_cast<const std::uint8_t*>(slot_rb.mem.mapped);
-            write_window_locked(src, bb_width, bb_height);
+        CpuReadback& rb = cpu_rb[rb_index];
+        rb.needs_invalidate = alloc.invalidate_range(rb.mem, 0U, rb_bytes, rb.range);
+        box.submitted(rb_index, fence_serial, out_w, out_h, active_window, cpu_win_epoch);
+        if (want_pixels) {  // waited: hand the pixels back, then show the frame like any other
+            if (rb.needs_invalidate) (void)vk.invalidate_memory(h.device, 1U, &rb.range);
+            const auto* src = static_cast<const std::uint8_t*>(rb.mem.mapped);
             out_rgba8->assign(src, src + static_cast<std::size_t>(rb_bytes));
-            return true;
-        }
-        const CpuPending entry{cur_slot, fence_frame, bb_width, bb_height};
-        if (cpu_pending_count < cpu_pending.size()) {
-            cpu_pending[cpu_pending_count++] = entry;
-        } else {
-            cpu_pending.back() = entry;
+            box.completed(completed_serial);
         }
         return true;
     }
@@ -2373,6 +2578,7 @@ struct VulkanD3d9Backend::Impl {
             if (vk.device_wait_idle != nullptr) (void)vk.device_wait_idle(h.device);
 #ifdef __ANDROID__
             teardown_android_presentation_locked();
+            stop_cpu_presenter_locked();
 #endif
             save_pipeline_cache();
             stash_slot();
@@ -2390,6 +2596,7 @@ struct VulkanD3d9Backend::Impl {
                 if (pip != VK_NULL_HANDLE) vk.destroy_pipeline(h.device, pip, nullptr);
             }
             pipeline_cache_map.clear();
+            ++draw_cache_gen;
 
             if (pipeline_cache != VK_NULL_HANDLE && vk.destroy_pipeline_cache != nullptr) {
                 vk.destroy_pipeline_cache(h.device, pipeline_cache, nullptr);
@@ -2485,6 +2692,7 @@ struct VulkanD3d9Backend::Impl {
             }
             shader_by_hash.clear();
             shader_id_to_hash.clear();
+            ++draw_cache_gen;
 
             if (upload_fence != VK_NULL_HANDLE) {
                 vk.destroy_fence(h.device, upload_fence, nullptr);
@@ -2527,6 +2735,7 @@ struct VulkanD3d9Backend::Impl {
         alloc.free(r.mem);
         r.cap = 0;
         r.cursor = 0;
+        r.quiet = 0;
     }
 
     void free_retired() noexcept {
@@ -2557,6 +2766,8 @@ struct VulkanD3d9Backend::Impl {
         s.fence = frame_fence;
         s.in_flight = frame_in_flight;
         s.fence_frame = fence_frame;
+        s.fence_serial = fence_serial;
+        s.submit_tp = submit_tp;
         s.ubo = ubo_ring;
         s.geom = dyn_geom_ring;
         s.stage = stage_ring;
@@ -2571,6 +2782,8 @@ struct VulkanD3d9Backend::Impl {
         frame_fence = s.fence;
         frame_in_flight = s.in_flight;
         fence_frame = s.fence_frame;
+        fence_serial = s.fence_serial;
+        submit_tp = s.submit_tp;
         ubo_ring = s.ubo;
         dyn_geom_ring = s.geom;
         stage_ring = s.stage;
@@ -2584,6 +2797,7 @@ struct VulkanD3d9Backend::Impl {
             (void)vk.wait_for_fences(h.device, 1U, &frame_fence, VK_TRUE, 10'000'000'000ULL);
             frame_in_flight = false;
             completed_frame = std::max(completed_frame, fence_frame);
+            completed_serial = std::max(completed_serial, fence_serial);
         }
         free_retired();
     }
@@ -2632,6 +2846,8 @@ struct VulkanD3d9Backend::Impl {
         if (vk.queue_submit(h.graphics_queue, 1U, &si, frame_fence) != VK_SUCCESS) return false;
         frame_in_flight = true;
         fence_frame = frame_index;
+        fence_serial = ++submit_serial;
+        submit_tp = std::chrono::steady_clock::now();
         reset_bound_state();
         if (wait) wait_current_slot();
         return true;
@@ -2645,7 +2861,32 @@ struct VulkanD3d9Backend::Impl {
         stash_slot();
         cur_slot = (cur_slot + 1U) % kFramesInFlight;
         load_slot();
+        // The frame this waits for: when it went to the GPU, and whether it is still running. If
+        // the wait blocks, the GPU took from max(the previous frame's end, this submit) to now.
+        // (A frame that already ended counts its end as now: never more than the truth.)
+        const bool measure = frame_in_flight && vk.get_fence_status != nullptr && fence_timing_applies();
+        const bool blocked = measure && vk.get_fence_status(h.device, frame_fence) == VK_NOT_READY;
+        const auto submitted = submit_tp;
+        const auto wait_start = std::chrono::steady_clock::now();
         wait_current_slot();
+        if (measure) {
+            const auto done = std::chrono::steady_clock::now();
+            // A wait that barely blocked only says the GPU ended about when the CPU did: at a frame
+            // cap the game paces itself to (WSE2's iMaxFrameRate), every GPU frame then "takes" a
+            // whole frame (PanVK menus read 16.7 ms at 60 FPS, 2026-11-29), and dynamic resolution
+            // dropped a menu that held 60 FPS from 95% to 50%. Only a wait of
+            // `kGpuLimitedWaitMs` or more shows the GPU holding the frame back.
+            const double waited = std::chrono::duration<double, std::milli>(done - wait_start).count();
+            if (blocked && waited >= kGpuLimitedWaitMs) {
+                const auto start = std::max(last_fence_done_tp, submitted);
+                last_gpu_busy_ms = std::chrono::duration<double, std::milli>(done - start).count();
+                win_gpu_busy_sum += last_gpu_busy_ms;
+                ++win_gpu_busy_n;
+            } else {
+                last_gpu_busy_ms = -1.0;
+            }
+            last_fence_done_tp = done;
+        }
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && slots[cur_slot].has_timestamps &&
             vk.get_query_pool_results != nullptr && timestamp_period_ns > 0.0F) {
             std::uint64_t ts[2]{0U, 0U};
@@ -2660,6 +2901,15 @@ struct VulkanD3d9Backend::Impl {
         }
         ubo_ring.cursor = 0U;
         dyn_geom_ring.cursor = 0U;
+        // A staging ring a loading burst grew (doubling up to 64 MiB per slot, 128 MiB in all)
+        // was kept for the rest of the run. Once this slot's frames used under a quarter of it
+        // for `kStagingShrinkFrames` frames in a row, it goes (the GPU finished this slot's work
+        // above) and the next upload makes a ring of the first size again.
+        if (stage_ring.cap > kInitialStagingBytes && stage_ring.cursor < stage_ring.cap / 4U) {
+            if (++stage_ring.quiet >= kStagingShrinkFrames) destroy_ring(stage_ring);
+        } else {
+            stage_ring.quiet = 0U;
+        }
         stage_ring.cursor = 0U;
     }
     // Waits until the GPU has finished everything (before destroying or replacing a resource that
@@ -2673,6 +2923,7 @@ struct VulkanD3d9Backend::Impl {
                 (void)vk.wait_for_fences(h.device, 1U, &s.fence, VK_TRUE, 10'000'000'000ULL);
                 s.in_flight = false;
                 completed_frame = std::max(completed_frame, s.fence_frame);
+                completed_serial = std::max(completed_serial, s.fence_serial);
             }
             for (RetiredBuf& rb : s.retired) {
                 if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
@@ -2739,6 +2990,7 @@ struct VulkanD3d9Backend::Impl {
         if (t.img == VK_NULL_HANDLE) return;
         wait_all_locked();
         sampler_set_cache.clear();
+        ++draw_cache_gen;
         for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
         if (t.render_target) {
             destroy_target_framebuffers();
@@ -2801,6 +3053,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     void destroy_texture_gpu(TextureObj& t) noexcept {
+        ++draw_cache_gen;
         if (t.view != VK_NULL_HANDLE) {
             vk.destroy_image_view(h.device, t.view, nullptr);
             t.view = VK_NULL_HANDLE;
@@ -3553,8 +3806,13 @@ void main() {
         return vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &post_zoom_pip) == VK_SUCCESS;
     }
 
-    void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout) {
-        if (!config.build_touch_overlay || !gpu_ready || bb_width == 0U || bb_height == 0U) {
+    // `out_w` x `out_h`: the region of the output image the frame occupies (the back buffer's
+    // size, or the render size when the CPU copy reads back at the render size): the overlay,
+    // built in back-buffer pixels, is drawn scaled into it.
+    void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout, std::uint32_t out_w,
+                                       std::uint32_t out_h) {
+        if (!config.build_touch_overlay || !gpu_ready || bb_width == 0U || bb_height == 0U || out_w == 0U ||
+            out_h == 0U) {
             return;
         }
         if (!config.build_touch_overlay(overlay_frame, bb_width, bb_height)) {
@@ -3641,11 +3899,11 @@ void main() {
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbi.renderPass = overlay_rp;
         rpbi.framebuffer = target_fb;
-        rpbi.renderArea = {{0, 0}, {bb_width, bb_height}};
+        rpbi.renderArea = {{0, 0}, {out_w, out_h}};
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlay_pip);
-        VkViewport vp{0.0F, 0.0F, static_cast<float>(bb_width), static_cast<float>(bb_height), 0.0F, 1.0F};
-        VkRect2D sc{{0, 0}, {bb_width, bb_height}};
+        VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
+        VkRect2D sc{{0, 0}, {out_w, out_h}};
         vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vp);
         vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sc);
         const float inv_ext[2] = {2.0F / static_cast<float>(bb_width), 2.0F / static_cast<float>(bb_height)};
@@ -3661,18 +3919,28 @@ void main() {
         reset_bound_state();
     }
 
-    void run_postfx_passes_locked(VkImage& out_img, VkImageLayout& out_layout) {
+    // `render_size`: leave the frame at the size it was rendered, in the output image's top-left
+    // (the CPU-copy path reads back only that and the compositor scales it): no EASU upscale,
+    // RCAS on that region. Not when FXAA or the menu zoom runs (both sample the whole image).
+    // `out_w` / `out_h`: the size of the result.
+    void run_postfx_passes_locked(VkImage& out_img, VkImageLayout& out_layout, bool render_size = false,
+                                  std::uint32_t* out_w = nullptr, std::uint32_t* out_h = nullptr) {
         out_img = bb_img;
         out_layout = bb_layout;
         const float rscale = active_scale.load(std::memory_order_relaxed);
         const bool do_fxaa = config.fxaa;
-        const bool do_easu = (rscale < 1.0F);
         const bool do_rcas = (config.sharpness > 0.0F);
         std::array<float, 3> zoom_pan{1.0F, 0.5F, 0.5F};
         if (config.query_menu_zoom) {
             zoom_pan = config.query_menu_zoom();
         }
         const bool do_zoom = (zoom_pan[0] > 1.01F);
+        const bool region = render_size && rscale < 1.0F && !do_fxaa && !do_zoom;
+        const bool do_easu = (rscale < 1.0F) && !region;
+        const auto [final_w, final_h] = region ? scaled_render_extent(bb_width, bb_height, rscale)
+                                               : std::pair<std::uint32_t, std::uint32_t>{bb_width, bb_height};
+        if (out_w != nullptr) *out_w = final_w;
+        if (out_h != nullptr) *out_h = final_h;
 
         if (do_fxaa || do_easu || do_rcas || do_zoom) {
             if (ensure_postfx_targets_locked() && ensure_frame_recording()) {
@@ -3731,7 +3999,13 @@ void main() {
                 };
 
                 if (do_fxaa) {
-                    const float fxaa_pc[2] = {0.166F, 0.0833F};
+                    // The source is the whole back buffer; at a reduced scale only its top-left
+                    // `sw` x `sh` was drawn, which is what this pass reads and writes.
+                    const float bw = static_cast<float>(bb_width), bh = static_cast<float>(bb_height);
+                    const float fxaa_pc[6] = {0.166F, 0.0833F,
+                                              static_cast<float>(sw) / bw, static_cast<float>(sh) / bh,
+                                              (static_cast<float>(sw) - 0.5F) / bw, (static_cast<float>(sh) - 0.5F) / bh};
+                    static_assert(sizeof(fxaa_pc) <= sizeof(EasuConstants), "post push-constant range");
                     run_pass(post_fxaa_pip, src_ds, sw, sh, fxaa_pc, sizeof(fxaa_pc));
                 }
                 if (do_easu) {
@@ -3742,8 +4016,12 @@ void main() {
                     run_pass(post_easu_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con));
                 }
                 if (do_rcas) {
-                    const RcasConstants con = rcas_constants(config.sharpness);
-                    run_pass(post_rcas_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con));
+                    RcasConstants con = rcas_constants(config.sharpness);
+                    if (region) {  // stay inside the rendered region (postfx_shaders.h kFsrRcas)
+                        con.con[2] = static_cast<float>(final_w);
+                        con.con[3] = static_cast<float>(final_h);
+                    }
+                    run_pass(post_rcas_pip, src_ds, final_w, final_h, con.con, sizeof(con.con));
                 }
                 if (do_zoom && ensure_menu_zoom_pipeline_locked()) {
                     const float zpc[4] = {zoom_pan[0], zoom_pan[1], zoom_pan[2], 0.0F};
@@ -3758,8 +4036,9 @@ void main() {
             }
         }
 
-        // Final full-resolution touch overlay pass (never upscaled or blurred).
-        run_touch_overlay_pass_locked(out_img, out_layout);
+        // Final touch overlay pass: full resolution (never upscaled or blurred), except into the
+        // rendered region when the result stays at the render size.
+        run_touch_overlay_pass_locked(out_img, out_layout, final_w, final_h);
     }
 
     void destroy_backbuffer() noexcept {
@@ -4874,6 +5153,7 @@ void main() {
             destroy_texture_gpu(t);
             return false;
         }
+        ++draw_cache_gen;
         t.vk_fmt = fmt;
         t.is_bc = false;
         t.render_target = true;
@@ -5127,10 +5407,19 @@ void main() {
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbi.renderPass = rp;
         rpbi.framebuffer = fb;
-        rpbi.renderArea = {{0, 0}, {ct.width, ct.height}};
+        // At a reduced render scale the game draws only into the back buffer's top-left region
+        // (viewports, scissors and clears are scaled into it, with this same extent): load, clear
+        // and store only that. A tile-based GPU (Mali) loads and stores every tile of the render
+        // area, so at 50% the full area moved four times the bytes the frame uses, on every pass.
+        const float area_scale = (active_rt == 0U) ? active_scale.load(std::memory_order_relaxed) : 1.0F;
+        const auto [area_w, area_h] = (area_scale < 1.0F)
+                                          ? scaled_render_extent(ct.width, ct.height, area_scale)
+                                          : std::pair<std::uint32_t, std::uint32_t>{ct.width, ct.height};
+        rpbi.renderArea = {{0, 0}, {area_w, area_h}};
         rpbi.clearValueCount = has_depth ? 2U : 1U;
         rpbi.pClearValues = cv.data();
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        ++draw_stats.render_passes;
         render_pass_active = true;
         if (active_rt == 0U) frame_touched_rt = true;
         pending_clear_color = false;
@@ -5146,8 +5435,42 @@ void main() {
         return true;
     }
 
+    // Copies `n` staged bytes at `soff` into `b.vk_buf` at `dst`, ordered after earlier draws
+    // that read the old bytes (`fresh`: none can) and before later draws.
+    bool record_static_copy(BufferObj& b, bool fresh, VkBuffer sbuf, VkDeviceSize soff, VkDeviceSize dst,
+                            VkDeviceSize n) {
+        const VkCommandBuffer cmd = begin_upload_locked(b.last_used_frame == frame_index);
+        if (cmd == VK_NULL_HANDLE) return false;
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        if (!fresh) {  // queued draws may still read the old bytes
+            mb.srcAccessMask = 0U;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
+                                    0U, nullptr, 0U, nullptr);
+        }
+        VkBufferCopy cpy{soff, dst, n};
+        vk.cmd_copy_buffer(cmd, sbuf, b.vk_buf, 1U, &cpy);
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0U, 1U, &mb,
+                                0U, nullptr, 0U, nullptr);
+        return true;
+    }
+
+    // A static buffer whose `shadow` was freed: stage the game's new bytes straight into `vk_buf`.
+    void write_static_direct(BufferObj& b, std::size_t off, std::span<const std::uint8_t> bytes) {
+        if (off >= b.vk_size) return;
+        const std::size_t n = std::min<std::size_t>(bytes.size(), static_cast<std::size_t>(b.vk_size) - off);
+        if (n == 0U) return;
+        VkBuffer sbuf = VK_NULL_HANDLE;
+        VkDeviceSize soff = 0;
+        if (!stage_bytes(bytes.first(n), sbuf, soff)) return;
+        (void)record_static_copy(b, false, sbuf, soff, off, n);
+    }
+
     void upload_static_buffer(BufferObj& b) {
-        if (!gpu_ready || b.shadow.empty()) return;
+        if (!gpu_ready || b.shadow_dropped || b.shadow.empty()) return;
         const bool fresh = (b.vk_buf == VK_NULL_HANDLE);
         if (b.vk_buf == VK_NULL_HANDLE) {
             VkBufferCreateInfo bi{};
@@ -5157,6 +5480,7 @@ void main() {
                        (b.is_index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
             bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             if (vk.create_buffer(h.device, &bi, nullptr, &b.vk_buf) != VK_SUCCESS) return;
+            b.vk_size = bi.size;
             VkMemoryRequirements reqs{};
             vk.get_buffer_mem_reqs(h.device, b.vk_buf, &reqs);
             if (!alloc.alloc(reqs, false, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, b.vk_mem, &last_error) ||
@@ -5177,25 +5501,15 @@ void main() {
         VkBuffer sbuf = VK_NULL_HANDLE;
         VkDeviceSize soff = 0;
         if (!stage_bytes(std::span<const std::uint8_t>(b.shadow.data() + lo, hi - lo), sbuf, soff)) return;
-        const VkCommandBuffer cmd = begin_upload_locked(b.last_used_frame == frame_index);
-        if (cmd == VK_NULL_HANDLE) return;
-        VkMemoryBarrier mb{};
-        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        if (!fresh) {  // queued draws may still read the old bytes
-            mb.srcAccessMask = 0U;
-            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
-                                    0U, nullptr, 0U, nullptr);
-        }
-        VkBufferCopy cpy{soff, lo, hi - lo};
-        vk.cmd_copy_buffer(cmd, sbuf, b.vk_buf, 1U, &cpy);
-        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
-        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0U, 1U, &mb,
-                                0U, nullptr, 0U, nullptr);
+        if (!record_static_copy(b, fresh, sbuf, soff, lo, hi - lo)) return;
         b.dirty = false;
         b.dirty_lo = SIZE_MAX;
         b.dirty_hi = 0U;
+        // `vk_buf` now holds every byte (the staged copy above is taken): free the CPU copy.
+        if (config.free_static_buffer_copies) {
+            std::vector<std::uint8_t>().swap(b.shadow);
+            b.shadow_dropped = true;
+        }
     }
 
     bool resolve_buffer_for_draw(std::uint64_t id, VkBuffer& out_buf, VkDeviceSize& out_off, bool& out_index32) {
@@ -5269,6 +5583,7 @@ void main() {
             destroy_texture_gpu(t);
             return false;
         }
+        ++draw_cache_gen;
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         return true;
     }
@@ -5481,17 +5796,22 @@ void main() {
                       std::uint64_t* out_vb_hash = nullptr) {
         if (!gpu_ready) return false;
         select_targets(st);
-        const auto vs_hid = shader_id_to_hash.find(st.vs);
-        const auto ps_hid = shader_id_to_hash.find(st.ps);
-        if (vs_hid == shader_id_to_hash.end() || ps_hid == shader_id_to_hash.end()) return false;
-        const auto vs_it = shader_by_hash.find(vs_hid->second);
-        const auto ps_it = shader_by_hash.find(ps_hid->second);
-        if (vs_it == shader_by_hash.end() || !compile_shader_if_needed(vs_it->second) ||
-            ps_it == shader_by_hash.end() || !compile_shader_if_needed(ps_it->second)) {
-            return false;
+        if (last_shaders.gen != draw_cache_gen || last_shaders.vs_id != st.vs || last_shaders.ps_id != st.ps) {
+            last_shaders.gen = 0U;
+            const auto vs_hid = shader_id_to_hash.find(st.vs);
+            const auto ps_hid = shader_id_to_hash.find(st.ps);
+            if (vs_hid == shader_id_to_hash.end() || ps_hid == shader_id_to_hash.end()) return false;
+            const auto vs_it = shader_by_hash.find(vs_hid->second);
+            const auto ps_it = shader_by_hash.find(ps_hid->second);
+            if (vs_it == shader_by_hash.end() || !compile_shader_if_needed(vs_it->second) ||
+                ps_it == shader_by_hash.end() || !compile_shader_if_needed(ps_it->second)) {
+                return false;
+            }
+            // `shader_by_hash` values stay where they are (it is only ever cleared at teardown).
+            last_shaders = {draw_cache_gen, st.vs, st.ps, vs_hid->second, ps_hid->second, &vs_it->second, &ps_it->second};
         }
-        const CompiledShader& vs = vs_it->second;
-        const CompiledShader& ps = ps_it->second;
+        const CompiledShader& vs = *last_shaders.vs;
+        const CompiledShader& ps = *last_shaders.ps;
         const VertexDeclObj* decl = nullptr;
         if (const auto dit = decls.find(st.decl); dit != decls.end()) decl = &dit->second;
 
@@ -5537,8 +5857,8 @@ void main() {
         if (!ensure_render_pass_active()) return false;
 
         PipelineKey pkey{};
-        pkey.vs_hash = vs_hid->second;
-        pkey.ps_hash = ps_hid->second;
+        pkey.vs_hash = last_shaders.vs_hash;
+        pkey.ps_hash = last_shaders.ps_hash;
         pkey.decl_hash = decl != nullptr ? decl->hash : 0U;
         for (std::uint32_t s = 0; s < 16U; ++s) pkey.stream_strides[s] = st.streams[s].stride;
         pkey.instance_mask = inst_mask;
@@ -5566,8 +5886,16 @@ void main() {
         pkey.alpha_func = eff_alpha_func;
         if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
-        VkPipeline pip = get_pipeline(pkey, vs, ps, decl);
-        if (pip == VK_NULL_HANDLE) return false;
+        VkPipeline pip = VK_NULL_HANDLE;
+        if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {
+            pip = last_pipeline.pip;
+        } else {
+            pip = get_pipeline(pkey, vs, ps, decl);
+            if (pip == VK_NULL_HANDLE) return false;
+            last_pipeline.gen = draw_cache_gen;
+            last_pipeline.key = pkey;
+            last_pipeline.pip = pip;
+        }
         if (out_pip != nullptr) *out_pip = pip;
         if (pip != bound_pipeline) {
             flush_pending_draw();
@@ -5758,7 +6086,29 @@ void main() {
             ++draw_stats.state_binds_skipped;
         }
 
-        VkDescriptorSet smp_set = get_sampler_set(st, vs.info, ps.info);
+        // Same frame (so the textures are already marked used in it), same shaders, textures
+        // and sampler states: the same set.
+        VkDescriptorSet smp_set = VK_NULL_HANDLE;
+        const std::size_t nsmp = sampler_binding_count;
+        SamplerSetHit& ls = last_sampler_set;
+        if (ls.gen == draw_cache_gen && ls.frame == frame_index && ls.vs == &vs && ls.ps == &ps &&
+            std::memcmp(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t)) == 0 &&
+            std::memcmp(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState)) == 0) {
+            smp_set = ls.set;
+        } else {
+            smp_set = get_sampler_set(st, vs.info, ps.info);
+            if (smp_set != VK_NULL_HANDLE) {
+                ls.gen = draw_cache_gen;
+                ls.frame = frame_index;
+                ls.vs = &vs;
+                ls.ps = &ps;
+                std::memcpy(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t));
+                std::memcpy(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState));
+                ls.set = smp_set;
+            } else {
+                ls.gen = 0U;
+            }
+        }
         if (out_smp != nullptr) *out_smp = smp_set;
         if (smp_set != VK_NULL_HANDLE && smp_set != bound_sampler_set) {
             flush_pending_draw();
@@ -5832,8 +6182,7 @@ bool VulkanD3d9Backend::reset(std::uint32_t width, std::uint32_t height, std::ui
                 impl_->report.presentation_path = "native_window_cpu_fallback(ANativeWindow_lock)";
             }
         } else if (impl_->android_path == Impl::AndroidPresentPath::native_window_cpu) {
-            impl_->cpu_win_w = 0U;
-            impl_->cpu_win_h = 0U;
+            ++impl_->cpu_win_epoch;  // the next window write sets the new size
         }
     }
 #endif
@@ -5870,6 +6219,10 @@ void VulkanD3d9Backend::update_buffer(std::uint64_t id, std::uint32_t offset,
     const auto it = impl_->buffers.find(id);
     if (it == impl_->buffers.end() || bytes.empty()) return;
     Impl::BufferObj& b = it->second;
+    if (b.shadow_dropped) {  // static, and `vk_buf` already has the other bytes
+        impl_->write_static_direct(b, offset, bytes);
+        return;
+    }
     const std::size_t end = static_cast<std::size_t>(offset) + bytes.size();
     if (b.shadow.size() < end) b.shadow.resize(end, 0U);
     std::memcpy(b.shadow.data() + offset, bytes.data(), bytes.size());
@@ -6374,6 +6727,7 @@ void VulkanD3d9Backend::create_shader(std::uint64_t id, bool is_pixel, std::span
     if (bytecode.empty()) return;
     const std::uint64_t sh_hash = fnv1a_bytes(bytecode) ^ (is_pixel ? 0x9E3779B97F4A7C15ULL : 0ULL);
     impl_->shader_id_to_hash[id] = sh_hash;
+    ++impl_->draw_cache_gen;
     if (impl_->shader_by_hash.find(sh_hash) != impl_->shader_by_hash.end()) return;
 
     Impl::CompiledShader cs{};
@@ -6388,6 +6742,7 @@ void VulkanD3d9Backend::create_shader(std::uint64_t id, bool is_pixel, std::span
 void VulkanD3d9Backend::destroy_shader(std::uint64_t id) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     impl_->shader_id_to_hash.erase(id);
+    ++impl_->draw_cache_gen;
 }
 
 void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, std::uint32_t argb,
@@ -6578,6 +6933,7 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
     std::string cb_path;
     bool fire_cb = false;
     bool ok = true;
+    double fence_ms = 0.0;  // waiting for the previous frame in advance_frame_slot()
 
     {
         const std::lock_guard<std::mutex> lock(impl_->api_mutex);
@@ -6670,7 +7026,9 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             impl_->reset_bound_state();
             ++impl_->frame_index;
             // Take the next frame slot; waits only for the frame before this one.
+            const auto fence_t0 = std::chrono::steady_clock::now();
             impl_->advance_frame_slot();
+            fence_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fence_t0).count();
 #ifdef __ANDROID__
             impl_->show_finished_ahb_locked();
             impl_->show_finished_cpu_locked();
@@ -6694,9 +7052,13 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             double frame_ms = 0.0;
             bool have_frame_ms = false;
             if (impl_->last_gpu_frame_ms >= 0.0) {
-                frame_ms = impl_->last_gpu_frame_ms;
+                // A driver whose timestamps read too low is caught by the fence time.
+                frame_ms = std::max(impl_->last_gpu_frame_ms, impl_->last_gpu_busy_ms);
                 impl_->reported_gpu_ms = impl_->last_gpu_frame_ms;
                 impl_->last_gpu_frame_ms = -1.0;
+                have_frame_ms = true;
+            } else if (impl_->last_gpu_busy_ms >= 0.0) {
+                frame_ms = impl_->last_gpu_busy_ms;
                 have_frame_ms = true;
             } else if (impl_->has_last_present_tp) {
                 frame_ms = wall_ms;
@@ -6711,6 +7073,8 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             }
             ++impl_->presented_frames;
             ++impl_->fps_win_frames;
+            impl_->win_present_ms_sum += std::chrono::duration<double, std::milli>(now - present_enter).count();
+            impl_->win_fence_ms_sum += fence_ms;
             if (!impl_->fps_started) {
                 impl_->fps_started = true;
                 impl_->fps_first_tp = now;
@@ -6719,7 +7083,18 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             } else {
                 const double win_s = std::chrono::duration<double>(now - impl_->fps_win_tp).count();
                 if (win_s >= 0.5) {
-                    impl_->last_inst_fps = static_cast<double>(impl_->fps_win_frames) / win_s;
+                    const auto n = static_cast<double>(impl_->fps_win_frames);
+                    impl_->last_inst_fps = n / win_s;
+                    impl_->reported_present_ms = impl_->win_present_ms_sum / n;
+                    impl_->reported_fence_ms = impl_->win_fence_ms_sum / n;
+                    impl_->win_present_ms_sum = 0.0;
+                    impl_->win_fence_ms_sum = 0.0;
+                    impl_->roll_cpu_window_stats_locked(win_s);
+                    impl_->reported_gpu_busy_ms = impl_->win_gpu_busy_n > 0U
+                                                      ? impl_->win_gpu_busy_sum / static_cast<double>(impl_->win_gpu_busy_n)
+                                                      : -1.0;
+                    impl_->win_gpu_busy_sum = 0.0;
+                    impl_->win_gpu_busy_n = 0U;
                     impl_->fps_win_tp = now;
                     impl_->fps_win_frames = 0U;
                 }
@@ -6801,12 +7176,41 @@ VulkanD3d9Backend::FrameTimings VulkanD3d9Backend::last_frame_timings() const no
     ft.gpu_ms = impl_->reported_gpu_ms;
     ft.render_scale = impl_->active_scale.load(std::memory_order_relaxed);
     ft.thermal = impl_->thermal_status;
+    ft.present_ms = impl_->reported_present_ms;
+    ft.fence_wait_ms = impl_->reported_fence_ms;
+    ft.window_lock_ms = impl_->reported_win_lock_ms;
+    ft.window_copy_ms = impl_->reported_win_copy_ms;
+    ft.window_post_ms = impl_->reported_win_post_ms;
+    ft.shown_fps = impl_->reported_shown_fps;
+    ft.present_thread = impl_->reported_present_thread;
+    ft.gpu_busy_ms = impl_->reported_gpu_busy_ms;
+    ft.output_width = impl_->last_output_w;
+    ft.output_height = impl_->last_output_h;
     return ft;
 }
 
 VulkanD3d9Backend::DrawStats VulkanD3d9Backend::draw_stats() const noexcept {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     return impl_->draw_stats;
+}
+
+VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    MemoryStats ms{};
+    const auto u = impl_->alloc.usage();
+    ms.vk_reserved = u.reserved;
+    ms.vk_in_use = u.in_use;
+    ms.vk_images = u.images;
+    ms.vk_host_visible = u.host_visible;
+    for (const auto& [id, b] : impl_->buffers) {
+        (void)id;
+        ms.buffer_shadow += b.shadow.capacity();
+    }
+    // The current slot's ring lives in `stage_ring`; the others are parked in `slots`.
+    for (std::size_t i = 0; i < kFramesInFlight; ++i) {
+        ms.staging += (i == impl_->cur_slot) ? impl_->stage_ring.cap : impl_->slots[i].stage.cap;
+    }
+    return ms;
 }
 
 void VulkanD3d9Backend::flush_pipeline_cache() noexcept {

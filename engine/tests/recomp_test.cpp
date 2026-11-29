@@ -4937,6 +4937,40 @@ void test_d3d9() {
                com(s, vb, ci::kIDirect3DVertexBuffer9, "Lock", {0, 0, va(&vbmem), 0}) == 0 && vbmem != 0 &&
                com(s, vb, ci::kIDirect3DVertexBuffer9, "Unlock", {}) == 0,
            "d3d9: render state is stored; vertex buffers lock to real memory");
+    {
+        // The object index grows past its first table (1024 slots) and every object stays found;
+        // Get* return the last value set or zero, for array keys and for keys past the arrays.
+        std::vector<std::uint64_t> many;
+        bool made = true;
+        for (int i = 0; i < 2000 && made; ++i) {
+            std::uint64_t b = 0;
+            made = com(s, device, ci::kIDirect3DDevice9, "CreateVertexBuffer", {64, 0, 0, 0, va(&b), 0}) == 0 && b != 0;
+            many.push_back(b);
+        }
+        std::uint32_t desc_ok = 0;
+        for (const std::uint64_t b : many) {
+            std::uint32_t vdesc[6] = {};
+            if (com(s, b, ci::kIDirect3DVertexBuffer9, "GetDesc", {va(vdesc)}) == 0 && vdesc[4] == 64U) ++desc_ok;
+        }
+        std::uint32_t rs_unset = 7, rs_far = 0, smp = 0, smp_far = 0, smp_unset = 9;
+        std::uint64_t got_tex = 1, got_far = 0;
+        const bool get_ok =
+            com(s, device, ci::kIDirect3DDevice9, "GetRenderState", {200, va(&rs_unset)}) == 0 && rs_unset == 0U &&
+            com(s, device, ci::kIDirect3DDevice9, "SetRenderState", {300, 5}) == 0 &&
+            com(s, device, ci::kIDirect3DDevice9, "GetRenderState", {300, va(&rs_far)}) == 0 && rs_far == 5U &&
+            com(s, device, ci::kIDirect3DDevice9, "SetSamplerState", {3, 5, 2}) == 0 &&
+            com(s, device, ci::kIDirect3DDevice9, "GetSamplerState", {3, 5, va(&smp)}) == 0 && smp == 2U &&
+            com(s, device, ci::kIDirect3DDevice9, "SetSamplerState", {257, 6, 3}) == 0 &&  // D3DVERTEXTEXTURESAMPLER0
+            com(s, device, ci::kIDirect3DDevice9, "GetSamplerState", {257, 6, va(&smp_far)}) == 0 && smp_far == 3U &&
+            com(s, device, ci::kIDirect3DDevice9, "GetSamplerState", {4, 5, va(&smp_unset)}) == 0 && smp_unset == 0U &&
+            com(s, device, ci::kIDirect3DDevice9, "GetTexture", {2, va(&got_tex)}) == 0 && got_tex == 0U &&
+            com(s, device, ci::kIDirect3DDevice9, "SetTexture", {257, tex}) == 0 &&
+            com(s, device, ci::kIDirect3DDevice9, "GetTexture", {257, va(&got_far)}) == 0 && got_far == tex;
+        expect(made && desc_ok == many.size() && get_ok,
+               "d3d9: 2000 more objects stay found as the object index grows; Get* keep set-or-zero for every key");
+    }
+    expect(d3d.cpu_memory_bytes().buffers >= 1024U,
+           "d3d9: the shim counts the CPU copy a locked vertex buffer holds (report mem: line)");
     recorded.clear();
     expect(com(s, device, ci::kIDirect3DDevice9, "BeginScene", {}) == 0 &&
                com(s, device, ci::kIDirect3DDevice9, "DrawPrimitive", {4, 0, 2}) == 0 &&
@@ -4944,6 +4978,15 @@ void test_d3d9() {
                com(s, device, ci::kIDirect3DDevice9, "Present", {0, 0, 0, 0}) == 0 && d3d.frames() == 1 && recorded.size() == 3 &&
                recorded[1] == "IDirect3DDevice9::DrawPrimitive" && faults.empty(),
            "d3d9: drawing is recorded; Present counts frames");
+    recorded.clear();
+    const std::uint64_t calls_before = d3d.com_calls();
+    expect(com(s, device, ci::kIDirect3DDevice9, "BeginScene", {}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "DrawPrimitive", {4, 0, 2}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "DrawPrimitive", {4, 0, 2}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "EndScene", {}) == 0 &&
+               com(s, device, ci::kIDirect3DDevice9, "Present", {0, 0, 0, 0}) == 0 && recorded.empty() &&
+               d3d.com_calls() == calls_before + 5U,
+           "d3d9: a method's first call is reported once (later calls take the lock-free path); COM calls are counted");
     std::uint64_t self = 0;
     const unsigned char bogus[16] = {1, 2, 3};
     expect(com(s, device, ci::kIDirect3DDevice9, "QueryInterface", {va(ci::kIDirect3DDevice9.iid), va(&self)}) == 0 && self == device &&

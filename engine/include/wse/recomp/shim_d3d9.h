@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <set>
 #include <string>
@@ -80,6 +81,28 @@ public:
     }
     // Called with every device the moment it is built: a tool sets it before a run (`r4_run
     // --capture` sets `on_call`), so the startup code itself needs no change.
+    // CPU copies the shim holds for the game's locks (`Obj::memory`): vertex/index buffers,
+    // textures/surfaces, other (ID3DXBuffer, ...), for the report's `mem:` line.
+    struct MemoryBytes {
+        std::uint64_t buffers = 0, textures = 0, other = 0;
+    };
+    [[nodiscard]] MemoryBytes cpu_memory_bytes() const {
+        MemoryBytes mb;
+        const std::lock_guard<std::mutex> lock(m_);
+        for (const auto& [addr, o] : objs_) {
+            (void)addr;
+            std::uint64_t n = 0;
+            for (const std::vector<std::uint8_t>& v : o->memory) n += v.capacity();
+            if (o->kind == Kind::vbuffer || o->kind == Kind::ibuffer) mb.buffers += n;
+            else if (o->kind == Kind::texture || o->kind == Kind::cube || o->kind == Kind::volume || o->kind == Kind::surface) mb.textures += n;
+            else mb.other += n;
+        }
+        return mb;
+    }
+
+    // COM method calls dispatched so far (all interfaces), for the per-frame count in reports.
+    [[nodiscard]] std::uint64_t com_calls() const noexcept { return com_calls_.load(std::memory_order_relaxed); }
+
     static std::function<void(D3d9&)>& created_hook() {
         static std::function<void(D3d9&)> hook;
         return hook;
@@ -303,12 +326,31 @@ private:
         std::uint32_t a = 0, b = 0, c = 0;
         std::uint64_t obj = 0;
     };
+    // What the Get* methods return: the last value set for a key, or zero. Keys below `N` (all the
+    // ones a game normally uses) sit in an array, so a Set* call costs a store, not a map insert;
+    // any other key goes to the map.
+    template <class V, std::size_t N>
+    struct FlatKeyed {
+        std::array<V, N> flat{};
+        std::map<std::uint32_t, V> rest;
+        V& operator[](std::uint32_t k) { return k < N ? flat[k] : rest[k]; }
+        template <class F>
+        void each(F&& f) const {
+            for (const V& v : flat) f(v);
+            for (const auto& [k, v] : rest) {
+                (void)k;
+                f(v);
+            }
+        }
+    };
     struct DeviceState {
-        std::map<std::uint32_t, std::uint32_t> render, sampler, stage;
+        FlatKeyed<std::uint32_t, 256> render;
+        FlatKeyed<std::uint32_t, 16U * 64U> sampler;  // key: sampler * 64 + type
+        std::map<std::uint32_t, std::uint32_t> stage;
         std::map<std::uint32_t, std::array<float, 16>> transforms;
-        std::map<std::uint32_t, std::uint64_t> textures;
+        FlatKeyed<std::uint64_t, 16> textures;
         std::uint64_t decl = 0, vs = 0, ps = 0, indices = 0, fvf = 0;
-        std::map<std::uint32_t, std::array<std::uint64_t, 3>> streams;  // buffer, offset, stride
+        FlatKeyed<std::array<std::uint64_t, 3>, 16> streams;  // buffer, offset, stride
         std::array<std::uint32_t, 6> viewport{};  // X Y Width Height and MinZ MaxZ as bits
         std::array<std::int32_t, 4> scissor{};
         std::uint64_t backbuffer = 0, depth = 0, swapchain = 0, d3d = 0, focus = 0;
@@ -476,8 +518,11 @@ private:
         }
     }
     // Runs `m` and, when capturing, reports the call with its data.
+    // `run` is taken as is (not a std::function: wrapping the per-call lambda allocated on every
+    // D3D9 call, since its captures do not fit the small-object buffer).
+    template <typename Run>
     void captured(const std::string& iface, const std::string& method, CpuState& s, Obj* o, std::uint64_t self, bool com_method,
-                  const std::function<void()>& run) {
+                  Run&& run) {
         if (!on_call) {
             run();
             return;
@@ -580,14 +625,34 @@ private:
         return d;
     }
 
-    void first_call(const std::string& name) {
+    // Reports a method's first call (`on_first_call`). It runs on every call of hot methods
+    // (DrawIndexedPrimitive, the shader constants, effect passes, buffer Unlock), where it built a
+    // std::string, took the lock and searched `seen_` each time. Now a name already reported is
+    // found by its address in `seen_fast_` without a lock or an allocation (string literals and
+    // the per-method names the tables hold do not move); a miss takes the old path, which still
+    // decides by content, so the address table is only a cache.
+    void first_call(const char* name) {
+        const auto key = reinterpret_cast<std::uintptr_t>(name);
+        std::size_t h = (key >> 4) & (kSeenFastSlots - 1U);
+        for (std::size_t i = 0; i < kSeenFastSlots; ++i, h = (h + 1U) & (kSeenFastSlots - 1U)) {
+            const std::uintptr_t v = seen_fast_[h].load(std::memory_order_acquire);
+            if (v == key) return;
+            if (v == 0U) break;
+        }
         bool first = false;
         {
             const std::lock_guard<std::mutex> lock(m_);
             first = seen_.insert(name).second;
         }
+        // Remember the address (first free slot; never removed, so probing stays valid).
+        h = (key >> 4) & (kSeenFastSlots - 1U);
+        for (std::size_t i = 0; i < kSeenFastSlots; ++i, h = (h + 1U) & (kSeenFastSlots - 1U)) {
+            std::uintptr_t expected = 0U;
+            if (seen_fast_[h].compare_exchange_strong(expected, key, std::memory_order_acq_rel) || expected == key) break;
+        }
         if (first && on_first_call) on_first_call(name);
     }
+    void first_call(const std::string& name) { first_call(name.c_str()); }
 
     // A guest object: 64 bytes whose first word is the vtable of `kind`.
     std::uint64_t create(Kind kind, int variant = 0, Desc desc = {}, std::uint64_t parent = 0, bool child = false) {
@@ -619,14 +684,12 @@ private:
         if (kind == Kind::device) devices_[addr] = std::make_unique<DeviceState>();
         const std::lock_guard<std::mutex> lock(m_);
         blocks_.push_back(std::move(mem));
+        index_.insert(addr, o.get());
         objs_[addr] = std::move(o);
         return addr;
     }
-    Obj* obj(std::uint64_t addr) {
-        const std::lock_guard<std::mutex> lock(m_);
-        const auto it = objs_.find(addr);
-        return it == objs_.end() ? nullptr : it->second.get();
-    }
+    // Every COM call looks its object up; this read takes no lock (`ObjIndex`).
+    Obj* obj(std::uint64_t addr) const noexcept { return index_.find(addr); }
     std::uint32_t out_object(std::uint64_t out, Kind kind, const Desc& d, std::uint64_t parent = 0) {
         if (out == 0) return kD3dErrInvalidCall;
         crt_detail::put<std::uint64_t>(out, create(kind, 0, d, parent));
@@ -929,6 +992,7 @@ private:
                 };
             }
             rt_.add_callable(va, [this, m, iname = std::string(iface.name), name](CpuState& s) {
+                com_calls_.fetch_add(1U, std::memory_order_relaxed);
                 const std::uint64_t self = s.gpr[1];
                 Obj* o = obj(self);
                 if (o == nullptr) {
@@ -963,8 +1027,8 @@ private:
         };
         for (const auto& [addr, st] : devices_) {
             (void)addr;
-            for (const auto& [i, t] : st->textures) { (void)i; b.insert(t); }
-            for (const auto& [i, v] : st->streams) { (void)i; b.insert(v[0]); }
+            st->textures.each([&b](std::uint64_t t) { b.insert(t); });
+            st->streams.each([&b](const std::array<std::uint64_t, 3>& v) { b.insert(v[0]); });
             b.insert(st->indices);
             b.insert(st->backbuffer);
             b.insert(st->depth);
@@ -1059,14 +1123,88 @@ private:
     Runtime& rt_;
     D3d9Config cfg_;
     mutable std::mutex m_;
+    std::atomic<std::uint64_t> com_calls_{0};
     std::map<int, Table> tables_;
     std::map<std::uint64_t, std::unique_ptr<Obj>> objs_;
+    // `objs_` by address for `obj()`, read without `m_`: an open-addressed table that only grows.
+    // Objects are never erased from `objs_` (a released one only frees its memory) and their
+    // blocks are never reused, so an entry, once published, stays right. Writers hold `m_`; a
+    // grown table replaces the old one, which is kept (readers may still be in it) until the
+    // shim goes.
+    class ObjIndex {
+    public:
+        ObjIndex() { grow(1024U); }
+        void insert(std::uint64_t key, Obj* value) {
+            if ((count_ + 1U) * 2U > cur_.load(std::memory_order_relaxed)->mask + 1U) {
+                grow((cur_.load(std::memory_order_relaxed)->mask + 1U) * 2U);
+            }
+            if (put(*cur_.load(std::memory_order_relaxed), key, value)) ++count_;
+        }
+        [[nodiscard]] Obj* find(std::uint64_t key) const noexcept {
+            const Table& t = *cur_.load(std::memory_order_acquire);
+            for (std::size_t i = slot(t, key);; i = (i + 1U) & t.mask) {
+                const std::uint64_t k = t.keys[i].load(std::memory_order_acquire);
+                if (k == key) return t.vals[i].load(std::memory_order_acquire);
+                if (k == 0U) return nullptr;
+            }
+        }
+
+    private:
+        struct Table {
+            std::size_t mask = 0;
+            std::unique_ptr<std::atomic<std::uint64_t>[]> keys;
+            std::unique_ptr<std::atomic<Obj*>[]> vals;
+        };
+        static std::size_t slot(const Table& t, std::uint64_t key) noexcept {
+            return static_cast<std::size_t>(((key >> 4U) * 0x9E3779B97F4A7C15ULL) >> 20U) & t.mask;
+        }
+        // Returns true for a new key. The value is stored before the key is published.
+        static bool put(Table& t, std::uint64_t key, Obj* value) noexcept {
+            for (std::size_t i = slot(t, key);; i = (i + 1U) & t.mask) {
+                const std::uint64_t k = t.keys[i].load(std::memory_order_relaxed);
+                if (k == key) {
+                    t.vals[i].store(value, std::memory_order_release);
+                    return false;
+                }
+                if (k == 0U) {
+                    t.vals[i].store(value, std::memory_order_release);
+                    t.keys[i].store(key, std::memory_order_release);
+                    return true;
+                }
+            }
+        }
+        void grow(std::size_t cap) {
+            auto t = std::make_unique<Table>();
+            t->mask = cap - 1U;
+            t->keys = std::make_unique<std::atomic<std::uint64_t>[]>(cap);
+            t->vals = std::make_unique<std::atomic<Obj*>[]>(cap);
+            for (std::size_t i = 0; i < cap; ++i) {
+                t->keys[i].store(0U, std::memory_order_relaxed);
+                t->vals[i].store(nullptr, std::memory_order_relaxed);
+            }
+            if (const Table* old = cur_.load(std::memory_order_relaxed)) {
+                for (std::size_t i = 0; i <= old->mask; ++i) {
+                    const std::uint64_t k = old->keys[i].load(std::memory_order_relaxed);
+                    if (k != 0U) (void)put(*t, k, old->vals[i].load(std::memory_order_relaxed));
+                }
+            }
+            cur_.store(t.get(), std::memory_order_release);
+            tables_.push_back(std::move(t));
+        }
+        std::atomic<Table*> cur_{nullptr};
+        std::vector<std::unique_ptr<Table>> tables_;
+        std::size_t count_ = 0;
+    };
+    ObjIndex index_;
     std::set<std::uint64_t> released_;  // count reached zero; freed at the next Present when unused
     std::uint64_t freed_ = 0;
     CaptureState capture_;
     std::map<std::uint64_t, std::unique_ptr<DeviceState>> devices_;
     std::vector<std::unique_ptr<std::uint8_t[]>> blocks_;
     std::set<std::string> seen_;
+    // `first_call`'s lock-free cache: addresses of names already reported (0: free slot).
+    static constexpr std::size_t kSeenFastSlots = 512;
+    std::array<std::atomic<std::uintptr_t>, kSeenFastSlots> seen_fast_{};
     std::uint64_t frames_ = 0;
     std::uint64_t next_handle_ = 0x7E000000;
     std::uint64_t next_effect_shader_ = 0xE000000000000000ULL;

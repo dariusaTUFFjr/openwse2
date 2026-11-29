@@ -54,6 +54,18 @@ Confirmed in the code (sizes not measured):
 
 ### PanVK frame rate
 - User-reported: ~5–10 FPS on PanVK (in chat; not in a log yet).
+- **Measured in a field battle (2026-11-29, HUD screenshots, same village scene):**
+
+  | Driver | FPS | Frame | Game CPU (`cpu_ms`) | GPU (`gpu_ms`) | Inside `present()` | Scale |
+  |---|---|---|---|---|---|---|
+  | System Vulkan (swapchain) | 57.7 | 17.3 ms | 15.5 ms | 16.4 ms | ~1.8 ms | 50% |
+  | PanVK FristOneRR (CPU copy) | 26.8 | 37.3 ms | 14.8 ms | 11.3 ms | **~22.5 ms** | 75% |
+
+  `cpu_ms` is the game thread's work from the end of one `present()` to the next
+  (`d3d9_vulkan.cpp`, `reported_cpu_ms`), so the rest of the frame is spent inside `present()`. On
+  PanVK that is ~22 ms per frame, more than the GPU's 11.3 ms: the CPU copy into the window, on the
+  game thread. PanVK's GPU drew 2.25× the pixels of System Vulkan (75% against 50%) in less time.
+  Single readings of different moments; Warband's own counter showed 40 and 26.
 - PanVK presents through the CPU copy (`native_window_cpu_fallback(ANativeWindow_lock)`): the probe reports
   `swapchain=no`, `ahb=yes`, and the zero-copy path is off by default.
 - **The zero-copy path is off on purpose.** On the user's Reno 11 it drew grey static and stalled the whole
@@ -100,8 +112,17 @@ The `fps:` report line already has `cpu_ms`, `gpu_ms` (Vulkan timestamps), `scal
   `/proc/self/status`, plus byte counters: shim `Obj::memory` total (buffers and textures separately),
   backend `BufferObj::shadow` total, Vulkan memory allocated per heap, staging ring capacity per slot.
   Write it with a flush, so a run killed by `lmkd` still has its last line.
+  **Done (2026-11-29, `perf/memory`; not run on the phone):** every 5 s, from its own thread (loading
+  presents few frames), the report gets `mem: rss= anon= file= shmem= peak= swap= MiB | vk=<in use>/<reserved>
+  img= host= vb_copy= staging= | shim_vb= shim_tex= shim_other= MiB` (`VulkanD3d9Backend::memory_stats`,
+  `shim::D3d9::cpu_memory_bytes`, `/proc/self/status`). Every report line is flushed.
 - **M2. Present wait.** Time spent in `ANativeWindow_lock` + copy + `unlockAndPost` per frame on the CPU-copy
   path, and the time the game thread waited for `api_mutex`.
+  **Done (2026-11-29, not yet run on the phone):** the `fps:` line now has `present_ms` (inside
+  `present()`), `fence_ms` (of which waiting for the previous frame's GPU work) and, on the CPU-copy
+  path, `shown` (frames written to the window per second), `win_lock_ms`, `win_copy_ms`,
+  `win_post_ms` and `present_thread`; the HUD adds `/P:<present_ms>` and "shown N" when fewer
+  frames reach the window than the game draws. Not done: the `api_mutex` wait.
 - **M3. Call counts.** COM calls per frame (total and the top 10 methods) and imports per frame, logged next
   to `fps:`. Counting is one relaxed atomic add per call in the shim; no change to `runtime.h`.
 
@@ -128,8 +149,16 @@ Order by what Phase 0 shows; each item says what would make it worth doing.
   Saves about a third of static-buffer RAM. *Worth it if* M1 shows shadow bytes in the tens of MiB.
   *Done when* host tests cover: re-lock without `DISCARD` returns the old bytes; partial update after the
   shadow is gone draws the right data; a buffer created before `gpu_ready` still uploads.
+  **Done (2026-11-29, `perf/apk-fixes`; not run on the phone):** after the upload that fills its `VkBuffer`,
+  a static buffer's `shadow` is freed (`VulkanD3d9Config::free_static_buffer_copies`, on); later updates
+  are staged from the new bytes (`write_static_direct`). Dynamic buffers and buffers written before
+  `gpu_ready` keep it (unchanged). GPU test (`WSE_TEST_SYSTEM_VULKAN=1`): the copy is freed after the first
+  draw, four 4-byte updates after it draw the new colour, a draw recorded before them in the same frame keeps
+  the old one, and the next frame keeps the new one. The shim's lock semantics are unchanged.
 - **Shrink the staging ring.** When a slot's ring is above 4 MiB and the last N frames (e.g. 120) staged less
   than a quarter of it, retire it through `retired_bufs` and start again at 4 MiB.
+  **Done (2026-11-29, `perf/memory`):** checked when the slot's cursor resets, after its fence (the GPU is
+  done with that ring), so the ring is destroyed there directly and the next upload makes a 4 MiB one.
   *Done when* the M1 staging capacity drops back after loading in the phone report, and a host test shows the
   ring is replaced only through `retired_bufs`.
 - Not in this phase: dropping `Obj::memory` after `Unlock` (breaks D3D9 lock semantics, see above), and freeing
@@ -143,6 +172,13 @@ Order by what Phase 0 shows; each item says what would make it worth doing.
   vtable pointer; check with the R5 capture before relying on it).
 - `apply_sb_op`: drop the `std::map` mirrors where `DeviceState::draw` already holds the value, keeping the
   `Get*` methods working from the flat arrays.
+  **Done (2026-11-29):** `first_call` takes no lock after a name's first call (`perf/panvk-gpu`).
+  `perf/apk-fixes`: `obj(self)` reads a lock-free open-addressed index (`ObjIndex`; objects are never
+  erased and their blocks never reused, so it only grows); the `render`, `sampler`, `textures` and
+  `streams` mirrors are arrays for the usual keys (`FlatKeyed`: render states below 256, samplers 0-15,
+  stages and streams 0-15) with a map for the rest, so `Get*` still returns the last value set or zero.
+  Test: 2000 more objects stay found as the index grows; `Get*` for unset, array and far keys
+  (`D3DVERTEXTEXTURESAMPLER0`).
 - The `hook_dispatch` map lookups are in `runtime.h`: Phase 2.
 
 *Worth it if* M3 shows thousands of COM calls per frame in battle. *Done when* `recomp_test` / shim tests
@@ -151,6 +187,13 @@ pass and the battle `cpu_ms` drops in a phone report with the same scene.
 ### P3. Vulkan
 - **Draw-state dirty bits** in `prepare_draw` (`d3d9_vulkan.cpp:5477-5797`): skip pipeline-key, sampler-set
   and constant uploads (`memcmp`) that did not change since the last draw.
+  **Done (2026-11-29, `perf/apk-fixes`):** binds and constant uploads were already skipped when unchanged.
+  Added one-entry caches for the work before them: the shader pair (four hash lookups), the pipeline
+  (hashing a ~100-byte key) and the sampler set (a texture lookup and a sampler lookup per stage, then a
+  hash of the set). `draw_cache_gen` drops them when a texture view is made or destroyed, a shader id
+  changes or the caches behind them are cleared; the sampler set is reused only within a frame (it marks
+  its textures used). GPU test: a texture recreated between two identical draws of one frame is sampled
+  (checked to fail with the invalidation removed).
 - **Depth store.** The backend ends and reopens render passes inside a frame (flushes, uploads, render-target
   switches) and reopens them with depth loaded (`d3d9_vulkan.cpp:4061-4064`), so `STORE_OP_DONT_CARE` would
   lose depth between passes of the same frame. It is safe only for a depth surface's last pass before its next
@@ -159,8 +202,33 @@ pass and the battle `cpu_ms` drops in a phone report with the same scene.
 - **Touch overlay pass** (`d3d9_vulkan.cpp:3324-3355`): draw the overlay inside the last scene pass when no
   post-FX pass (FXAA / EASU / RCAS / menu zoom) runs, instead of a separate full-screen `LOAD_OP_LOAD` pass.
   *Worth it if* `gpu_ms` is the bottleneck.
-- **CPU-copy present:** if M2 shows the game waiting on `ANativeWindow_lock`, move the window copy off the
-  game thread (a present thread that owns the window, reading the finished readback buffers).
+- **CPU-copy present: done (2026-11-29, not yet run on the phone).** The battle reading above showed
+  ~22 ms per frame inside `present()` on PanVK. The window copy now runs on a presenter thread
+  (`wse/platform/frame_presenter.h`: three readback buffers, only the newest finished frame is
+  shown, a window change waits for a copy in progress), so the game thread goes on with the next
+  frame. `VulkanD3d9Config::cpu_present_thread` (on) turns it off. Also fixed: a frame counted as
+  finished when a mid-frame flush of the same frame number had finished, so the window (and the
+  zero-copy path) could read a readback the GPU was still writing; frames are now keyed by a
+  per-submit serial. *Done when* a PanVK battle report shows `present_ms` near `fence_ms` and the
+  frame time near `max(cpu_ms, gpu_ms)`, with `shown` close to the FPS.
+  **Phone result (2026-11-29, APK `f3a95c2`, power saving on, `moderate` thermal):** the window copy
+  left the game thread (lock 1.5 + copy 5 + post 2.5 ms per frame on the presenter thread; `shown` =
+  FPS), but `present_ms` ~ `fence_ms` (~10 ms at 50% scale, ~18 ms at 70%): the game thread waits for
+  the GPU. PanVK's timestamp queries read 0.3-2 ms for full-screen menu frames that still made the
+  game wait 7-13 ms, so `gpu_ms` is wrong on PanVK and the GPU, not the copy, is the limit (about
+  30 ms per frame at 50%; the earlier "PanVK's GPU is faster" reading came from those timestamps).
+- **CPU-copy readback at the render size and GPU time from fences: built (2026-11-29,
+  `perf/panvk-gpu` on top of `perf/present-thread`; not run on the phone).** With the CPU copy, the
+  frame is read back at the size it was rendered and the compositor scales it to the window
+  (`VulkanD3d9Config::cpu_copy_render_size`, on): no EASU upscale to 2412x1080, RCAS on the rendered
+  region only (`kFsrRcas` clamps to `con.zw`), the touch overlay drawn into that region; at 50% a
+  quarter of the readback bytes and of the presenter's copy. Not with FXAA or the menu zoom (both
+  sample the whole image; FXAA at a reduced scale sampled the whole image on the full-size path; fixed
+  2026-11-29 on `perf/apk-fixes`: it reads only the rendered region, GPU test at 50%). GPU time from fences: when the game thread has to wait for a frame,
+  the GPU took from max(previous frame's end, its submit) to the wait's end (`gpu_busy_ms` in the
+  report, the HUD's `G:` shows the larger of that and the timestamps, and dynamic resolution uses it);
+  CPU-copy and shared-buffer paths only (a swapchain's queue also waits for vsync). *Done when* a
+  PanVK battle at the same scale shows a lower `fence_ms` and higher FPS than the `f3a95c2` report.
 - **Zero-copy on PanVK:** stays off. Turning it on again needs a fix for the static and the stall first (e.g.
   gralloc usage flags that rule out AFBC, explicit release fences); test it behind the existing switch.
 

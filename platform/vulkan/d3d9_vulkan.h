@@ -73,6 +73,19 @@ struct VulkanD3d9Config {
     // reference phone (Mali-G68, PanVK FristOneRR v3.7.0) the zero-copy AHardwareBuffer path drew
     // grey static and stalled the GPU for seconds per frame (2026-11-22).
     bool custom_driver_shared_buffers = false;
+    // The CPU copy into the window runs on its own thread, so the game thread goes on with the
+    // next frame meanwhile (on the reference phone that copy took the game thread ~22 ms per
+    // frame on PanVK, 2026-11-29). Off: the game thread copies at the end of `present()`.
+    bool cpu_present_thread = true;
+    // Free the backend's CPU copy of a static vertex/index buffer once its Vulkan buffer holds the
+    // bytes (`docs/PERF_AND_MEMORY_PLAN.md` P1); later updates are staged from the new bytes.
+    bool free_static_buffer_copies = true;
+    // The CPU-copy path reads back the frame at the size it was rendered and lets the compositor
+    // scale it to the window, instead of upscaling (EASU) to the full back buffer on the GPU and
+    // copying all of it: at 50% a quarter of the bytes and no full-size passes. PanVK on the
+    // reference phone was GPU-bound there (2026-11-29). Not with FXAA or the menu zoom on (both
+    // sample the whole image); the touch overlay is drawn into the region.
+    bool cpu_copy_render_size = true;
     // Optional callback invoked once per presented frame (outside internal locks).
     std::function<void(std::uint64_t frame, double inst_fps, double avg_fps,
                        std::string_view presentation_path)>
@@ -170,6 +183,23 @@ public:
         double gpu_ms = -1.0;  // <0 when VkQueryPool timestamps are unavailable
         float render_scale = 1.0F;
         ThermalStatus thermal = ThermalStatus::None;
+        // Where `present()`'s own time goes, averaged over the last FPS window (~0.5 s). The frame
+        // time is about `cpu_ms + present_ms`.
+        double present_ms = 0.0;     // wall time inside present()
+        double fence_wait_ms = 0.0;  // of which: waiting for the previous frame's GPU work
+        // CPU-copy presentation only (<0 on other paths): per window write, wherever it ran.
+        double window_lock_ms = -1.0;  // ANativeWindow_lock (waiting for a free window buffer)
+        double window_copy_ms = -1.0;  // invalidating the readback and copying it into the window
+        double window_post_ms = -1.0;  // ANativeWindow_unlockAndPost
+        double shown_fps = -1.0;       // frames written to the window per second
+        bool present_thread = false;   // the window copy runs on the presenter thread
+        // GPU time per frame from fence completion, averaged over the frames whose fence the game
+        // thread had to wait for (<0: none, or System Vulkan, whose queue also waits for vsync).
+        // Custom drivers' timestamp queries can read far too low (PanVK: 0.3 ms for a full-screen
+        // frame); this is what the frame actually cost the GPU when the GPU is the limit.
+        double gpu_busy_ms = -1.0;
+        std::uint32_t output_width = 0U;   // the size shown in the window (CPU copy: render size)
+        std::uint32_t output_height = 0U;
     };
     [[nodiscard]] FrameTimings last_frame_timings() const noexcept;
     struct DrawStats {
@@ -180,8 +210,20 @@ public:
         std::uint64_t ubo_reused_vs = 0;
         std::uint64_t ubo_reused_ps = 0;
         std::uint64_t state_binds_skipped = 0;
+        std::uint64_t render_passes = 0;  // game render passes begun (each loads and stores its targets)
     };
     [[nodiscard]] DrawStats draw_stats() const noexcept;
+    // What the device holds in memory (on a phone, GPU memory is system RAM), for the report's
+    // `mem:` line (`docs/PERF_AND_MEMORY_PLAN.md` M1).
+    struct MemoryStats {
+        std::uint64_t vk_reserved = 0;      // VkDeviceMemory blocks allocated
+        std::uint64_t vk_in_use = 0;        // of which handed out
+        std::uint64_t vk_images = 0;        // in use by images (textures, targets)
+        std::uint64_t vk_host_visible = 0;  // host-visible blocks (rings, readbacks, staging)
+        std::uint64_t buffer_shadow = 0;    // CPU copies of vertex/index buffers (`BufferObj::shadow`)
+        std::uint64_t staging = 0;          // staging rings, all frame slots
+    };
+    [[nodiscard]] MemoryStats memory_stats() const noexcept;
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;
     [[nodiscard]] std::string active_presentation_path() const;
