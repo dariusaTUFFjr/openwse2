@@ -1149,6 +1149,11 @@ struct VulkanD3d9Backend::Impl {
         MemAlloc vk_mem{};
         // Changed bytes not yet copied to `vk_buf` (static buffers).
         std::size_t dirty_lo = SIZE_MAX, dirty_hi = 0;
+        // Static buffers: once `vk_buf` holds the bytes, `shadow` is freed (the D3D9 shim keeps
+        // the copy the game locks, so a third one here only cost RAM, which on a phone is also
+        // where `vk_buf` lives). Later updates are staged from the bytes `update_buffer` gets.
+        bool shadow_dropped = false;
+        VkDeviceSize vk_size = 0;
         std::uint64_t last_used_frame = 0;  // the frame whose draws last read `vk_buf`
         // Dynamic buffers: persistent host-visible copies, renamed like a D3D9 driver does. A
         // NOOVERWRITE lock writes the current copy in place; a DISCARD (or a plain lock of a copy
@@ -1265,6 +1270,30 @@ struct VulkanD3d9Backend::Impl {
         std::uint32_t first_index = 0U;
         std::uint32_t index_count = 0U;
     } pending_draw;
+
+    // One-entry caches in `prepare_draw` for what consecutive draws repeat: the shader pair, the
+    // pipeline for an unchanged key, and the sampler set for unchanged textures and samplers.
+    // `draw_cache_gen` changes whenever what they could return changes (a texture view made or
+    // destroyed, a shader id changed, the caches behind them cleared), which drops them.
+    std::uint64_t draw_cache_gen = 1U;
+    struct ShaderPairCache {
+        std::uint64_t gen = 0, vs_id = 0, ps_id = 0, vs_hash = 0, ps_hash = 0;
+        const CompiledShader* vs = nullptr;
+        const CompiledShader* ps = nullptr;
+    } last_shaders;
+    struct PipelineHit {
+        std::uint64_t gen = 0;
+        PipelineKey key{};
+        VkPipeline pip = VK_NULL_HANDLE;
+    } last_pipeline;
+    struct SamplerSetHit {
+        std::uint64_t gen = 0, frame = 0;
+        const void* vs = nullptr;
+        const void* ps = nullptr;
+        std::array<std::uint64_t, kMaxSamplers> textures{};
+        std::array<D3d9SamplerState, kMaxSamplers> samplers{};
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    } last_sampler_set;
 
     VulkanD3d9Backend::DrawStats draw_stats{};
     std::uint64_t etc2_cache_bytes = 0U;  // size of texture_cache_dir as last measured + this run's writes
@@ -2567,6 +2596,7 @@ struct VulkanD3d9Backend::Impl {
                 if (pip != VK_NULL_HANDLE) vk.destroy_pipeline(h.device, pip, nullptr);
             }
             pipeline_cache_map.clear();
+            ++draw_cache_gen;
 
             if (pipeline_cache != VK_NULL_HANDLE && vk.destroy_pipeline_cache != nullptr) {
                 vk.destroy_pipeline_cache(h.device, pipeline_cache, nullptr);
@@ -2662,6 +2692,7 @@ struct VulkanD3d9Backend::Impl {
             }
             shader_by_hash.clear();
             shader_id_to_hash.clear();
+            ++draw_cache_gen;
 
             if (upload_fence != VK_NULL_HANDLE) {
                 vk.destroy_fence(h.device, upload_fence, nullptr);
@@ -2959,6 +2990,7 @@ struct VulkanD3d9Backend::Impl {
         if (t.img == VK_NULL_HANDLE) return;
         wait_all_locked();
         sampler_set_cache.clear();
+        ++draw_cache_gen;
         for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
         if (t.render_target) {
             destroy_target_framebuffers();
@@ -3021,6 +3053,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     void destroy_texture_gpu(TextureObj& t) noexcept {
+        ++draw_cache_gen;
         if (t.view != VK_NULL_HANDLE) {
             vk.destroy_image_view(h.device, t.view, nullptr);
             t.view = VK_NULL_HANDLE;
@@ -3966,7 +3999,13 @@ void main() {
                 };
 
                 if (do_fxaa) {
-                    const float fxaa_pc[2] = {0.166F, 0.0833F};
+                    // The source is the whole back buffer; at a reduced scale only its top-left
+                    // `sw` x `sh` was drawn, which is what this pass reads and writes.
+                    const float bw = static_cast<float>(bb_width), bh = static_cast<float>(bb_height);
+                    const float fxaa_pc[6] = {0.166F, 0.0833F,
+                                              static_cast<float>(sw) / bw, static_cast<float>(sh) / bh,
+                                              (static_cast<float>(sw) - 0.5F) / bw, (static_cast<float>(sh) - 0.5F) / bh};
+                    static_assert(sizeof(fxaa_pc) <= sizeof(EasuConstants), "post push-constant range");
                     run_pass(post_fxaa_pip, src_ds, sw, sh, fxaa_pc, sizeof(fxaa_pc));
                 }
                 if (do_easu) {
@@ -5114,6 +5153,7 @@ void main() {
             destroy_texture_gpu(t);
             return false;
         }
+        ++draw_cache_gen;
         t.vk_fmt = fmt;
         t.is_bc = false;
         t.render_target = true;
@@ -5395,8 +5435,42 @@ void main() {
         return true;
     }
 
+    // Copies `n` staged bytes at `soff` into `b.vk_buf` at `dst`, ordered after earlier draws
+    // that read the old bytes (`fresh`: none can) and before later draws.
+    bool record_static_copy(BufferObj& b, bool fresh, VkBuffer sbuf, VkDeviceSize soff, VkDeviceSize dst,
+                            VkDeviceSize n) {
+        const VkCommandBuffer cmd = begin_upload_locked(b.last_used_frame == frame_index);
+        if (cmd == VK_NULL_HANDLE) return false;
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        if (!fresh) {  // queued draws may still read the old bytes
+            mb.srcAccessMask = 0U;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
+                                    0U, nullptr, 0U, nullptr);
+        }
+        VkBufferCopy cpy{soff, dst, n};
+        vk.cmd_copy_buffer(cmd, sbuf, b.vk_buf, 1U, &cpy);
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0U, 1U, &mb,
+                                0U, nullptr, 0U, nullptr);
+        return true;
+    }
+
+    // A static buffer whose `shadow` was freed: stage the game's new bytes straight into `vk_buf`.
+    void write_static_direct(BufferObj& b, std::size_t off, std::span<const std::uint8_t> bytes) {
+        if (off >= b.vk_size) return;
+        const std::size_t n = std::min<std::size_t>(bytes.size(), static_cast<std::size_t>(b.vk_size) - off);
+        if (n == 0U) return;
+        VkBuffer sbuf = VK_NULL_HANDLE;
+        VkDeviceSize soff = 0;
+        if (!stage_bytes(bytes.first(n), sbuf, soff)) return;
+        (void)record_static_copy(b, false, sbuf, soff, off, n);
+    }
+
     void upload_static_buffer(BufferObj& b) {
-        if (!gpu_ready || b.shadow.empty()) return;
+        if (!gpu_ready || b.shadow_dropped || b.shadow.empty()) return;
         const bool fresh = (b.vk_buf == VK_NULL_HANDLE);
         if (b.vk_buf == VK_NULL_HANDLE) {
             VkBufferCreateInfo bi{};
@@ -5406,6 +5480,7 @@ void main() {
                        (b.is_index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
             bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             if (vk.create_buffer(h.device, &bi, nullptr, &b.vk_buf) != VK_SUCCESS) return;
+            b.vk_size = bi.size;
             VkMemoryRequirements reqs{};
             vk.get_buffer_mem_reqs(h.device, b.vk_buf, &reqs);
             if (!alloc.alloc(reqs, false, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, b.vk_mem, &last_error) ||
@@ -5426,25 +5501,15 @@ void main() {
         VkBuffer sbuf = VK_NULL_HANDLE;
         VkDeviceSize soff = 0;
         if (!stage_bytes(std::span<const std::uint8_t>(b.shadow.data() + lo, hi - lo), sbuf, soff)) return;
-        const VkCommandBuffer cmd = begin_upload_locked(b.last_used_frame == frame_index);
-        if (cmd == VK_NULL_HANDLE) return;
-        VkMemoryBarrier mb{};
-        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        if (!fresh) {  // queued draws may still read the old bytes
-            mb.srcAccessMask = 0U;
-            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
-                                    0U, nullptr, 0U, nullptr);
-        }
-        VkBufferCopy cpy{soff, lo, hi - lo};
-        vk.cmd_copy_buffer(cmd, sbuf, b.vk_buf, 1U, &cpy);
-        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
-        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0U, 1U, &mb,
-                                0U, nullptr, 0U, nullptr);
+        if (!record_static_copy(b, fresh, sbuf, soff, lo, hi - lo)) return;
         b.dirty = false;
         b.dirty_lo = SIZE_MAX;
         b.dirty_hi = 0U;
+        // `vk_buf` now holds every byte (the staged copy above is taken): free the CPU copy.
+        if (config.free_static_buffer_copies) {
+            std::vector<std::uint8_t>().swap(b.shadow);
+            b.shadow_dropped = true;
+        }
     }
 
     bool resolve_buffer_for_draw(std::uint64_t id, VkBuffer& out_buf, VkDeviceSize& out_off, bool& out_index32) {
@@ -5518,6 +5583,7 @@ void main() {
             destroy_texture_gpu(t);
             return false;
         }
+        ++draw_cache_gen;
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         return true;
     }
@@ -5730,17 +5796,22 @@ void main() {
                       std::uint64_t* out_vb_hash = nullptr) {
         if (!gpu_ready) return false;
         select_targets(st);
-        const auto vs_hid = shader_id_to_hash.find(st.vs);
-        const auto ps_hid = shader_id_to_hash.find(st.ps);
-        if (vs_hid == shader_id_to_hash.end() || ps_hid == shader_id_to_hash.end()) return false;
-        const auto vs_it = shader_by_hash.find(vs_hid->second);
-        const auto ps_it = shader_by_hash.find(ps_hid->second);
-        if (vs_it == shader_by_hash.end() || !compile_shader_if_needed(vs_it->second) ||
-            ps_it == shader_by_hash.end() || !compile_shader_if_needed(ps_it->second)) {
-            return false;
+        if (last_shaders.gen != draw_cache_gen || last_shaders.vs_id != st.vs || last_shaders.ps_id != st.ps) {
+            last_shaders.gen = 0U;
+            const auto vs_hid = shader_id_to_hash.find(st.vs);
+            const auto ps_hid = shader_id_to_hash.find(st.ps);
+            if (vs_hid == shader_id_to_hash.end() || ps_hid == shader_id_to_hash.end()) return false;
+            const auto vs_it = shader_by_hash.find(vs_hid->second);
+            const auto ps_it = shader_by_hash.find(ps_hid->second);
+            if (vs_it == shader_by_hash.end() || !compile_shader_if_needed(vs_it->second) ||
+                ps_it == shader_by_hash.end() || !compile_shader_if_needed(ps_it->second)) {
+                return false;
+            }
+            // `shader_by_hash` values stay where they are (it is only ever cleared at teardown).
+            last_shaders = {draw_cache_gen, st.vs, st.ps, vs_hid->second, ps_hid->second, &vs_it->second, &ps_it->second};
         }
-        const CompiledShader& vs = vs_it->second;
-        const CompiledShader& ps = ps_it->second;
+        const CompiledShader& vs = *last_shaders.vs;
+        const CompiledShader& ps = *last_shaders.ps;
         const VertexDeclObj* decl = nullptr;
         if (const auto dit = decls.find(st.decl); dit != decls.end()) decl = &dit->second;
 
@@ -5786,8 +5857,8 @@ void main() {
         if (!ensure_render_pass_active()) return false;
 
         PipelineKey pkey{};
-        pkey.vs_hash = vs_hid->second;
-        pkey.ps_hash = ps_hid->second;
+        pkey.vs_hash = last_shaders.vs_hash;
+        pkey.ps_hash = last_shaders.ps_hash;
         pkey.decl_hash = decl != nullptr ? decl->hash : 0U;
         for (std::uint32_t s = 0; s < 16U; ++s) pkey.stream_strides[s] = st.streams[s].stride;
         pkey.instance_mask = inst_mask;
@@ -5815,8 +5886,16 @@ void main() {
         pkey.alpha_func = eff_alpha_func;
         if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
-        VkPipeline pip = get_pipeline(pkey, vs, ps, decl);
-        if (pip == VK_NULL_HANDLE) return false;
+        VkPipeline pip = VK_NULL_HANDLE;
+        if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {
+            pip = last_pipeline.pip;
+        } else {
+            pip = get_pipeline(pkey, vs, ps, decl);
+            if (pip == VK_NULL_HANDLE) return false;
+            last_pipeline.gen = draw_cache_gen;
+            last_pipeline.key = pkey;
+            last_pipeline.pip = pip;
+        }
         if (out_pip != nullptr) *out_pip = pip;
         if (pip != bound_pipeline) {
             flush_pending_draw();
@@ -6007,7 +6086,29 @@ void main() {
             ++draw_stats.state_binds_skipped;
         }
 
-        VkDescriptorSet smp_set = get_sampler_set(st, vs.info, ps.info);
+        // Same frame (so the textures are already marked used in it), same shaders, textures
+        // and sampler states: the same set.
+        VkDescriptorSet smp_set = VK_NULL_HANDLE;
+        const std::size_t nsmp = sampler_binding_count;
+        SamplerSetHit& ls = last_sampler_set;
+        if (ls.gen == draw_cache_gen && ls.frame == frame_index && ls.vs == &vs && ls.ps == &ps &&
+            std::memcmp(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t)) == 0 &&
+            std::memcmp(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState)) == 0) {
+            smp_set = ls.set;
+        } else {
+            smp_set = get_sampler_set(st, vs.info, ps.info);
+            if (smp_set != VK_NULL_HANDLE) {
+                ls.gen = draw_cache_gen;
+                ls.frame = frame_index;
+                ls.vs = &vs;
+                ls.ps = &ps;
+                std::memcpy(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t));
+                std::memcpy(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState));
+                ls.set = smp_set;
+            } else {
+                ls.gen = 0U;
+            }
+        }
         if (out_smp != nullptr) *out_smp = smp_set;
         if (smp_set != VK_NULL_HANDLE && smp_set != bound_sampler_set) {
             flush_pending_draw();
@@ -6118,6 +6219,10 @@ void VulkanD3d9Backend::update_buffer(std::uint64_t id, std::uint32_t offset,
     const auto it = impl_->buffers.find(id);
     if (it == impl_->buffers.end() || bytes.empty()) return;
     Impl::BufferObj& b = it->second;
+    if (b.shadow_dropped) {  // static, and `vk_buf` already has the other bytes
+        impl_->write_static_direct(b, offset, bytes);
+        return;
+    }
     const std::size_t end = static_cast<std::size_t>(offset) + bytes.size();
     if (b.shadow.size() < end) b.shadow.resize(end, 0U);
     std::memcpy(b.shadow.data() + offset, bytes.data(), bytes.size());
@@ -6622,6 +6727,7 @@ void VulkanD3d9Backend::create_shader(std::uint64_t id, bool is_pixel, std::span
     if (bytecode.empty()) return;
     const std::uint64_t sh_hash = fnv1a_bytes(bytecode) ^ (is_pixel ? 0x9E3779B97F4A7C15ULL : 0ULL);
     impl_->shader_id_to_hash[id] = sh_hash;
+    ++impl_->draw_cache_gen;
     if (impl_->shader_by_hash.find(sh_hash) != impl_->shader_by_hash.end()) return;
 
     Impl::CompiledShader cs{};
@@ -6636,6 +6742,7 @@ void VulkanD3d9Backend::create_shader(std::uint64_t id, bool is_pixel, std::span
 void VulkanD3d9Backend::destroy_shader(std::uint64_t id) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     impl_->shader_id_to_hash.erase(id);
+    ++impl_->draw_cache_gen;
 }
 
 void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, std::uint32_t argb,

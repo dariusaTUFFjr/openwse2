@@ -149,6 +149,12 @@ Order by what Phase 0 shows; each item says what would make it worth doing.
   Saves about a third of static-buffer RAM. *Worth it if* M1 shows shadow bytes in the tens of MiB.
   *Done when* host tests cover: re-lock without `DISCARD` returns the old bytes; partial update after the
   shadow is gone draws the right data; a buffer created before `gpu_ready` still uploads.
+  **Done (2026-11-29, `perf/apk-fixes`; not run on the phone):** after the upload that fills its `VkBuffer`,
+  a static buffer's `shadow` is freed (`VulkanD3d9Config::free_static_buffer_copies`, on); later updates
+  are staged from the new bytes (`write_static_direct`). Dynamic buffers and buffers written before
+  `gpu_ready` keep it (unchanged). GPU test (`WSE_TEST_SYSTEM_VULKAN=1`): the copy is freed after the first
+  draw, four 4-byte updates after it draw the new colour, a draw recorded before them in the same frame keeps
+  the old one, and the next frame keeps the new one. The shim's lock semantics are unchanged.
 - **Shrink the staging ring.** When a slot's ring is above 4 MiB and the last N frames (e.g. 120) staged less
   than a quarter of it, retire it through `retired_bufs` and start again at 4 MiB.
   **Done (2026-11-29, `perf/memory`):** checked when the slot's cursor resets, after its fence (the GPU is
@@ -166,6 +172,13 @@ Order by what Phase 0 shows; each item says what would make it worth doing.
   vtable pointer; check with the R5 capture before relying on it).
 - `apply_sb_op`: drop the `std::map` mirrors where `DeviceState::draw` already holds the value, keeping the
   `Get*` methods working from the flat arrays.
+  **Done (2026-11-29):** `first_call` takes no lock after a name's first call (`perf/panvk-gpu`).
+  `perf/apk-fixes`: `obj(self)` reads a lock-free open-addressed index (`ObjIndex`; objects are never
+  erased and their blocks never reused, so it only grows); the `render`, `sampler`, `textures` and
+  `streams` mirrors are arrays for the usual keys (`FlatKeyed`: render states below 256, samplers 0-15,
+  stages and streams 0-15) with a map for the rest, so `Get*` still returns the last value set or zero.
+  Test: 2000 more objects stay found as the index grows; `Get*` for unset, array and far keys
+  (`D3DVERTEXTEXTURESAMPLER0`).
 - The `hook_dispatch` map lookups are in `runtime.h`: Phase 2.
 
 *Worth it if* M3 shows thousands of COM calls per frame in battle. *Done when* `recomp_test` / shim tests
@@ -174,6 +187,13 @@ pass and the battle `cpu_ms` drops in a phone report with the same scene.
 ### P3. Vulkan
 - **Draw-state dirty bits** in `prepare_draw` (`d3d9_vulkan.cpp:5477-5797`): skip pipeline-key, sampler-set
   and constant uploads (`memcmp`) that did not change since the last draw.
+  **Done (2026-11-29, `perf/apk-fixes`):** binds and constant uploads were already skipped when unchanged.
+  Added one-entry caches for the work before them: the shader pair (four hash lookups), the pipeline
+  (hashing a ~100-byte key) and the sampler set (a texture lookup and a sampler lookup per stage, then a
+  hash of the set). `draw_cache_gen` drops them when a texture view is made or destroyed, a shader id
+  changes or the caches behind them are cleared; the sampler set is reused only within a frame (it marks
+  its textures used). GPU test: a texture recreated between two identical draws of one frame is sampled
+  (checked to fail with the invalidation removed).
 - **Depth store.** The backend ends and reopens render passes inside a frame (flushes, uploads, render-target
   switches) and reopens them with depth loaded (`d3d9_vulkan.cpp:4061-4064`), so `STORE_OP_DONT_CARE` would
   lose depth between passes of the same frame. It is safe only for a depth surface's last pass before its next
@@ -203,8 +223,8 @@ pass and the battle `cpu_ms` drops in a phone report with the same scene.
   (`VulkanD3d9Config::cpu_copy_render_size`, on): no EASU upscale to 2412x1080, RCAS on the rendered
   region only (`kFsrRcas` clamps to `con.zw`), the touch overlay drawn into that region; at 50% a
   quarter of the readback bytes and of the presenter's copy. Not with FXAA or the menu zoom (both
-  sample the whole image; FXAA at a reduced scale also samples outside the rendered region on the
-  full-size path, still open). GPU time from fences: when the game thread has to wait for a frame,
+  sample the whole image; FXAA at a reduced scale sampled the whole image on the full-size path; fixed
+  2026-11-29 on `perf/apk-fixes`: it reads only the rendered region, GPU test at 50%). GPU time from fences: when the game thread has to wait for a frame,
   the GPU took from max(previous frame's end, its submit) to the wait's end (`gpu_busy_ms` in the
   report, the HUD's `G:` shows the larger of that and the timestamps, and dynamic resolution uses it);
   CPU-copy and shared-buffer paths only (a swapchain's queue also waits for vsync). *Done when* a

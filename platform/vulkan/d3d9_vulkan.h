@@ -77,6 +77,9 @@ struct VulkanD3d9Config {
     // next frame meanwhile (on the reference phone that copy took the game thread ~22 ms per
     // frame on PanVK, 2026-11-29). Off: the game thread copies at the end of `present()`.
     bool cpu_present_thread = true;
+    // Free the backend's CPU copy of a static vertex/index buffer once its Vulkan buffer holds the
+    // bytes (`docs/PERF_AND_MEMORY_PLAN.md` P1); later updates are staged from the new bytes.
+    bool free_static_buffer_copies = true;
     // The CPU-copy path reads back the frame at the size it was rendered and lets the compositor
     // scale it to the window, instead of upscaling (EASU) to the full back buffer on the GPU and
     // copying all of it: at 50% a quarter of the bytes and no full-size passes. PanVK on the

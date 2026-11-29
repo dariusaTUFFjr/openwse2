@@ -3549,6 +3549,170 @@ void test_r5a_vulkan_d3d9_backend() {
                        "R5b render-to-texture (system): R32F target drawn, then sampled as (r, 1, 1, 1)");
             }
         }
+
+        // P1: a static vertex buffer's CPU copy is freed once its Vulkan buffer holds the bytes;
+        // later partial updates are staged from the new bytes, and a draw recorded before an
+        // update in the same frame still reads the old bytes.
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "P1 static buffer copy (system): open real Vulkan device");
+            } else {
+                VulkanD3d9Backend bk(loader);
+                expect(bk.init(64, 64, 22, 75, &err), "P1 static buffer copy (system): init");
+                bk.create_shader(1, false, vs_bytes);
+                bk.create_shader(2, true, ps_bytes);
+                bk.create_vertex_decl(3, decl);
+                bk.create_buffer(4, false, sizeof(verts), false, 100);  // static
+                bk.update_buffer(4, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(verts.data()), sizeof(verts)), 0U);
+                bk.create_buffer(5, true, sizeof(indices), false, 101);
+                bk.update_buffer(5, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()), sizeof(indices)), 0U);
+                const std::array<std::uint8_t, 16> white{255, 255, 255, 255, 255, 255, 255, 255,
+                                                         255, 255, 255, 255, 255, 255, 255, 255};
+                bk.create_texture(6, 0, 2, 2, 1, 1, 21, 0);
+                bk.upload_texture_level(6, 0, 0, white, 8);
+
+                D3d9DrawState st;
+                st.vs = 1; st.ps = 2; st.decl = 3; st.indices = 5;
+                st.streams[0] = {4, 0, sizeof(QuadVtx), 1};
+                st.textures[0] = 6;
+                st.samplers[0].address_u = 3;
+                st.samplers[0].address_v = 3;
+                st.samplers[0].mag_filter = 1;
+                st.samplers[0].min_filter = 1;
+                st.rs[7] = 0;   // no depth test
+                st.rs[22] = 1;  // no culling
+                st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                std::vector<std::uint8_t> rgba;
+                std::uint32_t rw = 0, rh = 0;
+                const std::size_t mid = (32U * 64U + 32U) * 4U;
+
+                bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                const bool p1 = bk.present(&rgba, &rw, &rh) && rgba.size() == 64U * 64U * 4U &&
+                                rgba[mid + 0] == 220 && rgba[mid + 1] == 50 && rgba[mid + 2] == 20;
+                expect(p1 && bk.memory_stats().buffer_shadow == 0U,
+                       "P1 static buffer copy (system): drawn, then the backend's CPU copy is freed");
+
+                // Same frame: left half drawn with the old colour, then the four colours updated
+                // one vertex at a time (partial updates), then the right half drawn.
+                bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                D3d9DrawState left = st;
+                left.viewport = {0, 0, 32, 64, 0.0F, 1.0F};
+                bk.draw_indexed(left, 4, 0, 0, 4, 0, 2);
+                const std::uint32_t green = 0xFF20C040U;  // R=32, G=192, B=64
+                for (std::uint32_t i = 0; i < 4U; ++i) {
+                    bk.update_buffer(4, i * static_cast<std::uint32_t>(sizeof(QuadVtx)) + 16U,
+                                     std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&green), 4U), 0U);
+                }
+                D3d9DrawState right = st;
+                right.viewport = {32, 0, 32, 64, 0.0F, 1.0F};
+                bk.draw_indexed(right, 4, 0, 0, 4, 0, 2);
+                const std::size_t lpx = (32U * 64U + 16U) * 4U;
+                const std::size_t rpx = (32U * 64U + 48U) * 4U;
+                const bool p2 = bk.present(&rgba, &rw, &rh) && rgba.size() == 64U * 64U * 4U &&
+                                rgba[lpx + 0] == 220 && rgba[lpx + 1] == 50 && rgba[lpx + 2] == 20 &&
+                                rgba[rpx + 0] == 32 && rgba[rpx + 1] == 192 && rgba[rpx + 2] == 64;
+                if (!p2 && rgba.size() == 64U * 64U * 4U) {
+                    std::printf("  P1 pixels: left %d,%d,%d right %d,%d,%d\n", rgba[lpx], rgba[lpx + 1], rgba[lpx + 2],
+                                rgba[rpx], rgba[rpx + 1], rgba[rpx + 2]);
+                }
+                expect(p2, "P1 static buffer copy (system): partial updates after the copy is freed; earlier draw keeps old bytes");
+
+                // Next frame: the update is still there.
+                bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                const bool p3 = bk.present(&rgba, &rw, &rh) && rgba.size() == 64U * 64U * 4U &&
+                                rgba[mid + 0] == 32 && rgba[mid + 1] == 192 && rgba[mid + 2] == 64;
+                expect(p3 && bk.failed_shader_count() == 0U, "P1 static buffer copy (system): update kept in later frames");
+
+                // P3: the draw caches (shaders, pipeline, sampler set) must not return a texture's
+                // old view: same frame, same state, texture 6 recreated green between two draws.
+                bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                bk.draw_indexed(left, 4, 0, 0, 4, 0, 2);
+                bk.draw_indexed(left, 4, 0, 0, 4, 0, 2);  // a repeat: served from the caches
+                const std::array<std::uint8_t, 16> green_tex{0, 255, 0, 255, 0, 255, 0, 255,
+                                                             0, 255, 0, 255, 0, 255, 0, 255};  // B,G,R,A
+                bk.create_texture(6, 0, 2, 2, 1, 1, 21, 0);
+                // Another texture takes the freed view's place first, so a stale descriptor
+                // would show red rather than the new green.
+                const std::array<std::uint8_t, 16> red_tex{0, 0, 255, 255, 0, 0, 255, 255,
+                                                           0, 0, 255, 255, 0, 0, 255, 255};
+                bk.create_texture(8, 0, 2, 2, 1, 1, 21, 0);
+                bk.upload_texture_level(8, 0, 0, red_tex, 8);
+                bk.upload_texture_level(6, 0, 0, green_tex, 8);
+                bk.draw_indexed(right, 4, 0, 0, 4, 0, 2);
+                const bool p4 = bk.present(&rgba, &rw, &rh) && rgba.size() == 64U * 64U * 4U &&
+                                rgba[lpx + 0] == 32 && rgba[lpx + 1] == 192 && rgba[lpx + 2] == 64 &&
+                                rgba[rpx + 0] == 0 && rgba[rpx + 1] == 192 && rgba[rpx + 2] == 0;
+                if (!p4 && rgba.size() == 64U * 64U * 4U) {
+                    std::printf("  P3 pixels: left %d,%d,%d right %d,%d,%d\n", rgba[lpx], rgba[lpx + 1], rgba[lpx + 2],
+                                rgba[rpx], rgba[rpx + 1], rgba[rpx + 2]);
+                }
+                expect(p4, "P3 draw caches (system): a texture recreated mid-frame is sampled, not its old view");
+            }
+        }
+
+        // FXAA at a reduced render scale reads only the rendered region (top-left 32x32 of the
+        // 64x64 back buffer at 50%), so after EASU the quad covers the same pixels as at 100%.
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "FXAA at 50% (system): open real Vulkan device");
+            } else {
+                VulkanD3d9Config cfg{};
+                cfg.fxaa = true;
+                cfg.render_scale = 0.5F;
+                VulkanD3d9Backend bk(loader, cfg);
+                expect(bk.init(64, 64, 22, 75, &err), "FXAA at 50% (system): init");
+                bk.create_shader(1, false, vs_bytes);
+                bk.create_shader(2, true, ps_bytes);
+                bk.create_vertex_decl(3, decl);
+                bk.create_buffer(4, false, sizeof(verts), false, 100);
+                bk.update_buffer(4, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(verts.data()), sizeof(verts)), 0U);
+                bk.create_buffer(5, true, sizeof(indices), false, 101);
+                bk.update_buffer(5, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()), sizeof(indices)), 0U);
+                const std::array<std::uint8_t, 16> white{255, 255, 255, 255, 255, 255, 255, 255,
+                                                         255, 255, 255, 255, 255, 255, 255, 255};
+                bk.create_texture(6, 0, 2, 2, 1, 1, 21, 0);
+                bk.upload_texture_level(6, 0, 0, white, 8);
+                D3d9DrawState st;
+                st.vs = 1; st.ps = 2; st.decl = 3; st.indices = 5;
+                st.streams[0] = {4, 0, sizeof(QuadVtx), 1};
+                st.textures[0] = 6;
+                st.samplers[0].address_u = 3;
+                st.samplers[0].address_v = 3;
+                st.samplers[0].mag_filter = 1;
+                st.samplers[0].min_filter = 1;
+                st.rs[7] = 0;
+                st.rs[22] = 1;
+                st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                std::vector<std::uint8_t> rgba;
+                std::uint32_t rw = 0, rh = 0;
+                bool ok = true;
+                for (int frame = 0; frame < 2 && ok; ++frame) {  // the second frame: no first-frame leftovers
+                    bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                    bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                    ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
+                }
+                // The quad spans pixels 8..56 at full size. With the region bug it came out half
+                // size in the top-left (4..28), so (48, 40) showed the clear colour.
+                auto near = [](int a, int b, int t) { return a - b <= t && b - a <= t; };
+                const std::size_t in = (40U * 64U + 48U) * 4U;
+                const std::size_t out = (60U * 64U + 60U) * 4U;
+                const bool px = ok && near(rgba[in], 220, 12) && near(rgba[in + 1], 50, 12) && near(rgba[in + 2], 20, 12) &&
+                                near(rgba[out], 16, 12) && near(rgba[out + 1], 32, 12) && near(rgba[out + 2], 64, 12);
+                if (!px && ok) {
+                    std::printf("  FXAA 50%% pixels: in %d,%d,%d out %d,%d,%d\n", rgba[in], rgba[in + 1], rgba[in + 2],
+                                rgba[out], rgba[out + 1], rgba[out + 2]);
+                }
+                expect(px, "FXAA at 50% (system): only the rendered region is anti-aliased and upscaled");
+            }
+        }
     }
 }
 

@@ -389,23 +389,33 @@ layout(location = 0) out vec4 fragColor;
 
 layout(set = 0, binding = 0) uniform sampler2D src;
 
+// `uv_scale`: the rendered region's share of `src` (below 1 when the frame was drawn at a reduced
+// render scale and EASU upscales after this pass); `uv_max`: its last texel centre, so no tap
+// reads the unrendered rest of the image.
 layout(push_constant) uniform Push {
     float edge_threshold;
     float edge_threshold_min;
+    vec2 uv_scale;
+    vec2 uv_max;
 } pc;
+
+vec4 tap(vec2 p) {
+    return texture(src, min(p, pc.uv_max));
+}
 
 float fxaaLuma(vec3 rgb) {
     return dot(rgb, vec3(0.299, 0.587, 0.114));
 }
 
 void main() {
+    vec2 suv = uv * pc.uv_scale;
     vec2 invSize = 1.0 / vec2(max(textureSize(src, 0), ivec2(1)));
-    vec4 centerSample = texture(src, uv);
+    vec4 centerSample = tap(suv);
     float lM = fxaaLuma(centerSample.rgb);
-    float lN = fxaaLuma(texture(src, uv + vec2(0.0, -invSize.y)).rgb);
-    float lS = fxaaLuma(texture(src, uv + vec2(0.0, invSize.y)).rgb);
-    float lW = fxaaLuma(texture(src, uv + vec2(-invSize.x, 0.0)).rgb);
-    float lE = fxaaLuma(texture(src, uv + vec2(invSize.x, 0.0)).rgb);
+    float lN = fxaaLuma(tap(suv + vec2(0.0, -invSize.y)).rgb);
+    float lS = fxaaLuma(tap(suv + vec2(0.0, invSize.y)).rgb);
+    float lW = fxaaLuma(tap(suv + vec2(-invSize.x, 0.0)).rgb);
+    float lE = fxaaLuma(tap(suv + vec2(invSize.x, 0.0)).rgb);
 
     float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
     float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
@@ -416,10 +426,10 @@ void main() {
         return;
     }
 
-    float lNW = fxaaLuma(texture(src, uv + vec2(-invSize.x, -invSize.y)).rgb);
-    float lNE = fxaaLuma(texture(src, uv + vec2(invSize.x, -invSize.y)).rgb);
-    float lSW = fxaaLuma(texture(src, uv + vec2(-invSize.x, invSize.y)).rgb);
-    float lSE = fxaaLuma(texture(src, uv + vec2(invSize.x, invSize.y)).rgb);
+    float lNW = fxaaLuma(tap(suv + vec2(-invSize.x, -invSize.y)).rgb);
+    float lNE = fxaaLuma(tap(suv + vec2(invSize.x, -invSize.y)).rgb);
+    float lSW = fxaaLuma(tap(suv + vec2(-invSize.x, invSize.y)).rgb);
+    float lSE = fxaaLuma(tap(suv + vec2(invSize.x, invSize.y)).rgb);
 
     float lAvg = (2.0 * (lN + lS + lW + lE) + (lNW + lNE + lSW + lSE)) * (1.0 / 12.0);
     float subpix = clamp(abs(lAvg - lM) / lRange, 0.0, 1.0);
@@ -444,13 +454,13 @@ void main() {
     float lEdge = 0.5 * (lM + (negSteepest ? lNeg : lPos));
     float gradLimit = 0.25 * max(gradNeg, gradPos);
 
-    vec2 edgeBase = uv + perpDir * (0.5 * signedSign);
+    vec2 edgeBase = suv + perpDir * (0.5 * signedSign);
     vec2 uv1 = edgeBase - tangentStep;
     vec2 uv2 = edgeBase + tangentStep;
     float d1 = 1.0;
     float d2 = 1.0;
-    float delta1 = fxaaLuma(texture(src, uv1).rgb) - lEdge;
-    float delta2 = fxaaLuma(texture(src, uv2).rgb) - lEdge;
+    float delta1 = fxaaLuma(tap(uv1).rgb) - lEdge;
+    float delta2 = fxaaLuma(tap(uv2).rgb) - lEdge;
     bool done1 = abs(delta1) >= gradLimit;
     bool done2 = abs(delta2) >= gradLimit;
 
@@ -462,13 +472,13 @@ void main() {
         if (!done1) {
             uv1 -= tangentStep * strides[i];
             d1 += strides[i];
-            delta1 = fxaaLuma(texture(src, uv1).rgb) - lEdge;
+            delta1 = fxaaLuma(tap(uv1).rgb) - lEdge;
             done1 = abs(delta1) >= gradLimit;
         }
         if (!done2) {
             uv2 += tangentStep * strides[i];
             d2 += strides[i];
-            delta2 = fxaaLuma(texture(src, uv2).rgb) - lEdge;
+            delta2 = fxaaLuma(tap(uv2).rgb) - lEdge;
             done2 = abs(delta2) >= gradLimit;
         }
     }
@@ -479,8 +489,8 @@ void main() {
     float edgeBlend = sameSide ? 0.0 : max(0.0, 0.5 - dMin / (d1 + d2));
 
     float blend = max(edgeBlend, subpix);
-    vec2 sampleUv = uv + perpDir * (blend * signedSign);
-    fragColor = vec4(texture(src, sampleUv).rgb, centerSample.a);
+    vec2 sampleUv = suv + perpDir * (blend * signedSign);
+    fragColor = vec4(tap(sampleUv).rgb, centerSample.a);
 }
 )glsl";
 
