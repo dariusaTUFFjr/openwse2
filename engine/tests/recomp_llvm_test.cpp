@@ -1331,6 +1331,48 @@ int main(int argc, char** argv) {
     expect(r.c_measured, "R0 (c): synthetic translation measured and matches the interpreter");
     expect(!r.d_matches, "R0 (d) is skipped without an exe");
 
+    // The batch IR hash (`r4_startup` keeps a batch whose IR is unchanged across translator
+    // changes): the same function gives the same hash, a matching `keep_if` skips the optimiser and
+    // leaves no object, and a one-byte change gives another hash.
+    {
+        constexpr std::uint64_t kImgBase = 0x500000ULL;
+        constexpr std::uint64_t kVa = kImgBase + 0x1000U;
+        auto translate = [&](std::uint8_t disp, const std::string* keep_if, std::vector<char>& obj, std::string& h) {
+            std::vector<std::uint8_t> img(0x2000U, 0xCCU);
+            const std::uint8_t bytes[] = {0x8D, 0x44, 0x11, disp, 0xC3};  // lea eax, [rcx + rdx + disp]; ret
+            std::memcpy(img.data() + 0x1000U, bytes, sizeof(bytes));
+            const ImageView view(img.data(), kImgBase, img.size(), kImgBase + 0x1000U, kImgBase + 0x1400U);
+            const std::set<std::uint64_t> entries{kVa};
+            Discoverer disc(view);
+            ImageInfo info;
+            info.base = kImgBase;
+            R1Translator tr(info);
+            tr.declare({kVa});
+            std::string why;
+            std::string err;
+            const bool lifted = tr.lift(disc.discover(kVa, entries), &why);
+            return lifted && tr.emit_object(2, obj, nullptr, &err, &h, keep_if);
+        };
+        std::vector<char> o1;
+        std::vector<char> o2;
+        std::vector<char> o3;
+        std::vector<char> o4;
+        std::string h1;
+        std::string h2;
+        std::string h3;
+        std::string h4;
+        const bool a = translate(5, nullptr, o1, h1);
+        const bool b = translate(5, nullptr, o2, h2);
+        expect(a && b && h1.size() == 32U && h1 == h2 && !o1.empty() && o1 == o2,
+               "IR hash: the same function hashes and compiles the same twice");
+        expect(translate(5, &h1, o3, h3) && h3 == h1 && o3.empty(),
+               "IR hash: an unchanged module is kept without optimising (no object)");
+        expect(translate(6, &h1, o4, h4) && h4 != h1 && !o4.empty(),
+               "IR hash: a changed function hashes differently and is compiled");
+        expect(backend_fingerprint().find("backend ") == 0 && backend_fingerprint().find("backend unknown") == std::string::npos,
+               "IR hash: the backend fingerprint names its sources");
+    }
+
     // Last (it changes the process's target): a PC preparing a phone's batches
     // (`tools/r4_run --for-phone`) translates for the shared phone target and links an AArch64
     // shared object, whatever this host is.

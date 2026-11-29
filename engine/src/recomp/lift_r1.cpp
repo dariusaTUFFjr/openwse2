@@ -1448,7 +1448,7 @@ bool R1Translator::lift(const DFunction& fn, std::string* why) {
 }
 
 bool R1Translator::emit_object(int opt_level, std::vector<char>& object, TranslateTimings* timings,
-                               std::string* error) {
+                               std::string* error, std::string* ir_hash, const std::string* keep_if) {
     llvm::LLVMContext& ctx = *impl_->context;
     llvm::Module& m = *impl_->module;
     llvm::IRBuilder<> b(ctx);
@@ -1630,6 +1630,19 @@ bool R1Translator::emit_object(int opt_level, std::vector<char>& object, Transla
     }
     const double lift_ms = impl_->lift_ms;
     impl_->total_ms += lift_ms;
+    // Everything this translator decides is in the module now; what follows (optimiser, code
+    // generation) is the backend, which `backend_fingerprint` covers.
+    if (ir_hash != nullptr) {
+        *ir_hash = llvm_common::module_hash(m);
+        if (keep_if != nullptr && *ir_hash == *keep_if) {
+            object.clear();
+            if (timings != nullptr) {
+                timings->lift_ms = lift_ms;
+            }
+            impl_->reset();
+            return true;
+        }
+    }
     const bool ok = llvm_common::optimize_and_emit(m, *t.tm, opt_level, object, timings, error);
     if (timings != nullptr) {
         timings->lift_ms = lift_ms;

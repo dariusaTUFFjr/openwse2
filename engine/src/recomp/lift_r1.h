@@ -87,9 +87,12 @@ public:
     // cost the most to optimise (`r4_startup.cpp` picks them).
     void set_light(const std::set<std::uint64_t>& vas);
 
-    // Emits the dispatch table, optimizes and emits an object (then resets the module).
+    // Emits the dispatch table, optimizes and emits an object (then resets the module). With
+    // `ir_hash`, it first receives the finished module's hash (`llvm_common::module_hash`); when
+    // that equals `*keep_if`, the module is dropped unoptimised, `object` is left empty and the
+    // call returns true (the caller keeps the object it already has for that IR).
     bool emit_object(int opt_level, std::vector<char>& object, TranslateTimings* timings,
-                     std::string* error);
+                     std::string* error, std::string* ir_hash = nullptr, const std::string* keep_if = nullptr);
 
     [[nodiscard]] const LiftReport& report() const noexcept;
     // Drops the module lifted so far without emitting it (the coverage meter lifts in batches).

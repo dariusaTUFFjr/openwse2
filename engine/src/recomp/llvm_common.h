@@ -29,4 +29,8 @@ TargetSetup make_target(int opt_level);
 bool optimize_and_emit(llvm::Module& m, llvm::TargetMachine& tm, int opt_level,
                        std::vector<char>& object, TranslateTimings* timings, std::string* error);
 
+// SHA-1 (first 16 bytes, hex) of the module's printed IR, streamed: the same for the same IR,
+// whatever the host. Taken before `optimize_and_emit` (no triple or data layout set yet).
+std::string module_hash(const llvm::Module& m);
+
 }  // namespace wse::recomp::llvm_common

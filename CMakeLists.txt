@@ -688,6 +688,18 @@ if(WSE_ENABLE_LLVM)
     string(SHA256 _wse_lifter_hash "${_wse_lifter_text}")
     string(SUBSTRING "${_wse_lifter_hash}" 0 16 _wse_lifter_hash)
     target_compile_definitions(wse_recomp PRIVATE "WSE_LIFTER_SOURCES_HASH=\"${_wse_lifter_hash}\"")
+    # The backend part (`backend_fingerprint`): the sources between a batch's finished IR and its
+    # shared object (optimiser pipeline, code generation, linking, the IR hash itself). A batch
+    # keeps its object across other lifter changes when its IR hashes the same (`r4_startup.cpp`).
+    set(_wse_backend_text "")
+    foreach(_f IN ITEMS engine/src/recomp/lifter_llvm.cpp engine/src/recomp/llvm_common.h)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_f}" _wse_src)
+        string(REPLACE "\r" "" _wse_src "${_wse_src}")
+        string(APPEND _wse_backend_text "${_f}\n${_wse_src}\n")
+    endforeach()
+    string(SHA256 _wse_backend_hash "${_wse_backend_text}")
+    string(SUBSTRING "${_wse_backend_hash}" 0 16 _wse_backend_hash)
+    target_compile_definitions(wse_recomp PRIVATE "WSE_BACKEND_SOURCES_HASH=\"${_wse_backend_hash}\"")
 
     if(NOT ANDROID)
         # R4 bring-up run (`docs/RECOMP_PLAN.md` "R4 design"): local only, on the user's install;

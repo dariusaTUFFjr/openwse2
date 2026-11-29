@@ -75,6 +75,12 @@ void set_code_target(const CodeTarget& target);
 // and the phone for the same commit; a shim-only change keeps it (and the cached batches).
 std::string translator_fingerprint();
 
+// The part of it that turns a batch's finished IR into its shared object: the optimiser pipeline,
+// code generation and linking (`WSE_BACKEND_SOURCES_HASH`), the LLVM version and the target. Under
+// the same backend, a batch whose IR hashes as it did when it was translated would come out the
+// same, so `r4_startup` keeps its object when only the rest of the translator changed.
+std::string backend_fingerprint();
+
 // Links ELF objects into a shared object with the embedded LLD (`ld.lld -shared`).
 bool link_shared_object(const std::vector<std::string>& objects, const std::string& output,
                         std::string* log);

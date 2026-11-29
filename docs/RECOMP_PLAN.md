@@ -534,6 +534,16 @@ their own machine for their own phone: nothing is bundled or shared, and the zip
   (`_wse_lifter_sources` in `CMakeLists.txt`, line endings removed so a Windows checkout and CI's
   agree), the LLVM version and the target. Shims are not in it, so a shim-only update keeps the
   phone's batches; a source that changes translation must be in that list.
+- **A translator change keeps the batches whose code it did not change (2026-11-29).** Any edit to
+  a lifter source changed every key, so a fix touching a few functions (the LuaJIT unwind fix)
+  translated all 97 batches again: about 2 hours on 3 PC cores, longer on the phone. A batch's
+  `.key` now has a third line: its `backend_fingerprint()` key (the optimiser, code generation and
+  linking: `lifter_llvm.cpp` and `llvm_common.h`, the LLVM version and the target) and the SHA-1 of
+  its finished IR, taken just before the optimiser (`llvm_common::module_hash`). When the first
+  line no longer matches but the backend part does, the batch is lifted again and its IR hashed;
+  the same hash keeps the `.so` (rewriting the key) without optimising, and only batches whose IR
+  changed go through LLVM. A change to the backend sources still translates everything. The same
+  holds for an imported PC zip from an older translator. Test: `recomp_llvm_test` "IR hash".
 - **PC side:** `tools/r4_run --for-phone <dir>` translates both images for that target and runs
   nothing; players use `tools/prepare_for_phone.bat` (it checks WSL, finds or asks for the
   Warband folder, installs the build tools and builds `r4_run` once, translates with as many

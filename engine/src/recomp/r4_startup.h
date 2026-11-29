@@ -30,7 +30,9 @@ struct StartupOptions {
     wse::platform::Vfs* user = nullptr;     // the writable layer (registry, profile, Documents)
     std::string so_dir;                     // translated batches; created if missing
     // Every batch's cache key holds `translator_fingerprint()` (recomp_llvm.h): the lifter's
-    // sources, LLVM and the target, the same on the PC and the phone for one commit.
+    // sources, LLVM and the target, the same on the PC and the phone for one commit. Its third
+    // line (`backend_fingerprint()` and the batch's IR hash) keeps a batch whose IR a translator
+    // change left alone (`docs/RECOMP_PLAN.md`).
     // Translate both images into `so_dir` and return 0 without running anything (the PC preparing
     // a phone's batches: `tools/r4_run --for-phone`, after `set_code_target`).
     bool translate_only = false;

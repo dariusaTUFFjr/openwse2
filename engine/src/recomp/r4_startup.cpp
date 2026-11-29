@@ -304,6 +304,11 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     const std::string pgo_hot_key = cache_key(*m.file, pgo_hot_opt, batch, translator_fingerprint()) + tso_tag;
     const std::string hot_key = cache_key(*m.file, o.opt, batch, translator_fingerprint()) + tso_tag;
     const std::string cold_key = cache_key(*m.file, cold_opt, batch, translator_fingerprint()) + tso_tag;
+    // A batch's third key line: its backend key and the hash of its IR when it was translated.
+    // After a translator change that leaves the backend alone, a batch is lifted again (seconds)
+    // and kept, unoptimised, when its IR hashes the same: only batches whose code changed go
+    // through LLVM again.
+    auto backend_key = [&](int opt_lv) { return cache_key(*m.file, opt_lv, batch, backend_fingerprint()) + tso_tag; };
     const std::set<std::uint64_t> entries = entries_of(m, view, publics);
     std::set<std::uint64_t> pgo_hot_vas;
     if (m.tag == "exe" && !o.profile_in.empty()) {
@@ -557,18 +562,23 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         if (opt_lv == o.opt) return hot_key;
         return cold_key;
     };
+    std::vector<std::string> keep_ir(n_batches);  // the IR hash that keeps a batch's object
     for (std::size_t b = 0; b < n_batches; ++b) {
         sos[b] = so_dir / (batch_name[b] + ".so");
         const fs::path key_file = so_dir / (batch_name[b] + ".key");
         std::ifstream in(key_file);
         std::string line;
         std::string fns;
+        std::string ir_line;
         std::error_code ec;
         const bool have = std::getline(in, line) && fs::exists(sos[b], ec);
         const bool legacy = have && (!std::getline(in, fns) || fns == list_hash(b));
+        if (have && !legacy) std::getline(in, ir_line);
         const bool same_fns = legacy ? legacy_ok(b) : fns == batch_hash(b);
         const std::string& bkey = key_for_opt(batch_opt[b]);
         if (o.retranslate || !have || !same_fns || (line != bkey && !o.reuse)) {
+            const std::string prefix = backend_key(batch_opt[b]) + " ir ";
+            if (!o.retranslate && have && ir_line.rfind(prefix, 0) == 0) keep_ir[b] = ir_line.substr(prefix.size());
             todo.push_back(b);
         } else if (legacy) {
             in.close();
@@ -645,6 +655,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     }
     std::atomic<std::size_t> next{0};
     std::atomic<std::size_t> done{0};
+    std::atomic<std::size_t> kept{0};
     std::atomic<bool> failed{false};
     std::mutex print_m;
     std::mutex budget_m;
@@ -695,9 +706,15 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             }
             std::vector<char> obj;
             std::string log;
+            std::string ir_hash;
+            const std::string* keep_if = keep_ir[b].empty() ? nullptr : &keep_ir[b];
             const fs::path obj_path = so_dir / (batch_name[b] + ".o");
-            if (e.empty() && !tr.emit_object(batch_opt[b], obj, nullptr, &e) && e.empty()) e = "emit failed";
-            if (e.empty()) {
+            if (e.empty() && !tr.emit_object(batch_opt[b], obj, nullptr, &e, &ir_hash, keep_if) && e.empty()) {
+                e = "emit failed";
+            }
+            const bool unchanged = e.empty() && keep_if != nullptr && obj.empty() && ir_hash == *keep_if;
+            if (unchanged) ++kept;
+            if (e.empty() && !unchanged) {
                 std::ofstream(obj_path, std::ios::binary).write(obj.data(), static_cast<std::streamsize>(obj.size()));
                 std::error_code ec;
                 fs::remove(sos[b], ec);  // a stale copy may be read-only
@@ -711,7 +728,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                 return;
             }
             const std::string& bkey = key_for_opt(batch_opt[b]);
-            std::ofstream(so_dir / (batch_name[b] + ".key")) << bkey << "\n" << batch_hash(b) << "\n";
+            std::ofstream(so_dir / (batch_name[b] + ".key"))
+                << bkey << "\n" << batch_hash(b) << "\n" << backend_key(batch_opt[b]) << " ir " << ir_hash << "\n";
             const std::size_t d = ++done;
             out("  %s batch %zu done (%zu/%zu, %.0f s)\n", m.tag.c_str(), b, d, todo.size(), ms_since(t0) / 1000.0);
             if (o.progress) o.progress(m.tag, d, todo.size());
@@ -722,6 +740,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     for (std::thread& t : pool) t.join();
     budget_cv.notify_all();
     if (failed) return false;
+    if (kept != 0) {
+        out("%s: %zu of %zu batches to translate had the same code as before: kept without optimising again\n",
+            m.tag.c_str(), kept.load(), todo.size());
+    }
     if (o.translate_only) {
         out("%s: %zu batches ready in %s (%.0f s)\n", m.tag.c_str(), n_batches, so_dir.string().c_str(), ms_since(t0) / 1000.0);
         return true;

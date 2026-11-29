@@ -35,6 +35,7 @@
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/CodeGen.h>
+#include <llvm/Support/SHA1.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
@@ -632,7 +633,10 @@ void set_code_target(const CodeTarget& target) {
     g_target = target;
 }
 
-std::string translator_fingerprint() {
+namespace {
+
+// "llvm <version> target <triple> <cpu> <features>": the target part of both fingerprints.
+std::string llvm_and_target() {
     CodeTarget t;
     if (!chosen_target(t)) {
         // This process's own CPU: the same choice make_target_impl makes.
@@ -641,12 +645,56 @@ std::string translator_fingerprint() {
                                                     : (t.triple.rfind("x86_64", 0) == 0 ? "x86-64-v2" : "generic");
         t.features = "host";
     }
+    return std::string("llvm ") + LLVM_VERSION_STRING + " target " + t.triple + " " + t.cpu + " " + t.features;
+}
+
+// A raw_ostream that feeds SHA-1 instead of storing what is printed (a batch's IR is tens of MB).
+class Sha1Stream final : public llvm::raw_ostream {
+public:
+    llvm::SHA1 sha;
+
+private:
+    std::uint64_t pos_ = 0;
+    void write_impl(const char* p, std::size_t n) override {
+        sha.update(llvm::ArrayRef<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(p), n));
+        pos_ += n;
+    }
+    std::uint64_t current_pos() const override { return pos_; }
+};
+
+}  // namespace
+
+std::string translator_fingerprint() {
 #ifndef WSE_LIFTER_SOURCES_HASH
 #define WSE_LIFTER_SOURCES_HASH "unknown"
 #endif
-    return std::string("lifter ") + WSE_LIFTER_SOURCES_HASH + " llvm " + LLVM_VERSION_STRING + " target " + t.triple +
-           " " + t.cpu + " " + t.features;
+    return std::string("lifter ") + WSE_LIFTER_SOURCES_HASH + " " + llvm_and_target();
 }
+
+std::string backend_fingerprint() {
+#ifndef WSE_BACKEND_SOURCES_HASH
+#define WSE_BACKEND_SOURCES_HASH "unknown"
+#endif
+    return std::string("backend ") + WSE_BACKEND_SOURCES_HASH + " " + llvm_and_target();
+}
+
+namespace llvm_common {
+
+std::string module_hash(const llvm::Module& m) {
+    Sha1Stream s;
+    m.print(s, nullptr);
+    s.flush();
+    const auto digest = s.sha.final();
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    for (std::size_t i = 0; i < 16; ++i) {
+        out += kHex[digest[i] >> 4];
+        out += kHex[digest[i] & 0xF];
+    }
+    return out;
+}
+
+}  // namespace llvm_common
 
 bool link_shared_object(const std::vector<std::string>& objects, const std::string& output,
                         std::string* log) {
