@@ -759,6 +759,43 @@ class R4StartupRunner private constructor(private val app: Application) {
         update(state.copy(running = false, status = "", report = report))
         R4ForegroundService.finish(app, report.substringBefore("\n\n"))
         refreshAllStorageSizes()
+        runTree?.let { copyGameLogToFolder(it) }
+    }
+
+    // The game writes `rgl_log.txt` next to the executable. The run never writes the Warband
+    // folder (those writes land in private storage, `UserStorage`), so a file manager could not
+    // reach the log. After each run a copy goes back into the Warband folder, where it is on a PC.
+    private fun copyGameLogToFolder(tree: Uri) {
+        val log = File(UserStorage.userDir(app.filesDir), "install/$GAME_LOG")
+        if (!log.isFile) return
+        Thread {
+            try {
+                val bytes = log.readBytes()
+                val root = DocumentsContract.getTreeDocumentId(tree)
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, root)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                )
+                var existing: String? = null
+                app.contentResolver.query(children, projection, null, null, null)?.use { c ->
+                    while (existing == null && c.moveToNext()) {
+                        if (c.getString(1).equals(GAME_LOG, ignoreCase = true)) existing = c.getString(0)
+                    }
+                }
+                val target = existing?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) }
+                    ?: DocumentsContract.createDocument(
+                        app.contentResolver,
+                        DocumentsContract.buildDocumentUriUsingTree(tree, root),
+                        "text/plain",
+                        GAME_LOG
+                    )
+                    ?: return@Thread
+                app.contentResolver.openOutputStream(target, "wt")?.use { it.write(bytes) }
+            } catch (_: Throwable) {
+                // Best effort: the run's own report already holds what the player needs.
+            }
+        }.start()
     }
 
     // The headline (the given error, or a plain-language diagnostic from the report) and the report.
@@ -914,6 +951,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         private const val COPY_RESERVE_BYTES = 1024L * 1024L * 1024L
         private const val PREF_JOBS = "jobs"
         private const val PREVIOUS_REPORT = "report.previous.txt"
+        private const val GAME_LOG = "rgl_log.txt"
         private const val IMPORT_NOTE = "import.txt"
         private const val PREF_IMPORTED = "imported_zip"  // the last PC zip imported (name/size/time)
         private const val PREF_IMPORTED_PGO_SHA = "imported_zip_pgo_sha256"  // its wse_pgo.txt, if any
