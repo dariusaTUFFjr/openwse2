@@ -172,6 +172,7 @@ class R4StartupRunner private constructor(private val app: Application) {
      * imported or declined that exact zip (name/size/lastModified stamp).
      */
     fun findPendingPreparedZip(treeUri: Uri): PendingPreparedZip? {
+        val damaged = removeDamagedParts()
         return try {
             val root = DocumentsContract.getTreeDocumentId(treeUri)
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, root)
@@ -190,7 +191,7 @@ class R4StartupRunner private constructor(private val app: Application) {
                         val mtime = if (c.isNull(3)) -1L else c.getLong(3)
                         val stamp = "$name/$size/$mtime"
                         val wasImported = prefs.getString(PREF_IMPORTED, null) == stamp
-                        val alreadyImported = wasImported && !importedPgoPartsMissing()
+                        val alreadyImported = wasImported && damaged == 0 && !importedPgoPartsMissing()
                         val alreadyDeclined = prefs.getString(PREF_DECLINED_ZIP, null) == stamp
                         if (!alreadyImported && !alreadyDeclined) {
                             pending = PendingPreparedZip(
@@ -209,6 +210,31 @@ class R4StartupRunner private constructor(private val app: Application) {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    // A part that is not an ELF file never loads ("bad ELF magic": a PC switched off while it was
+    // written left it zero-filled). Removed with its key, so the zip is offered again (or the part
+    // is translated again here); returns how many were removed.
+    private fun removeDamagedParts(): Int {
+        val dir = File(r4Dir, "so")
+        var removed = 0
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.forEach { so ->
+            val elf = try {
+                so.inputStream().use { input ->
+                    val b = ByteArray(4)
+                    input.read(b) == 4 && b[0] == 0x7F.toByte() && b[1] == 'E'.code.toByte() &&
+                        b[2] == 'L'.code.toByte() && b[3] == 'F'.code.toByte()
+                }
+            } catch (_: Throwable) {
+                false
+            }
+            if (!elf) {
+                so.delete()
+                File(dir, so.name.removeSuffix(".so") + ".key").delete()
+                ++removed
+            }
+        }
+        return removed
     }
 
     // An imported zip is offered again only when its PGO parts are gone (a run without the

@@ -192,7 +192,12 @@ object PreparedZipVerifier {
                 val keyBytes = stagedKeys[part] ?: continue
                 val destKey = File(soDir, "$part.key")
                 val destSo = File(soDir, "$part.so")
-                if (destSo.isFile && destKey.isFile && destKey.readBytes().contentEquals(keyBytes)) {
+                // Kept only when the code itself is the zip's: the key alone also matches a damaged
+                // file (a zero-filled .so, from a PC switched off while it was written).
+                if (destSo.isFile && destKey.isFile && destKey.readBytes().contentEquals(keyBytes) &&
+                    destSo.length() == stagedSo.length() &&
+                    sha256Hex(destSo.readBytes()).equals(sha256Hex(stagedSo.readBytes()), ignoreCase = true)
+                ) {
                     continue
                 }
                 destKey.delete()
