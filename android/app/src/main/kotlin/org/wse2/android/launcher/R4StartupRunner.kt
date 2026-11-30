@@ -762,52 +762,9 @@ class R4StartupRunner private constructor(private val app: Application) {
         runTree?.let { copyGameLogToFolder(it) }
     }
 
-    // The game writes `rgl_log.txt` next to the executable. The run never writes the Warband
-    // folder (those writes land in private storage, `UserStorage`), so a file manager could not
-    // reach the log. After each run a copy goes back into the Warband folder, where it is on a PC.
+    // Copies the game's log into the Warband folder (`GameLog`), off the main thread.
     private fun copyGameLogToFolder(tree: Uri) {
-        val log = File(UserStorage.userDir(app.filesDir), "install/$GAME_LOG")
-        if (!log.isFile) {
-            noteGameLog("the game wrote no $GAME_LOG")
-            return
-        }
-        Thread {
-            try {
-                val bytes = log.readBytes()
-                val root = DocumentsContract.getTreeDocumentId(tree)
-                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, root)
-                val projection = arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                )
-                var existing: String? = null
-                app.contentResolver.query(children, projection, null, null, null)?.use { c ->
-                    while (existing == null && c.moveToNext()) {
-                        if (c.getString(1).equals(GAME_LOG, ignoreCase = true)) existing = c.getString(0)
-                    }
-                }
-                val target = existing?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) }
-                    ?: DocumentsContract.createDocument(
-                        app.contentResolver,
-                        DocumentsContract.buildDocumentUriUsingTree(tree, root),
-                        "text/plain",
-                        GAME_LOG
-                    )
-                    ?: run {
-                        noteGameLog("could not create $GAME_LOG in the Warband folder")
-                        return@Thread
-                    }
-                val out = app.contentResolver.openOutputStream(target, "wt")
-                if (out == null) {
-                    noteGameLog("could not write $GAME_LOG in the Warband folder")
-                    return@Thread
-                }
-                out.use { it.write(bytes) }
-                noteGameLog("copied to the Warband folder as $GAME_LOG (${bytes.size} bytes)")
-            } catch (t: Throwable) {
-                noteGameLog("copy to the Warband folder failed (${t.javaClass.simpleName}: ${t.message})")
-            }
-        }.start()
+        Thread({ noteGameLog(GameLog.copyToFolder(app, tree)) }, "wse-r4-game-log").start()
     }
 
     // Adds a "game log:" line to the shown report and to report.txt, which Save report writes.
@@ -973,7 +930,6 @@ class R4StartupRunner private constructor(private val app: Application) {
         private const val COPY_RESERVE_BYTES = 1024L * 1024L * 1024L
         private const val PREF_JOBS = "jobs"
         private const val PREVIOUS_REPORT = "report.previous.txt"
-        private const val GAME_LOG = "rgl_log.txt"
         private const val IMPORT_NOTE = "import.txt"
         private const val PREF_IMPORTED = "imported_zip"  // the last PC zip imported (name/size/time)
         private const val PREF_IMPORTED_PGO_SHA = "imported_zip_pgo_sha256"  // its wse_pgo.txt, if any

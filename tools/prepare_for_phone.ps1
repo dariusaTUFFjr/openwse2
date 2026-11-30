@@ -110,6 +110,10 @@ if [ -n "`$need" ]; then
 fi
 OUT=/root/wse/build-phone
 mkdir -p "`$OUT"
+# A build set up from another copy of the source would rebuild that copy: set it up again.
+if [ -f "`$OUT/CMakeCache.txt" ] && ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$wslRepo" "`$OUT/CMakeCache.txt"; then
+  rm -rf "`$OUT/CMakeCache.txt" "`$OUT/CMakeFiles"
+fi
 if [ ! -f "`$OUT/CMakeCache.txt" ]; then
   CC=clang-18 CXX=clang++-18 cmake -S "$wslRepo" -B "`$OUT" -DWSE_ENABLE_LLVM=ON -DCMAKE_BUILD_TYPE=Release \
     -DWSE_BUILD_TESTS=OFF -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm -DLLD_DIR=/usr/lib/llvm-18/lib/cmake/lld \
