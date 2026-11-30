@@ -235,11 +235,30 @@ llvm::Value* Ctx::address(const DInsn& d, const ZydisDecodedOperand& o) {
     if (d.ins.address_width == 32) {
         a = B.CreateAnd(a, B.getInt64(0xFFFFFFFFULL));
     }
-    if (o.mem.segment == ZYDIS_REGISTER_FS || o.mem.segment == ZYDIS_REGISTER_GS) {
+    if (o.mem.segment == ZYDIS_REGISTER_GS) {
+        // `gs:` is this thread's TEB (`CpuState::teb`, R3 `teb.h`): read it from the state. The
+        // hook (which stores and reloads every register) only for a thread without one.
+        llvm::Value* teb = B.CreateLoad(B.getInt64Ty(), state_ptr(cpu_offset::teb));
+        llvm::BasicBlock* from = B.GetInsertBlock();
+        llvm::BasicBlock* slow = llvm::BasicBlock::Create(C, "gs_hook", F);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(C, "gs_base", F);
+        B.CreateCondBr(B.CreateICmpNE(teb, B.getInt64(0)), done, slow);
+        B.SetInsertPoint(slow);
         flush();
-        llvm::Value* base = call_hook(offsetof(RuntimeHooks, segment_base),
-                                      {B.getInt32(o.mem.segment == ZYDIS_REGISTER_FS ? 4 : 5)},
-                                      {B.getInt32Ty()}, B.getInt64Ty());
+        llvm::Value* hooked = call_hook(offsetof(RuntimeHooks, segment_base), {B.getInt32(5)}, {B.getInt32Ty()},
+                                        B.getInt64Ty());
+        reload();
+        llvm::BasicBlock* slow_end = B.GetInsertBlock();
+        B.CreateBr(done);
+        B.SetInsertPoint(done);
+        llvm::PHINode* base = B.CreatePHI(B.getInt64Ty(), 2);
+        base->addIncoming(teb, from);
+        base->addIncoming(hooked, slow_end);
+        a = B.CreateAdd(a, base);
+    } else if (o.mem.segment == ZYDIS_REGISTER_FS) {
+        flush();
+        llvm::Value* base = call_hook(offsetof(RuntimeHooks, segment_base), {B.getInt32(4)}, {B.getInt32Ty()},
+                                      B.getInt64Ty());
         reload();
         a = B.CreateAdd(a, base);
     }
@@ -269,10 +288,11 @@ llvm::Value* Ctx::load(llvm::Value* addr64, unsigned bits_in, Mem kind) {
     if (kind != Mem::shared && (stack || is_ro || fn_relaxed_tso)) {
         llvm::LoadInst* l = B.CreateLoad(t, host_ptr(addr64));
         l->setAlignment(llvm::Align(1));
-        // A relaxed shared load is still a load the x86 code performs every time: volatile keeps
-        // LLVM from hoisting it out of a loop (a spin on a flag another thread sets would never
-        // end) while emitting the same plain LDR with no barrier.
-        if (!stack && !is_ro) l->setVolatile(true);
+        // A relaxed shared load in a call-free loop is still a load the x86 code performs every
+        // time: volatile keeps LLVM from hoisting it out of the loop (a spin on a flag another
+        // thread sets would never end) while emitting the same plain LDR with no barrier.
+        // Elsewhere it is a plain load (`Ctx::volatile_shared`).
+        if (!stack && !is_ro && volatile_shared()) l->setVolatile(true);
         return l;
     }
     if (bits_in == 8) {
@@ -320,7 +340,7 @@ llvm::Value* Ctx::load_vec128(llvm::Value* addr64, Mem kind) {
     l->setAlignment(llvm::Align(1));
     if (kind == Mem::shared || (!stack && !is_ro && !fn_relaxed_tso)) {
         B.CreateFence(llvm::AtomicOrdering::Acquire);
-    } else if (!stack && !is_ro) {
+    } else if (!stack && !is_ro && volatile_shared()) {
         l->setVolatile(true);  // relaxed shared load: see `load()`
     }
     return l;
@@ -334,9 +354,10 @@ void Ctx::store(llvm::Value* addr64, llvm::Value* v, Mem kind) {
     if (kind != Mem::shared && (stack || fn_relaxed_tso)) {
         llvm::StoreInst* s = B.CreateStore(v, host_ptr(addr64));
         s->setAlignment(llvm::Align(1));
-        // A relaxed shared store happens where the x86 code does it: volatile keeps LLVM from
-        // sinking it out of a loop (a progress counter another thread polls), no barrier added.
-        if (!stack) s->setVolatile(true);
+        // A relaxed shared store in a call-free loop happens where the x86 code does it:
+        // volatile keeps LLVM from sinking it out of the loop (a progress counter another thread
+        // polls), no barrier added. Elsewhere a plain store (`Ctx::volatile_shared`).
+        if (!stack && volatile_shared()) s->setVolatile(true);
         return;
     }
     if (!v->getType()->isIntegerTy()) {
@@ -455,7 +476,7 @@ bool Ctx::owns_xmm(int r) const { return !is_fast_abi || r < 4; }
 void Ctx::flush() { flush(0xFFFFFFFFU); }
 void Ctx::reload() { reload(0xFFFFFFFFU); }
 
-void Ctx::flush(std::uint32_t mask) {
+void Ctx::flush(std::uint32_t mask, bool arith_flags) {
     for (int r = 0; r < 16; ++r) {
         if (owns_gpr(r) && ((mask >> r) & 1U) != 0U) {
             B.CreateStore(B.CreateLoad(B.getInt64Ty(), gpr_slot[r]), state_ptr(cpu_offset::gpr + 8U * r));
@@ -467,12 +488,13 @@ void Ctx::flush(std::uint32_t mask) {
         }
     }
     for (int k = 0; k < kFlagCount; ++k) {
+        if (!arith_flags && k != DF) continue;
         B.CreateStore(B.CreateZExt(B.CreateLoad(B.getInt1Ty(), flag_slot[k]), B.getInt8Ty()),
                       state_ptr(kFlagOffset[k]));
     }
 }
 
-void Ctx::reload(std::uint32_t mask) {
+void Ctx::reload(std::uint32_t mask, bool arith_flags) {
     for (int r = 0; r < 16; ++r) {
         if (owns_gpr(r) && ((mask >> r) & 1U) != 0U) {
             B.CreateStore(B.CreateLoad(B.getInt64Ty(), state_ptr(cpu_offset::gpr + 8U * r)), gpr_slot[r]);
@@ -484,6 +506,7 @@ void Ctx::reload(std::uint32_t mask) {
         }
     }
     for (int k = 0; k < kFlagCount; ++k) {
+        if (!arith_flags && k != DF) continue;
         llvm::Value* byte = B.CreateLoad(B.getInt8Ty(), state_ptr(kFlagOffset[k]));
         B.CreateStore(B.CreateICmpNE(byte, B.getInt8(0)), flag_slot[k]);
     }
@@ -689,9 +712,12 @@ void guest_call(Ctx& c, std::uint64_t ret_va, llvm::BasicBlock* resume, std::uin
     llvm::Value* rsp = c.B.CreateSub(site_rsp, c.B.getInt64(8));
     c.set_gpr64(4, rsp);
     c.store(rsp, c.B.getInt64(ret_va), r1::Mem::stack);
-    c.flush(save);
+    // A callee that keeps the Win64 contract (`save` names only what it may change) neither reads
+    // the arithmetic flags on entry nor leaves any its caller reads.
+    const bool abi_callee = save != 0xFFFFFFFFU;
+    c.flush(save, !abi_callee);
     emit_call();
-    c.reload(save);
+    c.reload(save, !abi_callee);
     llvm::Value* rip = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::rip));
     llvm::BasicBlock* off_path = llvm::BasicBlock::Create(c.C, "ret_elsewhere", c.F);
     llvm::BasicBlock* unwinding = llvm::BasicBlock::Create(c.C, "unwinding", c.F);
@@ -1019,6 +1045,30 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
         impl.image.relaxed_tso && impl.image.strict_tso_fns.count(fn.entry) == 0 && !function_has_sync(fn, impl.image);
     c.rbp_is_frame_ptr = function_uses_rbp_frame(fn);
     c.stack_reg_mask = static_cast<std::uint16_t>((1U << 4) | (c.rbp_is_frame_ptr ? (1U << 5) : 0U));
+    c.keep_volatile = impl.image.resumable.count(fn.entry) != 0;
+    c.abi_keeper = impl.image.abi_keepers.count(fn.entry) != 0;
+    // Call-free loops: a backward branch whose span [target, branch] holds no call (and no
+    // indirect jump, which may leave the span). Their relaxed shared accesses stay volatile.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> spin_ranges;
+    for (const auto& [bva, bd] : fn.insns) {
+        const auto bcat = bd.ins.meta.category;
+        if ((bcat != ZYDIS_CATEGORY_COND_BR && bcat != ZYDIS_CATEGORY_UNCOND_BR) ||
+            bd.ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            continue;
+        }
+        ZyanU64 target = 0;
+        if (!ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&bd.ins, &bd.ops[0], bd.va, &target)) || target > bva) continue;
+        bool calls = false;
+        for (auto it = fn.insns.lower_bound(target); it != fn.insns.end() && it->first <= bva; ++it) {
+            const auto icat = it->second.ins.meta.category;
+            if (icat == ZYDIS_CATEGORY_CALL ||
+                (icat == ZYDIS_CATEGORY_UNCOND_BR && it->second.ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)) {
+                calls = true;
+                break;
+            }
+        }
+        if (!calls) spin_ranges.emplace_back(target, bd.next());
+    }
     // B1 (`abi_contract.h`, `guest_call`): what a call to an `abi_keepers` function stores and
     // reloads besides the flags: the volatile registers, rsp, and this frame's frame register.
     c.abi_call_mask = abi::kVolatile | abi::bit(4) | (c.rbp_is_frame_ptr ? abi::bit(5) : 0U);
@@ -1144,6 +1194,13 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
                 break;
             }
             const DInsn& d = *dp;
+            c.in_spin_loop = false;
+            for (const auto& [lo, hi] : spin_ranges) {
+                if (va >= lo && va < hi) {
+                    c.in_spin_loop = true;
+                    break;
+                }
+            }
             c.last_address_stack = false;     // `lea` and atomics compute addresses without an access
             c.last_address_readonly = false;
             const auto cat = d.ins.meta.category;
@@ -1166,7 +1223,7 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
                     agg = c.B.CreateInsertValue(agg, ret, 12U);
                     c.B.CreateRet(agg);
                 } else {
-                    c.flush();
+                    c.flush(0xFFFFFFFFU, !c.abi_keeper);
                     c.B.CreateStore(ret, c.state_ptr(cpu_offset::rip));
                     c.B.CreateRetVoid();
                 }

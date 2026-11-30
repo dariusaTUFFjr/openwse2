@@ -59,6 +59,7 @@ llvm::Type* int_like(Ctx& c, llvm::Type* ft) {
 }
 
 Value* x86_nan(Ctx& c, Value* r, Value* a, Value* b = nullptr) {
+    if (c.image.fast_nan) return r;  // `ImageInfo::fast_nan`: the native result as it is
     auto& B = c.B;
     llvm::Type* ft = r->getType();
     llvm::Type* it = int_like(c, ft);

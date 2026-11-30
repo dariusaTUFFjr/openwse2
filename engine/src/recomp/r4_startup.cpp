@@ -334,6 +334,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     ImageInfo info;
     info.base = m.img.image_base;
     info.relaxed_tso = !o.strict_tso && m.tag != "lua5164";
+    info.fast_nan = true;  // `ImageInfo::fast_nan`
     for (const PeSection& s : m.img.sections) {
         // IMAGE_SCN_MEM_WRITE == 0x80000000: non-writable sections (.rdata, .pdata, .rsrc).
         if ((s.characteristics & 0x80000000U) == 0U && s.virtual_size != 0U) {
@@ -359,8 +360,9 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     for (const PdbPublic& p : publics) {
         if (p.section == 0 || p.section > m.img.sections.size()) continue;
         static constexpr const char* kStrictSym[] = {
-            "Mutex", "Lock", "Atomic", "Spin", "Thread", "Pool", "Alloc", "malloc",
-            "free", "Heap", "CriticalSection", "Condition", "Semaphore", "lua", "lj_", "tbb", "omp",
+            "Mutex", "Lock", "Atomic", "SpinWait", "SpinOnce", "SpinLock", "_Spin", "Thread", "Pool", "Alloc",
+            "malloc", "free", "Heap", "CriticalSection", "Condition", "Semaphore", "lua_", "luaL_", "luaJIT",
+            "lj_", "tbb", "omp_", "__kmp",
         };
         for (const char* k : kStrictSym) {
             if (p.name.find(k) != std::string::npos) {
@@ -1171,8 +1173,19 @@ int run_startup(StartupOptions& o) {
     };
     const bool quiet = o.quiet;
     rt.trace_import = [quiet](std::uint64_t slot) {
-        g_calls.fetch_add(1, std::memory_order_relaxed);
-        g_ring[g_ring_pos.fetch_add(1, std::memory_order_acq_rel) % kRecent].store(slot, std::memory_order_relaxed);
+        // Runs on every import call of every thread: the count is added in steps of 64 per
+        // thread, and a slot this thread has already seen skips the shared index (a direct-mapped
+        // per-thread cache), so most calls touch no shared cache line but the ring's.
+        thread_local std::uint32_t pending = 0;
+        thread_local std::uint64_t seen_here[256] = {};
+        if (++pending == 64) {
+            g_calls.fetch_add(64, std::memory_order_relaxed);
+            pending = 0;
+        }
+        g_ring[g_ring_pos.fetch_add(1, std::memory_order_relaxed) % kRecent].store(slot, std::memory_order_relaxed);
+        std::uint64_t& cached = seen_here[(slot >> 3) & 255U];
+        if (cached == slot) return;
+        cached = slot;
         const auto it = g_slot_index.find(slot);
         if (it != g_slot_index.end()) {
             std::atomic<bool>& seen = g_slot_seen[it->second];

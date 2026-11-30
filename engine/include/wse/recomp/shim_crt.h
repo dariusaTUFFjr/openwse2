@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/cpu_topology.h"
 #include "wse/recomp/runtime.h"
 #include "wse/recomp/teb.h"
 
@@ -140,7 +141,7 @@ inline std::uint64_t rotl(std::uint64_t v, unsigned n) noexcept { return n == 0 
 struct ProcessConfig {
     std::string command_line = "mb_warband_wse2_x64.exe";
     std::map<std::string, std::string> environment;  // names as written; Windows compares them case-insensitively
-    unsigned processors = 0;                         // 0: the host's count (at most 64)
+    unsigned processors = 0;                         // 0: `cpu::topology().game_processors`
     std::uint64_t memory_bytes = 8ULL << 30;
 };
 
@@ -150,8 +151,7 @@ public:
         std::random_device rd;
         cookie_ = (static_cast<std::uint64_t>(rd()) << 32) ^ rd() ^ 0x5DEECE66DULL;
         if (config_.processors == 0) {
-            const unsigned n = std::thread::hardware_concurrency();
-            config_.processors = n == 0 ? 1 : n;
+            config_.processors = cpu::topology().game_processors;  // `cpu_topology.h`
         }
         if (config_.processors > 64) {
             config_.processors = 64;
@@ -268,6 +268,10 @@ public:
             win64_return(s, 0);
         });
         bind("GetLogicalProcessorInformation", [this](CpuState& s) { logical_processors(s); });
+        // WSE2 looks this up (GetProcAddress) to find the performance cores and put its threads
+        // there (SetThreadSelectedCpuSets, `threads.h`); without it the log says "CPU Sets API
+        // not available".
+        bind("GetSystemCpuSetInformation", [this](CpuState& s) { cpu_set_information(s); });
         bind("GetLogicalProcessorInformationEx", [this](CpuState& s) { logical_processors_ex(s); });
         bind("GetProcessAffinityMask", [this](CpuState& s) {
             if (const std::uint64_t p = win64_arg(s, 1)) put<std::uint64_t>(p, mask());
@@ -417,6 +421,35 @@ private:
     }
 
     // SYSTEM_INFO (48 bytes).
+    // GetSystemCpuSetInformation(info, length, *returned, process, flags): one 32-byte
+    // SYSTEM_CPU_SET_INFORMATION per processor: Size, Type (CpuSetInformation), Id (0x100 + i),
+    // Group, LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex,
+    // EfficiencyClass (1 on the fast cores of a mixed host), AllFlags, SchedulingClass, tag.
+    void cpu_set_information(CpuState& s) const {
+        using crt_detail::put;
+        const std::uint64_t info = win64_arg(s, 0);
+        const auto length = static_cast<std::uint32_t>(win64_arg(s, 1));
+        const std::uint64_t returned = win64_arg(s, 2);
+        const std::uint32_t need = 32U * config_.processors;
+        if (returned != 0) put<std::uint32_t>(returned, need);
+        if (info == 0 || length < need) {
+            teb::set_error(s, kErrorInsufficientBuffer);
+            win64_return(s, 0);
+            return;
+        }
+        const cpu::Topology& t = cpu::topology();
+        for (unsigned i = 0; i < config_.processors; ++i) {
+            const std::uint64_t e = info + 32ULL * i;
+            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(e)), 0, 32);
+            put<std::uint32_t>(e + 0, 32);
+            put<std::uint32_t>(e + 4, 0);  // CpuSetInformation
+            put<std::uint32_t>(e + 8, 0x100U + i);
+            put<std::uint8_t>(e + 14, static_cast<std::uint8_t>(i));
+            put<std::uint8_t>(e + 15, static_cast<std::uint8_t>(i));
+            put<std::uint8_t>(e + 18, static_cast<std::uint8_t>(cpu::efficiency_class(t, i)));
+        }
+        win64_return(s, 1);
+    }
     void system_info(std::uint64_t si) const {
         using crt_detail::put;
         std::memset(reinterpret_cast<void*>(si), 0, 48);

@@ -45,6 +45,7 @@
 #include "driver_loader.h"
 #include "perf_hint.h"
 #include "saf_jni_util.h"
+#include "wse/recomp/cpu_topology.h"
 #include "wse/asset/audio_codecs.h"
 #include "wse/platform/caching_vfs.h"
 #include "wse/platform/mod_controls_detector.h"
@@ -503,6 +504,68 @@ std::map<std::string, std::uint64_t> read_proc_status_kib() {
     return out;
 }
 
+// The threads that used the most CPU since the previous line, in % of one core, with the core
+// each last ran on: "threads: total=310% g1404d1d78 98%@6 wse-r5a-vulkan 61%@7 ...". Guest
+// threads are named "g" + their start address (`threads.h`).
+void log_threads_line() {
+    struct Seen {
+        std::uint64_t ticks = 0;
+    };
+    static std::map<int, Seen> last;
+    static auto last_t = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(now - last_t).count();
+    last_t = now;
+    const long hz = sysconf(_SC_CLK_TCK);
+    struct Row {
+        std::string name;
+        double pct = 0.0;
+        int cpu = -1;
+    };
+    std::vector<Row> rows;
+    std::map<int, Seen> seen;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator("/proc/self/task", ec)) {
+        const int tid = std::atoi(e.path().filename().string().c_str());
+        std::ifstream in(e.path() / "stat");
+        std::string stat;
+        if (tid <= 0 || !std::getline(in, stat)) continue;
+        const std::size_t open = stat.find('(');
+        const std::size_t close = stat.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open) continue;
+        std::vector<std::string> f;
+        std::size_t p = close + 2;
+        while (p < stat.size()) {
+            const std::size_t q = stat.find(' ', p);
+            f.push_back(stat.substr(p, q == std::string::npos ? std::string::npos : q - p));
+            if (q == std::string::npos) break;
+            p = q + 1;
+        }
+        if (f.size() < 37) continue;  // f[0] is field 3 (state): utime 14, stime 15, processor 39
+        const std::uint64_t ticks = std::strtoull(f[11].c_str(), nullptr, 10) + std::strtoull(f[12].c_str(), nullptr, 10);
+        seen[tid].ticks = ticks;
+        const auto it = last.find(tid);
+        const std::uint64_t before = it == last.end() ? 0 : it->second.ticks;
+        if (ticks <= before || secs <= 0.0 || hz <= 0) continue;
+        rows.push_back({stat.substr(open + 1, close - open - 1),
+                        100.0 * static_cast<double>(ticks - before) / static_cast<double>(hz) / secs,
+                        std::atoi(f[36].c_str())});
+    }
+    const bool first = last.empty();
+    last = std::move(seen);
+    if (first || rows.empty()) return;
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.pct > b.pct; });
+    double total = 0.0;
+    for (const Row& r : rows) total += r.pct;
+    std::string line = "threads: total=" + std::to_string(static_cast<int>(total + 0.5)) + "%";
+    for (std::size_t i = 0; i < rows.size() && i < 12; ++i) {
+        if (rows[i].pct < 1.0) break;
+        line += " " + rows[i].name + " " + std::to_string(static_cast<int>(rows[i].pct + 0.5)) + "%@" +
+                std::to_string(rows[i].cpu);
+    }
+    report(line + "\n");
+}
+
 void log_memory_line() {
     auto mib = [](std::uint64_t bytes) { return std::to_string((bytes + (1U << 19)) >> 20); };
     const auto st = read_proc_status_kib();
@@ -530,6 +593,7 @@ void log_memory_line() {
         counts += " released=" + std::to_string(shim->freed());
     }
     report(line + " MiB" + counts + "\n");
+    log_threads_line();
 }
 
 std::atomic<bool> g_memory_logger_started{false};
@@ -750,6 +814,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             hud->update("Loading Warband…");
         }
     };
+    report(wse::recomp::cpu::describe(wse::recomp::cpu::topology()) + "\n");
     report(std::to_string(o.jobs) + " translation threads, -O2, module " + o.module +
            (o.frame_limit == 0 ? std::string(", live run (no frame limit)\n")
                                : (", stop after " + std::to_string(o.frame_limit) + " frames\n")));

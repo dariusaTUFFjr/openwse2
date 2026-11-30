@@ -84,10 +84,14 @@ struct Object {
     std::uint32_t suspend = 0;
     std::int32_t priority = 0;
     std::uint64_t affinity = 0;
+    long host_tid = 0;  // the host thread running it, once started (`cpu::pin_thread`)
     std::unique_ptr<GuestStack> stack;  // the guarded guest stack of a thread started by CreateThread
     // file / mapping: the owner's state, released (and a dirty file written back) with the
     // last handle
     std::shared_ptr<void> payload;
+    // The threads waiting on this object alone (`Kernel::wait_object`). A signal wakes these,
+    // not every waiting thread of the process.
+    std::condition_variable cv;
 };
 
 namespace detail {
@@ -195,7 +199,33 @@ public:
 
     // --- Used by `threads.h` -------------------------------------------------------------------
     std::mutex& mutex() noexcept { return m_; }
+    // Notified when state other than a kernel object changes (thread pool items, a resumed
+    // thread). Wait on it with `wait_changed` (under `mutex()`), which counts the waiter: an
+    // object's signal wakes `changed()` only while someone waits there.
     std::condition_variable& changed() noexcept { return cv_; }
+    void wait_changed(std::unique_lock<std::mutex>& lock) {
+        ++changed_waiters_;
+        cv_.wait(lock);
+        --changed_waiters_;
+    }
+    template <class Pred>
+    void wait_changed(std::unique_lock<std::mutex>& lock, Pred done) {
+        while (!done()) wait_changed(lock);
+    }
+    // False once `until` has passed.
+    template <class TimePoint>
+    bool wait_changed_until(std::unique_lock<std::mutex>& lock, const TimePoint& until) {
+        ++changed_waiters_;
+        const bool woke = cv_.wait_until(lock, until) != std::cv_status::timeout;
+        --changed_waiters_;
+        return woke;
+    }
+    // Wakes every waiting thread (TerminateThread: the target may wait on any object or sleep).
+    void wake_all_locked() {
+        cv_.notify_all();
+        sleep_cv_.notify_all();
+        for (Object* o : object_waits_) o->cv.notify_all();
+    }
     std::uint64_t add_handle(std::shared_ptr<Object> o) {
         std::lock_guard<std::mutex> lock(m_);
         return add_locked(std::move(o));
@@ -235,7 +265,7 @@ public:
             return false;
         }
         o->signaled = true;
-        cv_.notify_all();
+        wake_locked(*o);
         return true;
     }
     // A thread started by CreateThread (`threads.h`): found by id from now on.
@@ -263,10 +293,11 @@ public:
                 o->owner = 0;
                 o->recursion = 0;
                 o->abandoned = true;
+                o->cv.notify_all();
             }
         }
         threads_.erase(t.tid);
-        cv_.notify_all();
+        wake_locked(t);
     }
     // True when `s`'s thread was marked by TerminateThread: its exit has begun (the caller must
     // not return from its shim).
@@ -391,6 +422,29 @@ public:
         const std::uint32_t tid = tid_of(s);
         teb::GuestThread* me = teb::current(s);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        // Without a stop condition the wait is on the object's own condition variable, which only
+        // its signals (and TerminateThread) wake. It used to be the one process-wide variable that
+        // every signal of any object woke: each SetEvent woke every waiting thread to look again
+        // (the game's task scheduler alone has a worker per processor waiting).
+        const bool own = stop == nullptr;
+        struct Registered {
+            Kernel& k;
+            Object* o;
+            Registered(Kernel& kk, Object* oo) : k(kk), o(oo) {
+                if (o != nullptr) k.object_waits_.push_back(o);
+            }
+            ~Registered() {
+                if (o == nullptr) return;
+                auto& v = k.object_waits_;
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    if (v[i] == o) {
+                        v[i] = v.back();
+                        v.pop_back();
+                        break;
+                    }
+                }
+            }
+        } registered(*this, own && ms != 0 ? o.get() : nullptr);
         while (true) {
             if (stop != nullptr && (*stop)()) {
                 return WaitEnd::stopped;
@@ -407,9 +461,19 @@ public:
                 result = kWaitTimeout;
                 return WaitEnd::done;
             }
-            if (ms == kInfinite) {
-                cv_.wait(lock);
-            } else if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+            bool timed_out = false;
+            if (own) {
+                if (ms == kInfinite) {
+                    o->cv.wait(lock);
+                } else {
+                    timed_out = o->cv.wait_until(lock, deadline) == std::cv_status::timeout;
+                }
+            } else if (ms == kInfinite) {
+                wait_changed(lock);
+            } else {
+                timed_out = !wait_changed_until(lock, deadline);
+            }
+            if (timed_out) {
                 if (stop != nullptr && (*stop)()) {
                     return WaitEnd::stopped;
                 }
@@ -459,7 +523,7 @@ private:
                 win64_return(s, kWaitFailed);
                 return;
             }
-            cv_.notify_all();
+            wake_locked(*o);
         }
         std::uint32_t r = 0;
         if (wait(s, win64_arg(s, 1), static_cast<std::uint32_t>(win64_arg(s, 2)), r)) {
@@ -476,9 +540,9 @@ private:
             std::unique_lock<std::mutex> lock(m_);
             auto stop = [&] { return me != nullptr && me->terminate_requested.load(); };
             if (ms == kInfinite) {
-                cv_.wait(lock, stop);
+                sleep_cv_.wait(lock, stop);
             } else {
-                (void)cv_.wait_for(lock, std::chrono::milliseconds(ms), stop);
+                (void)sleep_cv_.wait_for(lock, std::chrono::milliseconds(ms), stop);
             }
         }
         if (!exiting(s)) {
@@ -577,7 +641,7 @@ private:
         }
         o->signaled = on;
         if (on) {
-            cv_.notify_all();
+            wake_locked(*o);
         }
         lock.unlock();
         win64_return(s, 1);
@@ -606,7 +670,7 @@ private:
             win64_return(s, 0);
             return;
         }
-        cv_.notify_all();
+        wake_locked(*o);
         lock.unlock();
         win64_return(s, 1);
     }
@@ -641,7 +705,7 @@ private:
         }
         const std::int32_t before = o->count;
         o->count += n;
-        cv_.notify_all();
+        wake_locked(*o);
         lock.unlock();
         if (prev != 0) {
             detail::put<std::int32_t>(prev, before);
@@ -859,6 +923,15 @@ private:
     Runtime& rt_;
     std::mutex m_;
     std::condition_variable cv_;
+    std::size_t changed_waiters_ = 0;          // threads in `wait_changed` (under `m_`)
+    std::condition_variable sleep_cv_;         // Sleep(ms): only TerminateThread wakes it early
+    std::vector<Object*> object_waits_;        // one entry per thread waiting on an object's `cv`
+    // An object's state changed (under `m_`): wake its own waiters, and `changed()` only while
+    // someone waits there (a thread pool wait on this object, a wait with a stop condition).
+    void wake_locked(Object& o) {
+        o.cv.notify_all();
+        if (changed_waiters_ != 0) cv_.notify_all();
+    }
     std::mutex slist_m_;
     std::map<std::uint64_t, std::shared_ptr<Object>> handles_;
     std::map<std::u16string, std::weak_ptr<Object>> names_;

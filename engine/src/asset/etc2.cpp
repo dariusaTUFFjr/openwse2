@@ -69,6 +69,67 @@ bool bc1_has_transparent_texel(const DdsImageView& view,
     return false;
 }
 
+// True when every texel of a BC2/BC3 file (from `first_mip` on) has alpha 255: then ETC2 RGB
+// (8 bytes a block) gives the same texels as ETC2 RGBA (16 bytes), the shader reading alpha 1.0
+// either way. Warband stores many opaque textures as DXT5.
+bool bc23_all_opaque(const DdsImageView& view, std::uint32_t first_mip, std::string* error) {
+    const bool bc3 = view.format == DdsFormat::BC3_UNORM;
+    for (std::uint32_t f = 0; f < view.face_count; ++f) {
+        for (std::uint32_t m = first_mip; m < view.mip_count; ++m) {
+            const DdsMipSlice& slice = view.slices[static_cast<std::size_t>(f) * view.mip_count + m];
+            const std::uint32_t w = slice.width;
+            const std::uint32_t h = slice.height;
+            const std::uint32_t blocks_x = (w + 3U) / 4U;
+            const std::uint32_t blocks_y = (h + 3U) / 4U;
+            const std::size_t required = static_cast<std::size_t>(blocks_x) * blocks_y * 16U;
+            if (slice.data.size() < required || slice.data.data() == nullptr) {
+                set_error(error, "DDS BC2/BC3 slice payload smaller than its dimensions require");
+                return false;
+            }
+            const auto* src = reinterpret_cast<const std::uint8_t*>(slice.data.data());
+            for (std::uint32_t by = 0; by < blocks_y; ++by) {
+                const std::uint32_t rows = (std::min)(4U, h - by * 4U);
+                for (std::uint32_t bx = 0; bx < blocks_x; ++bx) {
+                    const std::uint32_t cols = (std::min)(4U, w - bx * 4U);
+                    const std::uint8_t* blk = src + (static_cast<std::size_t>(by) * blocks_x + bx) * 16U;
+                    if (!bc3) {  // BC2: 4 bits of alpha per texel, 15 = opaque
+                        for (std::uint32_t py = 0; py < rows; ++py) {
+                            for (std::uint32_t px = 0; px < cols; ++px) {
+                                const std::uint32_t p = py * 4U + px;
+                                if (((blk[p / 2U] >> ((p & 1U) * 4U)) & 0xFU) != 0xFU) return false;
+                            }
+                        }
+                        continue;
+                    }
+                    // BC3: two endpoints and a 3-bit index per texel into their 8-entry palette.
+                    const std::uint32_t a0 = blk[0];
+                    const std::uint32_t a1 = blk[1];
+                    if (a0 == 255U && a1 == 255U) continue;
+                    std::uint32_t pal[8];
+                    pal[0] = a0;
+                    pal[1] = a1;
+                    if (a0 > a1) {
+                        for (std::uint32_t i = 1; i < 7; ++i) pal[i + 1] = ((7U - i) * a0 + i * a1) / 7U;
+                    } else {
+                        for (std::uint32_t i = 1; i < 5; ++i) pal[i + 1] = ((5U - i) * a0 + i * a1) / 5U;
+                        pal[6] = 0U;
+                        pal[7] = 255U;
+                    }
+                    std::uint64_t bits = 0;
+                    for (int i = 0; i < 6; ++i) bits |= static_cast<std::uint64_t>(blk[2 + i]) << (8 * i);
+                    for (std::uint32_t py = 0; py < rows; ++py) {
+                        for (std::uint32_t px = 0; px < cols; ++px) {
+                            const std::uint32_t p = py * 4U + px;
+                            if (pal[(bits >> (p * 3U)) & 7U] != 255U) return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool pick_target_format(const DdsImageView& view,
                         std::uint32_t first_mip,
                         Format& format_out,
@@ -84,7 +145,15 @@ bool pick_target_format(const DdsImageView& view,
             return true;
         }
         case DdsFormat::BC2_UNORM:
-        case DdsFormat::BC3_UNORM:
+        case DdsFormat::BC3_UNORM: {
+            std::string err;
+            const bool opaque = bc23_all_opaque(view, first_mip, &err);
+            if (!err.empty()) {
+                return set_error(error, std::move(err));
+            }
+            format_out = opaque ? Format::rgb8 : Format::rgba8;
+            return true;
+        }
         case DdsFormat::B8G8R8A8_UNORM:
         case DdsFormat::R8G8B8A8_UNORM:
         case DdsFormat::B5G5R5A1_UNORM:

@@ -470,6 +470,13 @@ bool optimize_and_emit_impl(llvm::Module& m, llvm::TargetMachine& tm, int opt_le
                        std::vector<char>& object, TranslateTimings* timings, std::string* error) {
     m.setTargetTriple(tm.getTargetTriple().str());
     m.setDataLayout(tm.createDataLayout());
+    // Instruction scheduling for the big cores of the phones this runs on (Cortex-A78 class);
+    // the instruction set stays the portable target's, so the code runs on any of them.
+    if (tm.getTargetTriple().isAArch64()) {
+        for (llvm::Function& fn : m) {
+            if (!fn.isDeclaration() && !fn.hasFnAttribute("tune-cpu")) fn.addFnAttr("tune-cpu", "cortex-a78");
+        }
+    }
     auto t0 = std::chrono::steady_clock::now();
     // Debugging aid: `WSE_R1_DUMP_FN=<symbol>` prints that function's IR before and after the
     // optimizer to stderr.

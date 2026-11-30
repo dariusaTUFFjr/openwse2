@@ -17,7 +17,8 @@
 
 namespace wse::asset {
 
-inline constexpr std::uint32_t kTextureCacheVersion = 1U;
+// 2: opaque BC2/BC3 files transcode to ETC2 RGB (`etc2.cpp` `bc23_all_opaque`).
+inline constexpr std::uint32_t kTextureCacheVersion = 2U;
 
 namespace texture_cache_detail {
 

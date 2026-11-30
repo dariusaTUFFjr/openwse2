@@ -3193,6 +3193,36 @@ void test_etc2_transcode_and_texture_cache() {
                "etc2: DXT5 RGB PSNR >= 30 dB and EAC alpha within +-16");
     }
 
+    // 4b. DXT5 whose alpha is 255 everywhere -> ETC2 RGB (8 B a block, half of RGBA); one texel
+    // below 255 keeps RGBA.
+    {
+        auto opaque_dxt5 = [](bool one_transparent) {
+            wse::io::BinaryWriter w;
+            write_dds_header(w, 16U, 16U, 0x1007U, 1U, 0x4U, dds_detail::fourcc('D', 'X', 'T', '5'),
+                             0U, 0U, 0U, 0U, 0U);
+            for (int b = 0; b < 16; ++b) {
+                std::uint8_t blk[16] = {255, 255, 0, 0, 0, 0, 0, 0, 0x1F, 0xF8, 0x00, 0x00, 0, 0, 0, 0};
+                if (one_transparent && b == 5) {
+                    blk[1] = 0;     // a1 = 0 (a0 > a1: 8-entry palette)
+                    blk[2] = 0x01;  // texel 0 -> index 1 -> alpha 0
+                }
+                for (std::uint8_t v : blk) w.write_byte(v);
+            }
+            return w;
+        };
+        auto opaque = opaque_dxt5(false);
+        DdsImageView view;
+        Image img;
+        expect(parse_dds(opaque.bytes(), view) && transcode_dds(view, 0U, img) && img.format == Format::rgb8 &&
+                   img.data[0].blocks.size() == 16U * 8U,
+               "etc2: a DXT5 with alpha 255 everywhere -> ETC2 RGB (16 blocks * 8 B)");
+        auto holed = opaque_dxt5(true);
+        DdsImageView view2;
+        Image img2;
+        expect(parse_dds(holed.bytes(), view2) && transcode_dds(view2, 0U, img2) && img2.format == Format::rgba8,
+               "etc2: a DXT5 with one transparent texel keeps ETC2 RGBA");
+    }
+
     // 5. DXT3 -> rgba8, block byte count, alpha within +-16.
     {
         wse::io::BinaryWriter w;

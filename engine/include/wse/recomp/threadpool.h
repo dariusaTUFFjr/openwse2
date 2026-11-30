@@ -187,13 +187,13 @@ private:
         std::unique_lock<std::mutex> lock(kernel_.mutex());
         while (!item->closing) {
             if (!item->armed) {
-                kernel_.changed().wait(lock);
+                kernel_.wait_changed(lock);
                 continue;
             }
             std::uint32_t wait_result = kernel::kWaitObject0;
             if (item->kind == Item::Kind::timer || item->kind == Item::Kind::queue_timer) {
                 if (Clock::now() < item->due) {
-                    kernel_.changed().wait_until(lock, item->due);
+                    (void)kernel_.wait_changed_until(lock, item->due);
                     continue;
                 }
                 if (item->period_ms != 0) {
@@ -305,7 +305,7 @@ private:
                 kernel_.changed().notify_all();
             }
             if (it->worker_tid != tid_of(s)) {
-                kernel_.changed().wait(lock, [&] { return it->running == 0; });
+                kernel_.wait_changed(lock, [&] { return it->running == 0; });
             }
         }
         lock.unlock();
@@ -407,7 +407,7 @@ private:
         const bool from_callback = it->worker_tid == tid_of(s);
         const bool block = completion != 0 && !from_callback;
         if (block) {
-            kernel_.changed().wait(lock, [&] { return it->running == 0; });
+            kernel_.wait_changed(lock, [&] { return it->running == 0; });
         }
         const bool still_running = it->running != 0;
         lock.unlock();

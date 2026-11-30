@@ -2961,7 +2961,8 @@ const char* const kNames[] = {
     "SystemTimeToFileTime", "FileTimeToSystemTime", "GetTimeZoneInformation", "SystemTimeToTzSpecificLocalTime",
     "EncodePointer", "DecodePointer", "IsProcessorFeaturePresent", "GetCommandLineA", "GetCommandLineW",
     "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "SetEnvironmentVariableA", "InitOnceExecuteOnce",
-    "ExitProcess", "GetSystemInfo", "GetLogicalProcessorInformation", "GetVersionExW", "GlobalMemoryStatusEx",
+    "ExitProcess", "GetSystemInfo", "GetLogicalProcessorInformation", "GetSystemCpuSetInformation", "GetVersionExW",
+    "GlobalMemoryStatusEx",
     "SetUnhandledExceptionFilter", "UnhandledExceptionFilter", "CreateTimerQueue", "CreateTimerQueueTimer",
     "ChangeTimerQueueTimer", "DeleteTimerQueueTimer", "GetACP", "GetOEMCP", "MultiByteToWideChar",
     "WideCharToMultiByte", "LCMapStringEx", "CompareStringEx", "GetLocaleInfoEx", "FormatMessageA", "LocalFree",
@@ -3563,6 +3564,20 @@ void test_time_crt_sysinfo() {
     const bool m = call(s, "GlobalMemoryStatusEx", {va(mem)}) == 1 && mem[8 + 4] == 2;  // 8 GiB = 2 << 32
     expect(page == 4096 && cpus == 4 && small && full && v && m,
            "sysinfo: GetSystemInfo, GetLogicalProcessorInformation (sizes), GetVersionExW 6.2.9200, GlobalMemoryStatusEx");
+    // GetSystemCpuSetInformation (WSE2 finds its performance cores with it): the size it needs,
+    // then one 32-byte entry per processor, ids 0x100 + i.
+    {
+        alignas(8) std::uint8_t sets[4 * 32] = {};
+        alignas(8) std::uint32_t need = 0;
+        const bool ask = call(s, "GetSystemCpuSetInformation", {0, 0, va(&need), 0, 0}) == 0 && need == 128;
+        const bool got = call(s, "GetSystemCpuSetInformation", {va(sets), 128, va(&need), 0, 0}) == 1;
+        std::uint32_t size0 = 0, id0 = 0, id3 = 0;
+        std::memcpy(&size0, sets, 4);
+        std::memcpy(&id0, sets + 8, 4);
+        std::memcpy(&id3, sets + 96 + 8, 4);
+        expect(ask && got && size0 == 32 && id0 == 0x100 && id3 == 0x103 && sets[96 + 14] == 3,
+               "sysinfo: GetSystemCpuSetInformation (size, then one entry per processor)");
+    }
 
     // ntdll!RtlGetVersion (reached through GetProcAddress): 10.0.19045 whatever the size, and the
     // EX fields only for exactly 284, as on Windows 10.0.19045.

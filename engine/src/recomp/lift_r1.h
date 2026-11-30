@@ -39,6 +39,12 @@ struct ImageInfo {
     std::set<std::uint64_t> strict_tso_fns;
     // R9 selective TSO relaxation: non-sync functions emit plain loads/stores on AArch64.
     bool relaxed_tso = true;
+    // SSE arithmetic without x86's NaN rules (which NaN of the operands comes back, the negative
+    // "indefinite" NaN of an invalid operation): one native FADD/FMUL/... instead of three
+    // compares and selects around each. Results differ from x86 only in a NaN's bits, never in
+    // whether a value is NaN; the game's math does not read NaN bits. Off by default (the
+    // differential tests compare bits); `r4_startup.cpp` turns it on for the game.
+    bool fast_nan = false;
     // Cross-batch functions eligible for the R9 register-passing fast ABI (`wse_fast_<va>`).
     std::set<std::uint64_t> fast_abi_vas;
     // Functions that keep the Win64 contract for nonvolatile registers (`abi_contract.h`): a direct

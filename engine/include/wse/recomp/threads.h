@@ -23,6 +23,11 @@
 #include <vector>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/cpu_topology.h"
+#if defined(__linux__)
+#include <pthread.h>
+#endif
+#include <cstdio>
 #include "wse/recomp/host_stack.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/runtime.h"
@@ -64,6 +69,7 @@ public:
         bind("SetThreadPriority", [this](CpuState& s) { set_priority(s); });
         bind("GetThreadPriority", [this](CpuState& s) { get_priority(s); });
         bind("SetThreadAffinityMask", [this](CpuState& s) { set_affinity(s); });
+        bind("SetThreadSelectedCpuSets", [this](CpuState& s) { select_cpu_sets(s); });
         bind("GetThreadTimes", [this](CpuState& s) { thread_times(s); });
         // A thread marked by TerminateThread exits at its next import call.
         rt_.before_import = [this](CpuState& s) { return kernel_.exiting(s); };
@@ -141,11 +147,20 @@ private:
         teb::GuestThread* guest = nullptr;
         {
             std::unique_lock<std::mutex> lock(kernel_.mutex());
-            kernel_.changed().wait(lock, [&] {
+            kernel_.wait_changed(lock, [&] {
                 return obj->suspend == 0 || (obj->guest != nullptr && obj->guest->terminate_requested.load());
             });
             guest = obj->guest;
+            obj->host_tid = cpu::current_host_tid();
         }
+#if defined(__linux__)
+        {
+            // "g" + the start address: the report's `threads:` line names threads by it.
+            char name[16];
+            std::snprintf(name, sizeof(name), "g%llx", static_cast<unsigned long long>(start & 0xFFFFFFFFFULL));
+            (void)pthread_setname_np(pthread_self(), name);
+        }
+#endif
         CpuState s;
         s.gpr[4] = top;
         rt_.attach(s);
@@ -242,7 +257,7 @@ private:
                 o->guest->exit_code = code;
                 o->guest->terminate_requested = true;
             }
-            kernel_.changed().notify_all();
+            kernel_.wake_all_locked();
         }
         win64_return(s, 1);
     }
@@ -281,6 +296,37 @@ private:
         const std::uint64_t prev = o->affinity;
         o->affinity = mask;
         win64_return(s, prev);
+    }
+
+    // SetThreadSelectedCpuSets(thread, ids, count): the thread runs on the host cores of those
+    // processors (ids from GetSystemCpuSetInformation, `shim_crt.h`; WSE2 picks the fast ones).
+    // No ids: any core again. Succeeds where the host cannot pin (the choice is a hint).
+    void select_cpu_sets(CpuState& s) {
+        const std::uint64_t h = win64_arg(s, 0);
+        const std::uint64_t ids = win64_arg(s, 1);
+        const auto count = static_cast<std::uint32_t>(win64_arg(s, 2));
+        long tid = 0;  // the calling thread (GetCurrentThread's pseudo-handle)
+        if (h != ~std::uint64_t{1}) {
+            std::shared_ptr<kernel::Object> o = thread_handle(s, h);
+            if (!o) {
+                win64_return(s, 0);
+                return;
+            }
+            std::lock_guard<std::mutex> lock(kernel_.mutex());
+            tid = o->host_tid;
+            if (tid == 0) {
+                win64_return(s, 1);  // not started yet (or not ours): nothing to pin
+                return;
+            }
+        }
+        std::uint64_t mask = 0;
+        for (std::uint32_t i = 0; i < count && ids != 0; ++i) {
+            const std::uint32_t id = kernel::detail::get<std::uint32_t>(ids + 4ULL * i);
+            if (id >= 0x100U && id < 0x100U + 64U) mask |= std::uint64_t{1} << (id - 0x100U);
+        }
+        if (mask == 0) mask = ~std::uint64_t{0} >> (64U - std::min(64U, cpu::topology().game_processors));
+        (void)cpu::pin_thread(tid, mask);
+        win64_return(s, 1);
     }
 
     // GetThreadTimes(handle, *creation, *exit, *kernel, *user): all zero (not measured yet).

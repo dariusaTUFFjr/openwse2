@@ -92,6 +92,15 @@ public:
     bool last_address_stack = false;     // set by `address()`, read by the next automatic access
     bool last_address_readonly = false;  // set by `address()` for RIP-relative loads in read-only PE sections
     bool fn_relaxed_tso = false;         // true when this function omits per-access TSO fences
+    // A relaxed shared access is volatile only where that matters (`load`): inside a loop with
+    // no call (a spin on a flag another thread sets, a counter another thread polls), or in a
+    // function that can resume after an exception (its memory must be as the x86 code left it
+    // at any faulting instruction). Elsewhere it is a plain access LLVM may combine, hoist past
+    // other plain accesses, pair (LDP/STP) and vectorise: a call in the loop already makes LLVM
+    // load again after it, since the call may write any memory.
+    bool in_spin_loop = false;
+    bool keep_volatile = false;
+    [[nodiscard]] bool volatile_shared() const { return in_spin_loop || keep_volatile; }
     bool rbp_is_frame_ptr = false;       // true when `rbp` is a stable frame pointer in this function
     bool is_fast_abi = false;            // true when lifting a register-passing `wse_fast_<va>` body
     // GPRs a register-passing body receives and returns: rax, rcx, rdx, rsp, r8-r11.
@@ -112,8 +121,14 @@ public:
     void flush();   // slots -> CpuState (before anything that may read or change the state)
     void reload();  // CpuState -> slots (after it)
     // Only the registers in `mask` (bit r: GPR r, bit 16 + r: xmm r), and the flags.
-    void flush(std::uint32_t mask);
-    void reload(std::uint32_t mask);
+    // `arith_flags` false: CF PF AF ZF SF OF stay in their slots (DF always travels). The Win64
+    // calling convention leaves those six undefined across a call, so a call between functions
+    // that keep the convention need not store or load them (`guest_call`, `ret`).
+    void flush(std::uint32_t mask, bool arith_flags = true);
+    void reload(std::uint32_t mask, bool arith_flags = true);
+    // This function keeps the Win64 contract (`ImageInfo::abi_keepers`): its `ret` leaves the
+    // arithmetic flags out (its callers do not read them).
+    bool abi_keeper = false;
     // What a direct call to a function in `ImageInfo::abi_keepers` stores and reloads: the
     // volatile registers, rsp and this function's frame register (set in `lift_body`).
     std::uint32_t abi_call_mask = 0xFFFFFFFFU;
