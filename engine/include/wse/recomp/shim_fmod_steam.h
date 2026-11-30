@@ -1316,26 +1316,100 @@ private:
         }
     }
 
+    // Resamples one sound into `out` (linear interpolation, the gain ramping from start to target
+    // over the block). In a battle most channels are soldiers too far away to hear: a channel
+    // whose gain is zero for the whole block only moves its cursor. The cursor runs in 32.32
+    // fixed point, and frames whose next sample is inside the sound go through a loop with no
+    // end-of-sound check; the frame at the end (wrap or stop) takes the general path.
     void mix_pcm_channel_locked(Channel& c, std::size_t frame_count, float* out,
                                 float start_l, float start_r, float dl, float dr, float inv_n,
                                 double step, bool loop) {
         const auto& pcm = *c.sound->pcm;
         const std::size_t total = pcm.frame_count();
+        if (total == 0U) {
+            stop_channel_locked(c, true);
+            return;
+        }
         const bool stereo = (pcm.channels >= 2U);
         const float* data = pcm.samples.data();
+        constexpr double kOne = 4294967296.0;  // 2^32
+        const std::uint64_t end_pos = static_cast<std::uint64_t>(total) << 32U;
+        const std::uint64_t inc = static_cast<std::uint64_t>(step * kOne);
+        std::uint64_t pos = c.cursor_frame <= 0.0 ? 0U : static_cast<std::uint64_t>(c.cursor_frame * kOne);
 
-        for (std::size_t f = 0; f < frame_count; ++f) {
-            if (c.cursor_frame >= static_cast<double>(total)) {
+        if (start_l == 0.0F && start_r == 0.0F && dl == 0.0F && dr == 0.0F) {
+            const std::uint64_t moved = pos + inc * static_cast<std::uint64_t>(frame_count);
+            if (moved >= end_pos) {
+                if (!loop) {
+                    stop_channel_locked(c, true);
+                    return;
+                }
+                pos = moved % end_pos;
+            } else {
+                pos = moved;
+            }
+            c.cursor_frame = static_cast<double>(pos) / kOne;
+            return;
+        }
+
+        const float ddl = dl * inv_n;
+        const float ddr = dr * inv_n;
+        constexpr float kFrac = 1.0F / 4294967296.0F;
+        const std::uint64_t last_pos = static_cast<std::uint64_t>(total - 1U) << 32U;  // i0 + 1 < total below
+        std::size_t f = 0;
+        while (f < frame_count) {
+            if (pos >= end_pos) {
                 if (loop) {
-                    c.cursor_frame = std::fmod(c.cursor_frame, static_cast<double>(total));
+                    pos %= end_pos;
                 } else {
                     stop_channel_locked(c, true);
                     break;
                 }
             }
-            const auto i0 = static_cast<std::size_t>(c.cursor_frame);
+            // Frames whose sample and the next one are both inside the sound.
+            std::size_t run = 0;
+            if (pos < last_pos && inc != 0U) {
+                run = static_cast<std::size_t>((last_pos - pos + inc - 1U) / inc);
+                run = std::min(run, frame_count - f);
+            } else if (pos < last_pos) {
+                run = frame_count - f;
+            }
+            if (run != 0U) {
+                float gl = start_l + ddl * static_cast<float>(f);
+                float gr = start_r + ddr * static_cast<float>(f);
+                float* o = out + f * 2U;
+                if (stereo) {
+                    for (std::size_t k = 0; k < run; ++k) {
+                        const std::size_t i0 = static_cast<std::size_t>(pos >> 32U) * 2U;
+                        const float frac = static_cast<float>(pos & 0xFFFFFFFFU) * kFrac;
+                        const float a0 = data[i0], a1 = data[i0 + 1U], b0 = data[i0 + 2U], b1 = data[i0 + 3U];
+                        o[0] += (a0 + (b0 - a0) * frac) * gl;
+                        o[1] += (a1 + (b1 - a1) * frac) * gr;
+                        o += 2;
+                        gl += ddl;
+                        gr += ddr;
+                        pos += inc;
+                    }
+                } else {
+                    for (std::size_t k = 0; k < run; ++k) {
+                        const std::size_t i0 = static_cast<std::size_t>(pos >> 32U);
+                        const float frac = static_cast<float>(pos & 0xFFFFFFFFU) * kFrac;
+                        const float s = data[i0] + (data[i0 + 1U] - data[i0]) * frac;
+                        o[0] += s * gl;
+                        o[1] += s * gr;
+                        o += 2;
+                        gl += ddl;
+                        gr += ddr;
+                        pos += inc;
+                    }
+                }
+                f += run;
+                continue;
+            }
+            // The last frame of the sound: its next sample wraps to the start (or repeats).
+            const auto i0 = static_cast<std::size_t>(pos >> 32U);
             const std::size_t i1 = (i0 + 1U < total) ? (i0 + 1U) : (loop ? 0U : i0);
-            const float frac = static_cast<float>(c.cursor_frame - static_cast<double>(i0));
+            const float frac = static_cast<float>(pos & 0xFFFFFFFFU) * kFrac;
             float sl = 0.0F;
             float sr = 0.0F;
             if (stereo) {
@@ -1344,11 +1418,13 @@ private:
             } else {
                 sl = sr = data[i0] + (data[i1] - data[i0]) * frac;
             }
-            const float t = static_cast<float>(f) * inv_n;
-            out[f * 2U] += sl * (start_l + dl * t);
-            out[f * 2U + 1U] += sr * (start_r + dr * t);
-            c.cursor_frame += step;
+            const float tt = static_cast<float>(f) * inv_n;
+            out[f * 2U] += sl * (start_l + dl * tt);
+            out[f * 2U + 1U] += sr * (start_r + dr * tt);
+            pos += inc;
+            ++f;
         }
+        if (c.playing) c.cursor_frame = static_cast<double>(pos) / kOne;
     }
 
     bool refill_stream_locked(Channel& c, bool loop) {

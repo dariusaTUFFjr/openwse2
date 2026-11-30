@@ -591,6 +591,18 @@ void log_d3d_top_line() {
         }
         prev = {t.ns, t.calls};
     }
+    {
+        static auto prev = decltype(shim->unlock_totals()){};
+        const auto u = shim->unlock_totals();
+        if (!first && secs > 0.0) {
+            report("vb unlock: " + std::to_string(static_cast<int>(static_cast<double>(u.bytes - prev.bytes) / 1048576.0 / secs + 0.5)) +
+                   " MB/s, whole-buffer " + std::to_string(static_cast<int>(static_cast<double>(u.whole - prev.whole) / secs + 0.5)) +
+                   "/s, discard " + std::to_string(static_cast<int>(static_cast<double>(u.discard - prev.discard) / secs + 0.5)) +
+                   "/s, nooverwrite " + std::to_string(static_cast<int>(static_cast<double>(u.nooverwrite - prev.nooverwrite) / secs + 0.5)) +
+                   "/s\n");
+        }
+        prev = u;
+    }
     if (rows.empty()) return;
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms_per_s > b.ms_per_s; });
     std::string line = "d3d top:";

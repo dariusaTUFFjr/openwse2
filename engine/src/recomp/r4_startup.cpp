@@ -444,8 +444,42 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             }
         }
         if (!hot_list.empty()) {
-            constexpr std::size_t kHotBatchMaxFns = 16;
-            constexpr std::size_t kHotBatchMaxCalls = 600;
+            // Hot functions that call each other share a batch, so -O3 can inline the callee into
+            // the caller (a call between batches is a guest call: return address, register
+            // stores, the return check). Groups are the connected parts of the direct-call graph
+            // among hot functions, ordered by their lowest address; a group larger than a batch
+            // is split in address order, as all hot functions were before.
+            constexpr std::size_t kHotBatchMaxFns = 48;
+            constexpr std::size_t kHotBatchMaxCalls = 1200;
+            {
+                std::map<std::uint64_t, std::uint64_t> parent;
+                for (const std::uint64_t va : hot_list) parent[va] = va;
+                auto root = [&](std::uint64_t v) {
+                    while (parent[v] != v) {
+                        parent[v] = parent[parent[v]];
+                        v = parent[v];
+                    }
+                    return v;
+                };
+                for (const std::uint64_t va : hot_list) {
+                    const auto ct = ext_call_targets.find(va);
+                    if (ct == ext_call_targets.end()) continue;
+                    for (const std::uint64_t callee : ct->second) {
+                        if (parent.count(callee) == 0) continue;
+                        const std::uint64_t a = root(va), b = root(callee);
+                        if (a != b) parent[std::max(a, b)] = std::min(a, b);
+                    }
+                }
+                std::map<std::uint64_t, std::vector<std::uint64_t>> groups;  // lowest member -> members (sorted)
+                for (const std::uint64_t va : hot_list) groups[root(va)].push_back(va);
+                std::vector<std::uint64_t> ordered;
+                ordered.reserve(hot_list.size());
+                for (auto& [r, members] : groups) {
+                    (void)r;
+                    ordered.insert(ordered.end(), members.begin(), members.end());
+                }
+                hot_list.swap(ordered);
+            }
             std::vector<std::uint64_t> cur;
             std::size_t cur_calls = 0;
             std::size_t idx = 0;

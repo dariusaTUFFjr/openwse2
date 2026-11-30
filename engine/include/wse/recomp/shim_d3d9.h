@@ -114,6 +114,15 @@ public:
         std::string name;
         std::uint64_t ns = 0, calls = 0;
     };
+    // Buffer Unlocks so far: bytes passed to the backend, and how many locked the whole buffer
+    // (size 0), with D3DLOCK_DISCARD, with D3DLOCK_NOOVERWRITE (the report's "vb unlock:" line).
+    struct UnlockTotals {
+        std::uint64_t bytes = 0, whole = 0, discard = 0, nooverwrite = 0;
+    };
+    [[nodiscard]] UnlockTotals unlock_totals() const noexcept {
+        return {unlock_bytes_.load(std::memory_order_relaxed), unlock_whole_.load(std::memory_order_relaxed),
+                unlock_discard_.load(std::memory_order_relaxed), unlock_nooverwrite_.load(std::memory_order_relaxed)};
+    }
     [[nodiscard]] std::vector<MethodTotal> method_totals() const {
         std::vector<MethodTotal> out;
         const std::lock_guard<std::mutex> lock(stats_m_);
@@ -1300,6 +1309,7 @@ private:
     mutable std::mutex m_;
     std::atomic<std::uint64_t> com_calls_{0};
     std::atomic<std::uint64_t> shim_ns_{0};
+    std::atomic<std::uint64_t> unlock_bytes_{0}, unlock_whole_{0}, unlock_discard_{0}, unlock_nooverwrite_{0};
     struct MethodStat {
         std::string name;
         std::atomic<std::uint64_t> ns{0}, calls{0};
@@ -2205,6 +2215,10 @@ inline void D3d9::build_vtables() {
                              backend->update_buffer(self, static_cast<std::uint32_t>(off),
                                                     std::span<const std::uint8_t>(mem->data() + off, cnt), o.lock_flags);
                          }
+                         unlock_bytes_.fetch_add(cnt, std::memory_order_relaxed);
+                         if (o.lock_size == 0U) unlock_whole_.fetch_add(1U, std::memory_order_relaxed);
+                         if ((o.lock_flags & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
+                         if ((o.lock_flags & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
                      }
                  }
                  ret(s, 0);
