@@ -377,6 +377,11 @@ struct D3d9EffectInstance {
     std::uint32_t current_tech = 0;
     std::uint32_t current_pass = 0;
     bool in_pass = false;
+    // When each parameter last changed (`set_param_bytes`), against the counter at the last commit:
+    // CommitChanges packs only what changed since, as D3DX does (BeginPass packs everything).
+    std::vector<std::uint64_t> param_gen;
+    std::uint64_t gen = 1;
+    std::uint64_t committed_gen = 0;
 
     void init(fx::Effect parsed, D3d9Backend& backend, std::uint64_t& next_shader_id) {
         effect = std::move(parsed);
@@ -385,6 +390,9 @@ struct D3d9EffectInstance {
         samplers.clear();
         compiled.clear();
         values.reserve(effect.parameters.size());
+        param_gen.assign(effect.parameters.size(), 1);
+        gen = 1;
+        committed_gen = 0;
         textures.assign(effect.parameters.size(), 0);
         samplers.resize(effect.parameters.size());
         for (std::uint32_t i = 0; i < effect.parameters.size(); ++i) {
@@ -437,26 +445,40 @@ struct D3d9EffectInstance {
         return -1;
     }
 
-    void set_param_bytes(int pi, const void* src, std::size_t n) {
+    // `offset`: where in the value the bytes go (an array element's handle, `name[i]`).
+    void set_param_bytes(int pi, const void* src, std::size_t n, std::size_t offset = 0) {
         if (pi < 0 || static_cast<std::size_t>(pi) >= values.size() || src == nullptr) return;
         std::vector<std::uint8_t>& v = values[static_cast<std::size_t>(pi)];
-        const std::size_t count = std::min(n, v.size());
-        if (count != 0) std::memcpy(v.data(), src, count);
+        if (offset >= v.size()) return;
+        const std::size_t count = std::min(n, v.size() - offset);
+        if (count != 0) std::memcpy(v.data() + offset, src, count);
+        if (static_cast<std::size_t>(pi) < param_gen.size()) param_gen[static_cast<std::size_t>(pi)] = ++gen;
     }
 
     // Commits the active pass's VS/PS shaders, CTAB constants, PRES preshader outputs, and samplers
-    // onto `draw_state`.
-    void commit(D3d9DrawState& draw_state) const {
+    // onto `draw_state` (BeginPass).
+    void commit(D3d9DrawState& draw_state) { commit_impl(draw_state, false); }
+    // CommitChanges: what changed since the last commit. The constants of unchanged parameters are
+    // already in `draw_state` (D3DX also sets only the changed ones); samplers are bound again
+    // (cheap; SetTexture is not tracked); a preshader runs again when one of its inputs changed.
+    void commit_changes(D3d9DrawState& draw_state) { commit_impl(draw_state, true); }
+
+    void commit_impl(D3d9DrawState& draw_state, bool changed_only) {
         if (!in_pass || current_tech >= compiled.size() || current_pass >= compiled[current_tech].size()) return;
         const PassCompiled& pass = compiled[current_tech][current_pass];
         if (pass.vs.shader_id != 0) draw_state.vs = pass.vs.shader_id;
         if (pass.ps.shader_id != 0) draw_state.ps = pass.ps.shader_id;
+        const std::uint64_t since = committed_gen;
+        auto changed = [&](int pi) {
+            return pi >= 0 && static_cast<std::size_t>(pi) < param_gen.size() && param_gen[static_cast<std::size_t>(pi)] > since;
+        };
 
         auto bind_ctab = [&](const d3d9sh::Ctab& ctab, const std::vector<int>& params, D3d9StageConstants& sc,
-                             bool bind_samplers) {
+                             bool bind_samplers, bool only_changed) {
             for (std::size_t ei = 0; ei < ctab.entries.size(); ++ei) {
                 const d3d9sh::CtabEntry& e = ctab.entries[ei];
                 const int pi = ei < params.size() ? params[ei] : find_param(e.name);
+                if (only_changed && e.reg_set != 3U && !changed(pi)) continue;
                 if (e.reg_set == 3U) {
                     if (bind_samplers && pi >= 0 && e.reg_index < 16U) {
                         const fx::ResolvedSampler& rs = samplers[static_cast<std::size_t>(pi)];
@@ -480,16 +502,21 @@ struct D3d9EffectInstance {
 
         auto apply_stage = [&](const PassShader& sh, D3d9StageConstants& sc) {
             if (sh.shader_id == 0) return;
-            bind_ctab(sh.ctab, sh.params, sc, true);
+            bind_ctab(sh.ctab, sh.params, sc, true, changed_only);
             if (!sh.preshader.empty()) {
-                D3d9StageConstants pin;
-                bind_ctab(sh.preshader.ctab, sh.pre_params, pin, false);
-                d3d9sh::eval_preshader(sh.preshader, pin.c, sc.c, sc.i, sc.b);
+                bool rerun = !changed_only;
+                for (std::size_t k = 0; !rerun && k < sh.pre_params.size(); ++k) rerun = changed(sh.pre_params[k]);
+                if (rerun) {
+                    D3d9StageConstants pin;
+                    bind_ctab(sh.preshader.ctab, sh.pre_params, pin, false, false);
+                    d3d9sh::eval_preshader(sh.preshader, pin.c, sc.c, sc.i, sc.b);
+                }
             }
         };
 
         apply_stage(pass.vs, draw_state.vs_const);
         apply_stage(pass.ps, draw_state.ps_const);
+        committed_gen = gen;
     }
 };
 

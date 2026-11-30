@@ -6063,6 +6063,26 @@ void test_fx_effects() {
         expect(desc_ok && name_ptr != 0 && std::string(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(name_ptr))) == "color" &&
                    dw[0] == 1 && dw[1] == fx::kFloat && dw[2] == 1 && dw[3] == 4 && dw[4] == 0 && dw[8] == 16,
                "fx shim: GetParameterDesc gives the parameter's name, class, type, size and length");
+        // Array elements by name ("vs[1]", as WSE2 asks for "matWorldArray[%d]") and by
+        // GetParameterElement: one handle per element, and a set writes that element only.
+        {
+            const std::uint64_t h_vs = com(s, effect, ci::kID3DXEffect, "GetParameterByName", {0, va("vs_array")});
+            const std::uint64_t h_vs1 = com(s, effect, ci::kID3DXEffect, "GetParameterByName", {0, va("vs_array[1]")});
+            const std::uint64_t h_vs1b = com(s, effect, ci::kID3DXEffect, "GetParameterByName", {0, va("vs_array[1]")});
+            const std::uint64_t h_vs1c = com(s, effect, ci::kID3DXEffect, "GetParameterElement", {h_vs, 1});
+            const std::uint64_t h_vs2 = com(s, effect, ci::kID3DXEffect, "GetParameterByName", {0, va("vs_array[2]")});
+            const std::uint32_t id = 0x77;
+            const bool set1 = com(s, effect, ci::kID3DXEffect, "SetValue", {h_vs1, va(&id), 4}) == 0;
+            const std::vector<std::uint8_t> v = d3d.effect_value(effect, "vs_array");
+            std::uint32_t e0 = 0, e1 = 0;
+            if (v.size() == 8) {
+                std::memcpy(&e0, v.data(), 4);
+                std::memcpy(&e1, v.data() + 4, 4);
+            }
+            expect(h_vs != 0 && h_vs1 != 0 && h_vs1 != h_vs && h_vs1b == h_vs1 && h_vs1c == h_vs1 && h_vs2 == 0 && set1 &&
+                       e1 == 0x77 && e0 != 0x77,
+                   "fx shim: \"name[i]\" and GetParameterElement give an element's handle; a set writes that element");
+        }
         const float vec[4] = {3.0F, 4.0F, 5.0F, 6.0F};
         const float half = 0.5F;
         const bool set_vec = com(s, effect, ci::kID3DXEffect, "SetVector", {h_color, va(vec)}) == 0;
@@ -6349,6 +6369,22 @@ void test_d3d9_backend_and_preshader() {
                    std::fabs(ds.vs_const.c[12] + 1.0F) < 1e-5F && std::fabs(ds.vs_const.c[14] - 0.5F) < 1e-5F &&
                    std::fabs(ds.vs_const.c[40] - 11.0F) < 1e-5F && ds.vs_const.b[0] == 1,
                "d3d9 effect instance: packs SetMatrixTranspose into c0..c3 and evaluates PRES into c10/b0");
+        // CommitChanges packs only what changed since the last commit: an unchanged matrix is not
+        // packed again (a register another call wrote keeps its value), a changed preshader
+        // input runs the preshader again.
+        ds.vs_const.c[12] = 99.0F;
+        const float sc2[4] = {5.0F, 0.0F, 0.0F, 0.0F};
+        inst.set_param_bytes(1, sc2, 16);
+        inst.commit_changes(ds);
+        const bool kept = std::fabs(ds.vs_const.c[12] - 99.0F) < 1e-5F;
+        const bool pres = std::fabs(ds.vs_const.c[40] - 13.0F) < 1e-5F;  // 5 * 2 + 3
+        inst.commit_changes(ds);  // nothing changed: nothing packed
+        ds.vs_const.c[40] = 0.0F;
+        inst.commit_changes(ds);
+        const bool idle = ds.vs_const.c[40] == 0.0F;
+        inst.commit(ds);  // BeginPass: everything again
+        expect(kept && pres && idle && std::fabs(ds.vs_const.c[12] + 1.0F) < 1e-5F && std::fabs(ds.vs_const.c[40] - 13.0F) < 1e-5F,
+               "d3d9 effect instance: CommitChanges packs only changed parameters; BeginPass packs all");
     }
 
     // 3b. D3DX_SKIP_DDS_MIP_LEVELS in the MipFilter argument (WSE2 asks for 7 for an on-demand

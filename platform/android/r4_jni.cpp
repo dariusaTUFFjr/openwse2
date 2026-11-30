@@ -566,6 +566,41 @@ void log_threads_line() {
     report(line + "\n");
 }
 
+// The D3D9/D3DX methods that took the most time since the previous line, per second of wall
+// time: "d3d top: IDirect3DDevice9::DrawIndexedPrimitive 210ms/s 21000/s ...". Divide by the fps
+// for per-frame figures.
+void log_d3d_top_line() {
+    const auto* shim = g_d3d9_shim.load(std::memory_order_acquire);
+    if (shim == nullptr) return;
+    static std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> last;
+    static auto last_t = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(now - last_t).count();
+    last_t = now;
+    struct Row {
+        std::string name;
+        double ms_per_s = 0.0, calls_per_s = 0.0;
+    };
+    std::vector<Row> rows;
+    const bool first = last.empty();
+    for (const auto& t : shim->method_totals()) {
+        auto& prev = last[t.name];
+        if (!first && secs > 0.0 && t.ns > prev.first) {
+            rows.push_back({t.name, static_cast<double>(t.ns - prev.first) / 1e6 / secs,
+                            static_cast<double>(t.calls - prev.second) / secs});
+        }
+        prev = {t.ns, t.calls};
+    }
+    if (rows.empty()) return;
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms_per_s > b.ms_per_s; });
+    std::string line = "d3d top:";
+    for (std::size_t i = 0; i < rows.size() && i < 12; ++i) {
+        line += " " + rows[i].name + " " + std::to_string(static_cast<int>(rows[i].ms_per_s + 0.5)) + "ms/s " +
+                std::to_string(static_cast<long long>(rows[i].calls_per_s + 0.5)) + "/s";
+    }
+    report(line + "\n");
+}
+
 void log_memory_line() {
     auto mib = [](std::uint64_t bytes) { return std::to_string((bytes + (1U << 19)) >> 20); };
     const auto st = read_proc_status_kib();
@@ -594,6 +629,7 @@ void log_memory_line() {
     }
     report(line + " MiB" + counts + "\n");
     log_threads_line();
+    log_d3d_top_line();
 }
 
 std::atomic<bool> g_memory_logger_started{false};

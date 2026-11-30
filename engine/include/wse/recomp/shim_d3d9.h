@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -107,6 +108,21 @@ public:
     // Wall time spent inside the D3D9 / D3DX / DINPUT8 shims so far (the backend's draw calls
     // included), for the report's per-frame split of the game thread's time.
     [[nodiscard]] std::uint64_t shim_ns() const noexcept { return shim_ns_.load(std::memory_order_relaxed); }
+    // Totals per method (`Iface::Method` or `d3dx9_43.dll!Function`) so far: time inside it and
+    // calls, for the report's "d3d top:" line.
+    struct MethodTotal {
+        std::string name;
+        std::uint64_t ns = 0, calls = 0;
+    };
+    [[nodiscard]] std::vector<MethodTotal> method_totals() const {
+        std::vector<MethodTotal> out;
+        const std::lock_guard<std::mutex> lock(stats_m_);
+        out.reserve(stats_.size());
+        for (const MethodStat& st : stats_) {
+            out.push_back({st.name, st.ns.load(std::memory_order_relaxed), st.calls.load(std::memory_order_relaxed)});
+        }
+        return out;
+    }
 
     static std::function<void(D3d9&)>& created_hook() {
         static std::function<void(D3d9&)> hook;
@@ -196,7 +212,9 @@ private:
     std::size_t install_d3dx(std::size_t n) {
         using crt_detail::put;
         auto dx = [&](const char* name, Runtime::ImportShim shim) {
-            n += rt_.set_import("d3dx9_43.dll", name, [this, nm = std::string(name), shim](CpuState& s) {
+            MethodStat* stat = stat_for(std::string("d3dx9_43.dll!") + name);
+            n += rt_.set_import("d3dx9_43.dll", name, [this, nm = std::string(name), shim, stat](CpuState& s) {
+                const TimeInto timed{stat};
                 captured("d3dx9_43.dll", nm, s, nullptr, 0, false, [&] { shim(s); });
             });
         };
@@ -308,6 +326,13 @@ private:
         std::vector<std::uint64_t> params, techniques;
         std::vector<std::vector<std::uint64_t>> passes;
         std::map<std::uint64_t, Ref> refs;
+        // The same handles as `refs`, found by position: an effect's handles are consecutive steps
+        // of 16 from `ref_base` (`index_effect`), and Set* resolves one on every call.
+        std::uint64_t ref_base = 0;
+        std::vector<Ref> ref_list;
+        // Handles of array elements (`name[i]`, GetParameterElement), made on first request:
+        // key parameter << 32 | element.
+        std::map<std::uint64_t, std::uint64_t> element_handles;
         std::uint32_t current = 0;  // the technique SetTechnique chose
         std::unique_ptr<D3d9EffectInstance> inst;  // live backend binder (when `backend != nullptr`)
     };
@@ -563,9 +588,11 @@ private:
     void index_effect(EffectState& st) {
         const std::lock_guard<std::mutex> lock(m_);
         const fx::Effect& e = st.effect;
+        st.ref_base = next_handle_ + 0x10;
         auto next = [&](int kind, std::uint32_t a, std::uint32_t b) {
             next_handle_ += 0x10;
             st.refs[next_handle_] = EffectState::Ref{kind, a, b};
+            st.ref_list.push_back(EffectState::Ref{kind, a, b});
             return next_handle_;
         };
         for (std::uint32_t i = 0; i < e.parameters.size(); ++i) {
@@ -583,6 +610,10 @@ private:
     // Returns the index (parameter or technique), or -1.
     static long resolve(const EffectState& st, std::uint64_t h, int kind) {
         if (h == 0) return -1;
+        if (h >= st.ref_base && ((h - st.ref_base) & 0xFU) == 0U) {
+            const std::uint64_t k = (h - st.ref_base) >> 4U;
+            if (k < st.ref_list.size()) return st.ref_list[k].kind == kind ? static_cast<long>(st.ref_list[k].a) : -1;
+        }
         const auto it = st.refs.find(h);
         if (it != st.refs.end()) return it->second.kind == kind ? static_cast<long>(it->second.a) : -1;
         if (h < 0x10000) return -1;  // neither a handle nor a plausible pointer
@@ -599,12 +630,72 @@ private:
         return -1;
     }
     // Copies `n` bytes into a parameter's value, as far as the value reaches.
-    static void set_value(EffectState& st, long i, const void* src, std::size_t n) {
+    // `el`: 0 for the whole parameter, k + 1 for its element k (`resolve_param`); the bytes go
+    // from that element on.
+    static void set_value(EffectState& st, long i, std::uint32_t el, const void* src, std::size_t n) {
         if (i < 0 || src == nullptr) return;
         std::vector<std::uint8_t>& v = st.values[static_cast<std::size_t>(i)];
-        const std::size_t count = std::min(n, v.size());
-        if (count != 0) std::memcpy(v.data(), src, count);  // samplers have no plain value
-        if (st.inst) st.inst->set_param_bytes(static_cast<int>(i), src, n);
+        const std::size_t offset = element_offset(st, i, el);
+        if (offset >= v.size() && !v.empty()) return;
+        const std::size_t count = v.empty() ? 0 : std::min(n, v.size() - offset);
+        if (count != 0) std::memcpy(v.data() + offset, src, count);  // samplers have no plain value
+        if (st.inst) st.inst->set_param_bytes(static_cast<int>(i), src, n, offset);
+    }
+    static std::size_t element_offset(const EffectState& st, long i, std::uint32_t el) {
+        if (el == 0) return 0;
+        const std::size_t whole = st.values[static_cast<std::size_t>(i)].size();
+        const std::uint32_t n = st.effect.parameters[static_cast<std::size_t>(i)].type.count();
+        return n == 0 ? whole : (whole / n) * (el - 1U);
+    }
+    // A parameter handle, or a name (D3DX accepts one in place of a handle), with its element:
+    // `el` 0 for the whole parameter, k + 1 for "name[k]" or an element handle. -1 when none.
+    // WSE2 sets the bones of a mesh that uses few of them one at a time through
+    // "matWorldArray[%d]" handles; without them those bones kept the previous draw's matrices.
+    static long resolve_param(const EffectState& st, std::uint64_t h, std::uint32_t& el) {
+        el = 0;
+        if (h == 0) return -1;
+        if (h >= st.ref_base && ((h - st.ref_base) & 0xFU) == 0U) {
+            const std::uint64_t k = (h - st.ref_base) >> 4U;
+            if (k < st.ref_list.size()) return st.ref_list[k].kind == 0 ? static_cast<long>(st.ref_list[k].a) : -1;
+        }
+        if (const auto it = st.refs.find(h); it != st.refs.end()) {
+            if (it->second.kind != 0) return -1;
+            el = it->second.b;
+            return static_cast<long>(it->second.a);
+        }
+        if (h < 0x10000) return -1;
+        return find_by_name(st, crt_detail::guest_string(h), el);
+    }
+    static long find_by_name(const EffectState& st, const std::string& full, std::uint32_t& el) {
+        el = 0;
+        std::string name = full;
+        long index = -1;
+        if (const std::size_t open = full.find('['); open != std::string::npos && full.back() == ']') {
+            name = full.substr(0, open);
+            char* end = nullptr;
+            const unsigned long k = std::strtoul(full.c_str() + open + 1, &end, 10);
+            if (end == nullptr || *end != ']') return -1;
+            index = static_cast<long>(k);
+        }
+        for (std::size_t i = 0; i < st.effect.parameters.size(); ++i) {
+            const fx::TypeDef& td = st.effect.parameters[i].type;
+            if (td.name != name) continue;
+            if (index < 0) return static_cast<long>(i);
+            if (td.elements == 0 || static_cast<std::uint32_t>(index) >= td.elements) return -1;
+            el = static_cast<std::uint32_t>(index) + 1U;
+            return static_cast<long>(i);
+        }
+        return -1;
+    }
+    // The handle of element `k` of parameter `i` (made once, then the same one).
+    std::uint64_t element_handle(EffectState& st, long i, std::uint32_t k) {
+        const std::uint64_t key = (static_cast<std::uint64_t>(i) << 32U) | k;
+        const std::lock_guard<std::mutex> lock(m_);
+        if (const auto it = st.element_handles.find(key); it != st.element_handles.end()) return it->second;
+        next_handle_ += 0x10;
+        st.refs[next_handle_] = EffectState::Ref{0, static_cast<std::uint32_t>(i), k + 1U};
+        st.element_handles[key] = next_handle_;
+        return next_handle_;
     }
     static std::uint32_t size_or(std::uint64_t v, std::uint32_t fallback) {
         const auto x = static_cast<std::uint32_t>(v);
@@ -1073,7 +1164,9 @@ private:
                                          (full + " (not in the recording device yet)").c_str());
                 };
             }
-            rt_.add_callable(va, [this, m, iname = std::string(iface.name), name](CpuState& s) {
+            MethodStat* stat = stat_for(full);
+            rt_.add_callable(va, [this, m, iname = std::string(iface.name), name, stat](CpuState& s) {
+                const TimeInto timed{stat};
                 com_calls_.fetch_add(1U, std::memory_order_relaxed);
                 const std::uint64_t self = s.gpr[1];
                 Obj* o = obj(self);
@@ -1207,6 +1300,27 @@ private:
     mutable std::mutex m_;
     std::atomic<std::uint64_t> com_calls_{0};
     std::atomic<std::uint64_t> shim_ns_{0};
+    struct MethodStat {
+        std::string name;
+        std::atomic<std::uint64_t> ns{0}, calls{0};
+        explicit MethodStat(std::string n) : name(std::move(n)) {}
+    };
+    mutable std::mutex stats_m_;
+    std::deque<MethodStat> stats_;  // stable addresses: each method's lambda keeps a pointer
+    MethodStat* stat_for(std::string name) {
+        const std::lock_guard<std::mutex> lock(stats_m_);
+        return &stats_.emplace_back(std::move(name));
+    }
+    struct TimeInto {
+        MethodStat* st;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~TimeInto() {
+            st->ns.fetch_add(static_cast<std::uint64_t>(
+                                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                             std::memory_order_relaxed);
+            st->calls.fetch_add(1U, std::memory_order_relaxed);
+        }
+    };
     std::map<int, Table> tables_;
     std::map<std::uint64_t, std::unique_ptr<Obj>> objs_;
     // `objs_` by address for `obj()`, read without `m_`: an open-addressed table that only grows.
@@ -2170,27 +2284,30 @@ inline void D3d9::build_vtables() {
     // Setters: (handle, pointer, count of the unit) and plain values.
     auto set_ptr = [either, ok, ret](std::size_t unit) {
         return either(ok, [ret, unit](CpuState& s, EffectState& st) {
-            const long i = resolve(st, win64_arg(s, 1), 0);
+            std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
             if (i < 0) return ret(s, kD3dErrInvalidCall);
-            set_value(st, i, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))), unit);
+            set_value(st, i, el, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))), unit);
             ret(s, 0);
         });
     };
     auto set_array = [either, ok, ret](std::size_t unit) {
         return either(ok, [ret, unit](CpuState& s, EffectState& st) {
-            const long i = resolve(st, win64_arg(s, 1), 0);
+            std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
             if (i < 0) return ret(s, kD3dErrInvalidCall);
-            set_value(st, i, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))),
+            set_value(st, i, el, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))),
                       unit * static_cast<std::uint32_t>(win64_arg(s, 3)));
             ret(s, 0);
         });
     };
     auto set_word = [either, ok, ret]() {
         return either(ok, [ret](CpuState& s, EffectState& st) {
-            const long i = resolve(st, win64_arg(s, 1), 0);
+            std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
             if (i < 0) return ret(s, kD3dErrInvalidCall);
             const auto v = static_cast<std::uint32_t>(win64_arg(s, 2));
-            set_value(st, i, &v, 4);
+            set_value(st, i, el, &v, 4);
             ret(s, 0);
         });
     };
@@ -2198,11 +2315,21 @@ inline void D3d9::build_vtables() {
         {"GetDevice", get_device},
         // GetParameterByName / BySemantic(hParent, name): top-level parameters (no struct members
         // in the game's effects); NULL when there is none, as in D3DX.
-        {"GetParameterByName", either(named_handle, [ret](CpuState& s, EffectState& st) {
+        {"GetParameterByName", either(named_handle, [this, ret](CpuState& s, EffectState& st) {
              const std::uint64_t name = win64_arg(s, 2);
              if (win64_arg(s, 1) != 0 || name == 0) return ret(s, 0);
-             const long i = resolve(st, name, 0);
-             ret(s, i < 0 ? 0 : st.params[static_cast<std::size_t>(i)]);
+             std::uint32_t el = 0;
+             const long i = find_by_name(st, crt_detail::guest_string(name), el);
+             if (i < 0) return ret(s, 0);
+             ret(s, el == 0 ? st.params[static_cast<std::size_t>(i)] : element_handle(st, i, el - 1U));
+         })},
+        // GetParameterElement(hParameter, index): the handle of one element of an array.
+        {"GetParameterElement", either(handle, [this, ret](CpuState& s, EffectState& st) {
+             std::uint32_t el = 0;
+             const long i = resolve_param(st, win64_arg(s, 1), el);
+             const auto k = static_cast<std::uint32_t>(win64_arg(s, 2));
+             if (i < 0 || el != 0 || k >= st.effect.parameters[static_cast<std::size_t>(i)].type.elements) return ret(s, 0);
+             ret(s, element_handle(st, i, k));
          })},
         {"GetParameterBySemantic", either(named_handle, [ret](CpuState& s, EffectState& st) {
              const std::uint64_t sem = win64_arg(s, 2);
@@ -2230,7 +2357,8 @@ inline void D3d9::build_vtables() {
              ret(s, 0);
          }, [ret](CpuState& s, EffectState& st) {
              const std::uint64_t desc = win64_arg(s, 2);
-             const long i = resolve(st, win64_arg(s, 1), 0);
+             std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
              if (desc == 0 || i < 0) return ret(s, kD3dErrInvalidCall);
              const fx::Parameter& p = st.effect.parameters[static_cast<std::size_t>(i)];
              auto ptr = [](const std::string& str) {
@@ -2322,7 +2450,7 @@ inline void D3d9::build_vtables() {
         {"CommitChanges", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
              first_call("ID3DXEffect::CommitChanges");
              if (o.fx && o.fx->inst) {
-                 if (DeviceState* ds = dev(device_of(o)); ds != nullptr) o.fx->inst->commit(ds->draw);
+                 if (DeviceState* ds = dev(device_of(o)); ds != nullptr) o.fx->inst->commit_changes(ds->draw);
              }
              ret(s, 0);
          }},
@@ -2340,9 +2468,10 @@ inline void D3d9::build_vtables() {
         // Setters (handle first): values the R5 device will upload. SetMatrixTranspose stores the
         // transposed matrix, as D3DX does.
         {"SetValue", either(ok, [ret](CpuState& s, EffectState& st) {
-             const long i = resolve(st, win64_arg(s, 1), 0);
+             std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
              if (i < 0) return ret(s, kD3dErrInvalidCall);
-             set_value(st, i, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))),
+             set_value(st, i, el, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))),
                        static_cast<std::uint32_t>(win64_arg(s, 3)));
              ret(s, 0);
          })},
@@ -2352,9 +2481,10 @@ inline void D3d9::build_vtables() {
         {"SetIntArray", set_array(4)},
         // SetFloat(handle, float): the float is the third argument, in xmm2.
         {"SetFloat", either(ok, [ret](CpuState& s, EffectState& st) {
-             const long i = resolve(st, win64_arg(s, 1), 0);
+             std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
              if (i < 0) return ret(s, kD3dErrInvalidCall);
-             set_value(st, i, s.xmm[2], 4);
+             set_value(st, i, el, s.xmm[2], 4);
              ret(s, 0);
          })},
         {"SetVector", set_ptr(16)},
@@ -2363,7 +2493,8 @@ inline void D3d9::build_vtables() {
         {"SetVectorArray", set_array(16)},
         {"SetMatrixArray", set_array(64)},
         {"SetMatrixTranspose", either(ok, [ret](CpuState& s, EffectState& st) {
-             const long i = resolve(st, win64_arg(s, 1), 0);
+             std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
              const std::uint64_t m = win64_arg(s, 2);
              if (i < 0 || m == 0) return ret(s, kD3dErrInvalidCall);
              float t[16];
@@ -2371,27 +2502,30 @@ inline void D3d9::build_vtables() {
              for (int r = 0; r < 4; ++r) {
                  for (int c = 0; c < 4; ++c) t[r * 4 + c] = src[c * 4 + r];
              }
-             set_value(st, i, t, sizeof(t));
+             set_value(st, i, el, t, sizeof(t));
              ret(s, 0);
          })},
         {"SetMatrixTransposeArray", either(ok, [ret](CpuState& s, EffectState& st) {
-             const long i = resolve(st, win64_arg(s, 1), 0);
+             std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
              const std::uint64_t m = win64_arg(s, 2);
              const auto cnt = static_cast<std::uint32_t>(win64_arg(s, 3));
              if (i < 0 || m == 0) return ret(s, kD3dErrInvalidCall);
-             std::vector<float> tr(static_cast<std::size_t>(cnt) * 16U);
+             thread_local std::vector<float> tr;
+             tr.resize(static_cast<std::size_t>(cnt) * 16U);
              const auto* src = reinterpret_cast<const float*>(static_cast<std::uintptr_t>(m));
              for (std::uint32_t k = 0; k < cnt; ++k) {
                  for (int r = 0; r < 4; ++r) {
                      for (int c = 0; c < 4; ++c) tr[static_cast<std::size_t>(k) * 16U + r * 4 + c] = src[static_cast<std::size_t>(k) * 16U + c * 4 + r];
                  }
              }
-             set_value(st, i, tr.data(), tr.size() * 4U);
+             set_value(st, i, el, tr.data(), tr.size() * 4U);
              ret(s, 0);
          })},
         // SetTexture(handle, texture): remembered per parameter for the R5 device's samplers.
         {"SetTexture", either(ok, [ret](CpuState& s, EffectState& st) {
-             const long i = resolve(st, win64_arg(s, 1), 0);
+             std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
              if (i < 0) return ret(s, kD3dErrInvalidCall);
              st.textures[static_cast<std::size_t>(i)] = win64_arg(s, 2);
              if (st.inst && static_cast<std::size_t>(i) < st.inst->textures.size()) {
