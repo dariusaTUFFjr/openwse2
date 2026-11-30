@@ -1,6 +1,5 @@
 package org.wse2.android
 
-import org.wse2.android.launcher.GameLog
 import org.wse2.android.launcher.UserStorage
 import android.app.Activity
 import android.content.Context
@@ -25,7 +24,6 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.InputDevice
@@ -68,7 +66,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     private val started = AtomicBoolean(false)
     private val finishing = AtomicBoolean(false)
-    private val gameLogCopied = AtomicBoolean(false)
     private val firstFrameShown = AtomicBoolean(false)
     private var hudDimmed = false
     private var showFpsOverlay = false
@@ -414,7 +411,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             } catch (_: Throwable) {
             }
         }
-        copyGameLog()
         // End the isolated `:recomp` process so the next run starts with clean fixed-address maps.
         Process.killProcess(Process.myPid())
     }
@@ -1149,17 +1145,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             } catch (_: Throwable) {
             }
         }
-        copyGameLog()
         setResult(RESULT_OK)
         finish()
-    }
-
-    // Copies rgl_log.txt into the Warband folder once per run, after `nativeFinishReport` has
-    // saved the game's open files. It blocks: the process is killed right after `onDestroy`.
-    private fun copyGameLog() {
-        val tree = intent.getStringExtra(EXTRA_TREE_URI).orEmpty()
-        if (tree.isEmpty() || !gameLogCopied.compareAndSet(false, true)) return
-        Log.i("WseGame", "game log: " + GameLog.copyToFolder(applicationContext, Uri.parse(tree)))
     }
 
     private fun updateHud(text: String) {

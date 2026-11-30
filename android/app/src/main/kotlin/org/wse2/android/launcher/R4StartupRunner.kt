@@ -791,10 +791,14 @@ class R4StartupRunner private constructor(private val app: Application) {
             result == null -> "The game ended unexpectedly (Android may have closed it for memory). " +
                 "Everything translated so far is saved."
             result.startsWith("pass-r5a") -> "Game session finished cleanly ($result)."
+            result.startsWith("exit-process 0") -> "You quit the game from its menu. The session ended normally."
+            result.startsWith("exit-process") ->
+                "The game closed itself with error code ${result.removePrefix("exit-process").trim()}."
             result.startsWith("stopped-r5a") -> "Game closed before the first frame appeared."
             result.startsWith("vulkan-error") -> "Your phone's Vulkan graphics driver could not start. " +
                 "Try switching back to System Vulkan under Advanced -> GPU Driver."
-            lower.contains("pdb") && (lower.contains("missing") || lower.contains("mismatch") || lower.contains("not found")) ->
+            result.startsWith("setup") && lower.contains("pdb") &&
+                (lower.contains("missing") || lower.contains("mismatch") || lower.contains("must be in")) ->
                 "Missing or mismatched mb_warband_wse2_x64.pdb. Copy the matching .pdb file from your " +
                     "WSE2 PC installation into the Warband folder and try again."
             lower.contains("missing_import") -> {

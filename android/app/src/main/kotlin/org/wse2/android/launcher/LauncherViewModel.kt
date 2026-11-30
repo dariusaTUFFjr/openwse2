@@ -422,17 +422,37 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         restoreRglConfig()
         syncSaveMirrorNow(silentIfUnset = true)
         val reportFile = File(app.filesDir, "recomp/r4/report.txt")
-        val text = try {
-            reportFile.takeIf { it.isFile }?.readText() ?: ""
-        } catch (_: Throwable) {
-            ""
-        }
-        val cleanExit = text.lineSequence().lastOrNull { it.startsWith("RESULT ") }
-            ?.removePrefix("RESULT ")
-            ?.startsWith("pass-r5a") == true
-        if (showReportOnCleanExit || !cleanExit) {
-            showR4Report(force = true)
-        }
+        val tree = _installFolder.value.treeUri
+        val recordPgo = _recordPgoProfile.value
+        // The game's log (and a recorded speed profile) go to the Warband folder from here: a game
+        // quit from its own menu ends its process before the game screen can copy anything.
+        Thread({
+            val notes = StringBuilder()
+            if (tree != null) {
+                notes.append("game log: ").append(GameLog.copyToFolder(app, tree)).append('\n')
+                if (recordPgo) {
+                    notes.append("speed profile: ").append(
+                        GameLog.copyProfileToFolder(app, tree)
+                    ).append('\n')
+                }
+            }
+            if (notes.isNotEmpty() && reportFile.isFile) {
+                try {
+                    reportFile.appendText(notes.toString())
+                } catch (_: Throwable) {
+                }
+            }
+            val text = try {
+                reportFile.takeIf { it.isFile }?.readText() ?: ""
+            } catch (_: Throwable) {
+                ""
+            }
+            val result = text.lineSequence().lastOrNull { it.startsWith("RESULT ") }?.removePrefix("RESULT ")
+            val cleanExit = result != null && (result.startsWith("pass-r5a") || result.startsWith("exit-process 0"))
+            mainHandler.post {
+                if (showReportOnCleanExit || !cleanExit) showR4Report(force = true)
+            }
+        }, "wse-run-files").start()
     }
 
     fun setCustomDriverSharedBuffers(enabled: Boolean) {
