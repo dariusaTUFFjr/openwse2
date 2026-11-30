@@ -837,6 +837,15 @@ private fun RglSystemSettingsSection(
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(enableEditMode = v) } }
         )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = "Rendering diagnostics",
+            supporting = "Shows the game's render statistics and lists, in rgl_log.txt, every model " +
+                "the game animates on the CPU. Turn on to help find floating armor, then off again",
+            checked = rgl.showRenderStats,
+            enabled = true,
+            onCheckedChange = { v -> onUpdate { it.copy(showRenderStats = v) } }
+        )
     }
 
     LauncherSectionHeader(title = "Config file")

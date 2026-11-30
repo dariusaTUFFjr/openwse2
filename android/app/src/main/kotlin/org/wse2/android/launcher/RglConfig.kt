@@ -163,6 +163,10 @@ data class RglConfigState(
     // System
     val cheatMode: Boolean = false,
     val enableEditMode: Boolean = false,
+    // [General] bShowRenderStats: the game's render statistics, and a "CPU SKINNING mesh=..."
+    // line in rgl_log.txt for each mesh the game animates on the CPU (the exe logs those only
+    // with this on), for finding which meshes those are.
+    val showRenderStats: Boolean = false,
 
     val ini: RglIni = RglIni()
 ) {
@@ -340,7 +344,8 @@ object RglConfigCodec {
         bool("Input", "bEnableGamepadVibration", { it.enableGamepadVibration }) { s, v -> s.copy(enableGamepadVibration = v) },
 
         bool("General", "bCheatMode", { it.cheatMode }) { s, v -> s.copy(cheatMode = v) },
-        bool("General", "bEditMode", { it.enableEditMode }) { s, v -> s.copy(enableEditMode = v) }
+        bool("General", "bEditMode", { it.enableEditMode }) { s, v -> s.copy(enableEditMode = v) },
+        bool("General", "bShowRenderStats", { it.showRenderStats }) { s, v -> s.copy(showRenderStats = v) }
     )
 
     /** `Section.key` of every key the launcher edits, in the file's own spelling. */
