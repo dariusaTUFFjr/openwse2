@@ -6292,6 +6292,13 @@ void test_d3d9_backend_and_preshader() {
         void upload_texture_level(std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {}
         std::vector<std::uint8_t> last_dds;
         void upload_texture_dds(std::uint64_t, std::span<const std::uint8_t> b) override { last_dds.assign(b.begin(), b.end()); }
+        bool read_surface(std::uint64_t, std::vector<std::uint8_t>& px, std::uint32_t& w, std::uint32_t& h) override {
+            px.clear();
+            for (std::uint8_t i = 0; i < 16; ++i) px.push_back(static_cast<std::uint8_t>(0x10U + i));
+            w = 2;
+            h = 2;
+            return true;
+        }
         void destroy_texture(std::uint64_t) override {}
         void create_surface(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t) override {}
         void destroy_surface(std::uint64_t) override {}
@@ -6466,6 +6473,22 @@ void test_d3d9_backend_and_preshader() {
                    mock.last_dds.size() == 128U + 8U && get(mock.last_dds, 28) == 1,
                "d3dx: a skip past the end keeps a 4x4 top level of a block-compressed file");
         expect(d3d.shim_ns() > 0U, "d3d9: the time inside the shims is counted");
+
+        // GetRenderTargetData copies the target's texels into the system-memory surface, row by
+        // row (WSE2's sky cube probes read their faces back this way).
+        std::uint64_t plain = 0;
+        const bool made = com(s, dev, comi::kIDirect3DDevice9, "CreateOffscreenPlainSurface",
+                              {2, 2, 21, 2, va(&plain), 0}) == 0 && plain != 0;  // A8R8G8B8, SYSTEMMEM
+        const bool read = made && com(s, dev, comi::kIDirect3DDevice9, "GetRenderTargetData", {0x1234, plain}) == 0;
+        alignas(8) std::uint8_t lr[16] = {};
+        const bool locked = made && com(s, plain, comi::kIDirect3DSurface9, "LockRect", {va(lr), 0, 0}) == 0;
+        std::uint64_t bits = 0;
+        std::int32_t pitch = 0;
+        std::memcpy(&pitch, lr, 4);
+        std::memcpy(&bits, lr + 8, 8);
+        const auto* px = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(bits));
+        expect(read && locked && bits != 0 && pitch == 8 && px[0] == 0x10 && px[7] == 0x17 && px[8] == 0x18 && px[15] == 0x1F,
+               "d3d9: GetRenderTargetData copies the render target's texels into the surface");
     }
 
     // 4. Live shim::D3d9 with attached D3d9Backend + capture -> D3d9CaptureReplayer round-trip.

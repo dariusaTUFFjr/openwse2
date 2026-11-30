@@ -235,6 +235,18 @@ public:
                                 std::uint32_t fmt, std::uint32_t usage,
                                 std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level) = 0;
     virtual void destroy_surface(std::uint64_t id) = 0;
+    // GetRenderTargetData: the texels of render-target surface `id` (a standalone target, or one
+    // level/face of a render-target texture) as the D3D9 format lays them out in memory
+    // (A8R8G8B8/X8R8G8B8: B G R A bytes; A16B16G16R16F: R G B A halves), rows packed. Waits for
+    // the GPU. False when the backend cannot (the default) or the surface was never drawn.
+    virtual bool read_surface(std::uint64_t id, std::vector<std::uint8_t>& texels, std::uint32_t& width,
+                              std::uint32_t& height) {
+        (void)id;
+        (void)texels;
+        (void)width;
+        (void)height;
+        return false;
+    }
 
     virtual void create_vertex_decl(std::uint64_t id, std::span<const D3d9VertexElement> elems) = 0;
     virtual void destroy_vertex_decl(std::uint64_t id) = 0;

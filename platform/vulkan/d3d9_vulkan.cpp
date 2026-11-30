@@ -6735,6 +6735,89 @@ void VulkanD3d9Backend::destroy_texture(std::uint64_t id) {
     impl_->textures.erase(it);
 }
 
+// WSE2 renders its sky into cube faces and reads them back (GetRenderTargetData) to light the
+// scene and fill its reflection cube; without the texels it logged "SKY CUBE probe ... too dark
+// to read" and metal (helmets) reflected black.
+bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>& texels, std::uint32_t& width,
+                                     std::uint32_t& height) {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    if (!impl_->gpu_ready) return false;
+    const auto sit = impl_->surfaces.find(id);
+    if (sit == impl_->surfaces.end() || sit->second.depth) return false;
+    Impl::SurfaceObj& s = sit->second;
+    VkImage img = VK_NULL_HANDLE;
+    VkImageLayout* layout = nullptr;
+    VkFormat fmt = VK_FORMAT_UNDEFINED;
+    std::uint32_t layer = 0U, level = 0U;
+    if (s.img != VK_NULL_HANDLE) {
+        img = s.img;
+        layout = &s.layout;
+        fmt = s.vk_fmt;
+    } else {
+        const auto tit = impl_->textures.find(s.parent_tex);
+        if (tit == impl_->textures.end() || tit->second.img == VK_NULL_HANDLE) return false;
+        img = tit->second.img;
+        layout = &tit->second.layout;
+        fmt = tit->second.vk_fmt;
+        layer = s.face;
+        level = s.level;
+    }
+    if (*layout == VK_IMAGE_LAYOUT_UNDEFINED) return false;  // never drawn into
+    std::uint32_t texel = 0U;
+    bool swap_rb = false;
+    switch (fmt) {
+        case VK_FORMAT_B8G8R8A8_UNORM: texel = 4U; break;
+        case VK_FORMAT_R8G8B8A8_UNORM: texel = 4U; swap_rb = true; break;
+        case VK_FORMAT_R16G16B16A16_SFLOAT: texel = 8U; break;
+        default: return false;
+    }
+    const std::uint32_t w = std::max<std::uint32_t>(1U, s.width), hgt = std::max<std::uint32_t>(1U, s.height);
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * hgt * texel;
+    if (!impl_->ensure_readback(bytes, &impl_->last_error)) return false;
+    impl_->flush_pending_draw();
+    const VkCommandBuffer cmd = impl_->begin_upload_locked(true);  // outside the render pass, in order
+    if (cmd == VK_NULL_HANDLE) return false;
+    VkImageMemoryBarrier bar{};
+    bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    bar.oldLayout = *layout;
+    bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bar.image = img;
+    bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1U, layer, 1U};
+    bar.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    bar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U,
+                                   nullptr, 0U, nullptr, 1U, &bar);
+    VkBufferImageCopy cpy{};
+    cpy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1U};
+    cpy.imageExtent = {w, hgt, 1U};
+    impl_->vk.cmd_copy_image_to_buffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->readback_buf, 1U, &cpy);
+    bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    bar.newLayout = *layout;
+    bar.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    bar.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0U, 0U,
+                                   nullptr, 0U, nullptr, 1U, &bar);
+    VkMemoryBarrier hb{};
+    hb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0U, 1U, &hb, 0U,
+                                   nullptr, 0U, nullptr);
+    if (!impl_->submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, true)) return false;
+    impl_->alloc.invalidate(impl_->readback_mem, 0U, bytes);
+    const auto* src = static_cast<const std::uint8_t*>(impl_->readback_mem.mapped);
+    if (src == nullptr) return false;
+    texels.assign(src, src + static_cast<std::size_t>(bytes));
+    if (swap_rb) {
+        for (std::size_t i = 0; i + 3U < texels.size(); i += 4U) std::swap(texels[i], texels[i + 2U]);
+    }
+    width = w;
+    height = hgt;
+    return true;
+}
+
 void VulkanD3d9Backend::create_surface(std::uint64_t id, std::uint32_t width, std::uint32_t height,
                                        std::uint32_t fmt, std::uint32_t usage,
                                        std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level) {

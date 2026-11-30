@@ -1666,7 +1666,26 @@ inline void D3d9::build_vtables() {
         {"CreateDepthStencilSurface", [this, ret](CpuState& s, Obj&, std::uint64_t self) { ret(s, plain_surface(s, self, 7, 2)); }},
         // CreateOffscreenPlainSurface(w, h, fmt, pool, pp, sh)
         {"CreateOffscreenPlainSurface", [this, ret](CpuState& s, Obj&, std::uint64_t self) { ret(s, plain_surface(s, self, 5, 0)); }},
-        {"GetRenderTargetData", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
+        // GetRenderTargetData(render target, system-memory surface): the target's texels, row by
+        // row into the destination's pitch (WSE2's sky cube probes read their faces back).
+        {"GetRenderTargetData", [this, ret](CpuState& s, Obj&, std::uint64_t) {
+             Obj* dst = obj(win64_arg(s, 2));
+             if (dst == nullptr) return ret(s, kD3dErrInvalidCall);
+             std::vector<std::uint8_t> px;
+             std::uint32_t w = 0, h = 0;
+             if (backend != nullptr && backend->read_surface(win64_arg(s, 1), px, w, h) && w != 0U && h != 0U) {
+                 if (std::vector<std::uint8_t>* mem = surface_memory(*dst); mem != nullptr && !mem->empty()) {
+                     const std::size_t src_pitch = px.size() / h;
+                     const std::size_t dst_pitch = pitch_of(dst->desc.format, dst->desc.width);
+                     const std::size_t rows = std::min<std::size_t>(h, dst_pitch == 0 ? 0 : mem->size() / dst_pitch);
+                     const std::size_t row = std::min(src_pitch, dst_pitch);
+                     for (std::size_t y = 0; y < rows; ++y) {
+                         std::memcpy(mem->data() + y * dst_pitch, px.data() + y * src_pitch, row);
+                     }
+                 }
+             }
+             ret(s, 0);
+         }},
         {"GetFrontBufferData", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
         // GetRenderTarget / GetDepthStencilSurface: the surfaces currently set (games save and restore them).
         {"GetRenderTarget", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
