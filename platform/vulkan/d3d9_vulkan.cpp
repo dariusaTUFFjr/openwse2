@@ -36,6 +36,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <time.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -965,6 +966,17 @@ struct RenderPassKeyHash {
     }
 };
 
+// The calling thread's CPU time in ms (<0 where the platform has no per-thread clock here).
+double thread_cpu_ms_now() noexcept {
+#if defined(__unix__) || defined(__APPLE__)
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1.0;
+    return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1e6;
+#else
+    return -1.0;
+#endif
+}
+
 }  // namespace
 
 struct VulkanD3d9Backend::Impl {
@@ -1023,7 +1035,16 @@ struct VulkanD3d9Backend::Impl {
     struct RetiredBuf {
         VkBuffer buf = VK_NULL_HANDLE;
         MemAlloc mem{};
+        // A texture's image and view, freed with the slot like a buffer (`retire_texture_image_locked`).
+        VkImage img = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
     };
+    void free_retired_one(RetiredBuf& rb) noexcept {
+        if (rb.view != VK_NULL_HANDLE) vk.destroy_image_view(h.device, rb.view, nullptr);
+        if (rb.img != VK_NULL_HANDLE) vk.destroy_image(h.device, rb.img, nullptr);
+        if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
+        alloc.free(rb.mem);
+    }
     std::vector<RetiredBuf> retired_bufs;
 
     // Frames in flight. `frame_cmd`, `frame_fence`, `up_cmd`, `ubo_ring`, `dyn_geom_ring`,
@@ -1081,6 +1102,20 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t etc2_textures = 0, etc2_cached = 0, etc2_transcode_ns = 0;
     std::uint64_t etc2_cache_read_failures = 0, etc2_cache_write_failures = 0;
     std::uint64_t rgba8_fallbacks = 0, level_rgba8_fallbacks = 0;
+    // Time inside the draw calls (`DrawStats::draw_ns`). Atomic: it starts before the API lock is
+    // taken, so the wait for it counts, and ends after the lock is let go.
+    std::atomic<std::uint64_t> draw_ns{0};
+    struct DrawTimer {
+        std::atomic<std::uint64_t>& out;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~DrawTimer() {
+            out.fetch_add(static_cast<std::uint64_t>(
+                              std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                          std::memory_order_relaxed);
+        }
+    };
+    double last_present_end_tcpu_ms = -1.0;  // the presenting thread's CPU time when present() last ended
+    double reported_thread_cpu_ms = -1.0;
     struct TexTimer {
         Impl& impl;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
@@ -1177,6 +1212,7 @@ struct VulkanD3d9Backend::Impl {
         VkImage img = VK_NULL_HANDLE;
         MemAlloc mem{};
         VkImageView view = VK_NULL_HANDLE;
+        std::uint64_t view_uid = 0;  // names `view` in sampler set keys; never reused (`next_view_uid`)
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         std::uint64_t last_used_frame = 0;  // the frame whose draws last sampled it
         bool render_target = false;  // created with D3DUSAGE_RENDERTARGET: drawn into, then sampled
@@ -1296,6 +1332,10 @@ struct VulkanD3d9Backend::Impl {
     } last_sampler_set;
 
     VulkanD3d9Backend::DrawStats draw_stats{};
+    // Texture view names for sampler set keys (1-3: the dummy views).
+    std::uint64_t next_view_uid = 16U;
+    std::uint32_t retired_views_since_reset = 0U;
+    static constexpr std::uint32_t kRetiredViewsPerPoolReset = 4096U;
     std::uint64_t etc2_cache_bytes = 0U;  // size of texture_cache_dir as last measured + this run's writes
 
     void reset_bound_state() noexcept {
@@ -2583,10 +2623,7 @@ struct VulkanD3d9Backend::Impl {
             save_pipeline_cache();
             stash_slot();
             for (FrameSlot& s : slots) {
-                for (RetiredBuf& rb : s.retired) {
-                    if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
-                    alloc.free(rb.mem);
-                }
+                for (RetiredBuf& rb : s.retired) free_retired_one(rb);
                 s.retired.clear();
                 s.in_flight = false;
             }
@@ -2739,10 +2776,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     void free_retired() noexcept {
-        for (RetiredBuf& rb : retired_bufs) {
-            if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
-            alloc.free(rb.mem);
-        }
+        for (RetiredBuf& rb : retired_bufs) free_retired_one(rb);
         retired_bufs.clear();
     }
 
@@ -2925,10 +2959,7 @@ struct VulkanD3d9Backend::Impl {
                 completed_frame = std::max(completed_frame, s.fence_frame);
                 completed_serial = std::max(completed_serial, s.fence_serial);
             }
-            for (RetiredBuf& rb : s.retired) {
-                if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
-                alloc.free(rb.mem);
-            }
+            for (RetiredBuf& rb : s.retired) free_retired_one(rb);
             s.retired.clear();
         }
         wait_current_slot();
@@ -2984,11 +3015,36 @@ struct VulkanD3d9Backend::Impl {
         }
         return up_cmd;
     }
-    // Replacing an existing image: queued frames may still sample it, and cached sampler sets
-    // name its view.
+    // Replacing or releasing an existing image: queued frames may still sample it. A sampled
+    // texture's image goes with this frame's retired objects, freed once the slot's fence has
+    // signaled, and no cached sampler set can match it again (their keys hold `view_uid`, not the
+    // view handle a new view could reuse). This used to wait for the GPU to go idle and drop every
+    // cached sampler set: with on-demand textures the game swaps thousands of stand-ins for the
+    // real ones, so each swap stalled the frame. The sets that named a retired view stay in their
+    // pool until the pools are reset, every `kRetiredViewsPerPoolReset` views.
     void retire_texture_image_locked(TextureObj& t) {
         if (t.img == VK_NULL_HANDLE) return;
+        if (!t.render_target) {
+            RetiredBuf rb{};
+            rb.mem = t.mem;
+            rb.img = t.img;
+            rb.view = t.view;
+            retired_bufs.push_back(rb);
+            t.img = VK_NULL_HANDLE;
+            t.view = VK_NULL_HANDLE;
+            t.mem = {};
+            t.view_uid = 0U;
+            t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ++draw_cache_gen;
+            if (++retired_views_since_reset < kRetiredViewsPerPoolReset) return;
+            retired_views_since_reset = 0U;
+            wait_all_locked();
+            sampler_set_cache.clear();
+            for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
+            return;
+        }
         wait_all_locked();
+        retired_views_since_reset = 0U;
         sampler_set_cache.clear();
         ++draw_cache_gen;
         for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
@@ -3054,6 +3110,7 @@ struct VulkanD3d9Backend::Impl {
 
     void destroy_texture_gpu(TextureObj& t) noexcept {
         ++draw_cache_gen;
+        t.view_uid = 0U;
         if (t.view != VK_NULL_HANDLE) {
             vk.destroy_image_view(h.device, t.view, nullptr);
             t.view = VK_NULL_HANDLE;
@@ -4965,6 +5022,7 @@ void main() {
         for (std::uint32_t i = 0; i < sampler_binding_count; ++i) {
             const int need_dim = ps.samplers[i] != 0 ? ps.samplers[i] : vs.samplers[i];
             VkImageView view = (need_dim == 3) ? dummy_cube.view : (need_dim == 4) ? dummy_3d.view : dummy_2d.view;
+            std::uint64_t view_uid = (need_dim == 3) ? 1U : (need_dim == 4) ? 2U : 3U;
             VkSampler smp = default_sampler;
             if (need_dim != 0 && st.textures[i] != 0) {
                 const auto tit = textures.find(st.textures[i]);
@@ -4973,16 +5031,18 @@ void main() {
                     const bool kind_match = (need_dim == 3 && tit->second.kind == 1) ||
                                             (need_dim == 4 && tit->second.kind == 2) ||
                                             (need_dim != 3 && need_dim != 4 && tit->second.kind == 0);
-                    if (kind_match) view = tit->second.view;
+                    if (kind_match) {
+                        view = tit->second.view;
+                        view_uid = tit->second.view_uid;
+                    }
                 }
                 smp = get_sampler(st.samplers[i]);
                 if (smp == VK_NULL_HANDLE) smp = default_sampler;
             }
             infos[i] = {smp, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            std::uint64_t vh = 0, sh = 0;
-            std::memcpy(&vh, &view, sizeof(view));
+            std::uint64_t sh = 0;
             std::memcpy(&sh, &smp, sizeof(smp));
-            key.views[i] = vh;
+            key.views[i] = view_uid;
             key.samplers[i] = sh;
         }
         if (const auto it = sampler_set_cache.find(key); it != sampler_set_cache.end()) return it->second;
@@ -5153,6 +5213,7 @@ void main() {
             destroy_texture_gpu(t);
             return false;
         }
+        t.view_uid = ++next_view_uid;
         ++draw_cache_gen;
         t.vk_fmt = fmt;
         t.is_bc = false;
@@ -5583,6 +5644,7 @@ void main() {
             destroy_texture_gpu(t);
             return false;
         }
+        t.view_uid = ++next_view_uid;
         ++draw_cache_gen;
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         return true;
@@ -6358,17 +6420,34 @@ void VulkanD3d9Backend::upload_texture_level(std::uint64_t id, std::uint32_t fac
 }
 
 void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std::uint8_t> dds_bytes) {
-    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
-    const Impl::TexTimer timer{*impl_};
-    impl_->tex_bytes += dds_bytes.size();
-    if (!impl_->initialized || dds_bytes.empty()) return;
-    const auto it = impl_->textures.find(id);
-    if (it == impl_->textures.end()) return;
+    // Parsing and the ETC2 work (a cache read, or a transcode and its cache write) run outside the
+    // API lock, from settings read under it: an on-demand texture arrives on the game's loading
+    // thread while a frame is drawn, and a transcode under the lock held up every draw call.
+    const auto t_start = std::chrono::steady_clock::now();
+    bool prefer_bc = false, bc_supported = false, prefer_etc2 = false, etc2_supported = false, simulate_etc2 = false;
+    std::uint32_t max_texture_size = 0U;
+    unsigned etc2_threads = 0U;
+    std::string cache_dir;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+        impl_->tex_bytes += dds_bytes.size();
+        if (!impl_->initialized || dds_bytes.empty()) return;
+        if (impl_->textures.find(id) == impl_->textures.end()) return;
+        prefer_bc = impl_->config.prefer_bc_compression;
+        bc_supported = impl_->report.texture_compression_bc;
+        prefer_etc2 = impl_->config.prefer_etc2;
+        etc2_supported = impl_->report.texture_compression_etc2;
+        simulate_etc2 = impl_->config.simulate_etc2;
+        max_texture_size = impl_->config.max_texture_size;
+        etc2_threads = impl_->config.etc2_threads;
+        cache_dir = impl_->config.texture_cache_dir;
+    }
 
     wse::asset::DdsImageView view;
     const auto byte_span = std::span<const std::byte>(reinterpret_cast<const std::byte*>(dds_bytes.data()), dds_bytes.size());
     std::string dds_err;
     if (!wse::asset::parse_dds(byte_span, view, &dds_err) || view.mip_count == 0U || view.face_count == 0U) {
+        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
         impl_->last_error = "parse_dds failed: " + dds_err;
         return;
     }
@@ -6376,35 +6455,24 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     const int kind = (view.is_cubemap && view.face_count >= 6U) ? 1 : 0;
     const std::uint32_t layers = (kind == 1) ? 6U : 1U;
     const VkFormat bc_fmt = dds_bc_to_vk(view.format);
-    const bool use_bc = impl_->config.prefer_bc_compression && impl_->report.texture_compression_bc &&
-                        bc_fmt != VK_FORMAT_UNDEFINED;
+    const bool use_bc = prefer_bc && bc_supported && bc_fmt != VK_FORMAT_UNDEFINED;
 
     // Optional P10.7 mip cap when decoding to RGBA8 or transcoding to ETC2.
-    std::uint32_t first_mip = use_bc ? 0U
-                                     : wse::asset::first_mip_for_cap(view.width, view.height, view.mip_count,
-                                                                     impl_->config.max_texture_size);
-
-    Impl::TextureObj& t = it->second;
-    if (impl_->gpu_ready) impl_->retire_texture_image_locked(t);  // a new image replaces one queued frames may sample
+    std::uint32_t first_mip = use_bc ? 0U : wse::asset::first_mip_for_cap(view.width, view.height, view.mip_count, max_texture_size);
     std::uint32_t out_w = std::max<std::uint32_t>(1U, view.width >> first_mip);
     std::uint32_t out_h = std::max<std::uint32_t>(1U, view.height >> first_mip);
     std::uint32_t out_levels = view.mip_count - first_mip;
 
-    std::vector<std::uint8_t> packed;
-    std::vector<VkBufferImageCopy> copies;
-    std::vector<std::uint8_t> rgba_tmp;
-    bool used_etc2 = false;
-
-    const bool want_etc2 = !use_bc &&
-                           ((impl_->config.prefer_etc2 && impl_->report.texture_compression_etc2) ||
-                            impl_->config.simulate_etc2);
+    const bool want_etc2 = !use_bc && ((prefer_etc2 && etc2_supported) || simulate_etc2);
+    wse::asset::etc2::Image etc_img;
+    bool from_cache = false;
+    std::uint64_t transcode_ns = 0U, cache_written = 0U;
+    std::uint32_t cache_read_failures = 0U, cache_write_failures = 0U;
     if (want_etc2) {
-        wse::asset::etc2::Image etc_img;
-        bool from_cache = false;
-        std::filesystem::path cache_path;
-        if (!impl_->config.texture_cache_dir.empty()) {
-            namespace fs = std::filesystem;
-            cache_path = fs::path(impl_->config.texture_cache_dir) / wse::asset::cache_key(dds_bytes, first_mip);
+        namespace fs = std::filesystem;
+        fs::path cache_path;
+        if (!cache_dir.empty()) {
+            cache_path = fs::path(cache_dir) / wse::asset::cache_key(dds_bytes, first_mip);
             std::error_code ec;
             if (fs::is_regular_file(cache_path, ec)) {
                 std::vector<std::uint8_t> cached_bytes;
@@ -6416,13 +6484,12 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
                     if (sz > 0) {
                         in.seekg(0, std::ios::beg);
                         cached_bytes.resize(static_cast<std::size_t>(sz));
-                        read_ok = static_cast<bool>(
-                            in.read(reinterpret_cast<char*>(cached_bytes.data()), sz));
+                        read_ok = static_cast<bool>(in.read(reinterpret_cast<char*>(cached_bytes.data()), sz));
                     }
                 }
                 std::string cache_err;
-                if (read_ok && wse::asset::decode(cached_bytes, etc_img, &cache_err) &&
-                    etc_img.faces >= layers && etc_img.levels == out_levels &&
+                if (read_ok && wse::asset::decode(cached_bytes, etc_img, &cache_err) && etc_img.faces >= layers &&
+                    etc_img.levels == out_levels &&
                     etc_img.data.size() == static_cast<std::size_t>(etc_img.faces) * etc_img.levels) {
                     from_cache = true;
                     // LRU age: refresh the time of a file used again, at most once a day (a
@@ -6430,47 +6497,42 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
                     std::error_code touch_ec;
                     const auto now = fs::file_time_type::clock::now();
                     const auto mt = fs::last_write_time(cache_path, touch_ec);
-                    if (!touch_ec && now - mt > std::chrono::hours(24)) {
-                        fs::last_write_time(cache_path, now, touch_ec);
-                    }
+                    if (!touch_ec && now - mt > std::chrono::hours(24)) fs::last_write_time(cache_path, now, touch_ec);
                 } else {
-                    ++impl_->etc2_cache_read_failures;
+                    ++cache_read_failures;
                     etc_img = {};
                     fs::remove(cache_path, ec);
                 }
             }
         }
-
         if (!from_cache) {
-            unsigned threads = impl_->config.etc2_threads;
+            unsigned threads = etc2_threads;
             if (threads == 0U) {
                 const unsigned hc = std::thread::hardware_concurrency();
                 threads = (hc > 0U) ? std::min(4U, hc) : 1U;
             }
             std::string etc_err;
             const auto t0 = std::chrono::steady_clock::now();
-            const bool transcode_ok =
-                wse::asset::etc2::transcode_dds(view, first_mip, etc_img, &etc_err, threads);
-            impl_->etc2_transcode_ns += static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - t0)
-                    .count());
+            const bool transcode_ok = wse::asset::etc2::transcode_dds(view, first_mip, etc_img, &etc_err, threads);
+            transcode_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
             if (!transcode_ok || etc_img.faces < layers || etc_img.levels != out_levels ||
                 etc_img.data.size() != static_cast<std::size_t>(etc_img.faces) * etc_img.levels) {
                 etc_img = {};
             } else if (!cache_path.empty()) {
-                namespace fs = std::filesystem;
                 const std::vector<std::uint8_t> encoded = wse::asset::encode(etc_img);
                 bool write_ok = false;
                 if (!encoded.empty()) {
                     std::error_code ec;
                     fs::create_directories(cache_path.parent_path(), ec);
-                    const fs::path tmp_path = fs::path(cache_path.string() + ".tmp");
+                    // Two threads can write the same file now that this runs outside the lock.
+                    const fs::path tmp_path = fs::path(cache_path.string() + "." +
+                                                       std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) +
+                                                       ".tmp");
                     {
                         std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
                         if (out) {
-                            out.write(reinterpret_cast<const char*>(encoded.data()),
-                                      static_cast<std::streamsize>(encoded.size()));
+                            out.write(reinterpret_cast<const char*>(encoded.data()), static_cast<std::streamsize>(encoded.size()));
                             out.flush();
                             write_ok = static_cast<bool>(out);
                         }
@@ -6485,22 +6547,40 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
                         fs::remove(tmp_path, ec);
                     }
                 }
-                if (!write_ok) {
-                    ++impl_->etc2_cache_write_failures;
-                } else if (impl_->config.max_texture_cache_bytes > 0U) {
-                    // Count what this run adds; walk the directory (under the API lock) only when
-                    // the cap is actually passed, not every few writes.
-                    impl_->etc2_cache_bytes += encoded.size();
-                    if (impl_->etc2_cache_bytes > impl_->config.max_texture_cache_bytes) {
-                        impl_->etc2_cache_bytes =
-                            wse::asset::prune_texture_cache_lru(impl_->config.texture_cache_dir,
-                                                                impl_->config.max_texture_cache_bytes)
-                                .remaining_bytes;
-                    }
-                }
+                if (write_ok) cache_written = encoded.size();
+                else ++cache_write_failures;
             }
         }
+    }
 
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    const Impl::TexTimer timer{*impl_, t_start};
+    impl_->etc2_transcode_ns += transcode_ns;
+    impl_->etc2_cache_read_failures += cache_read_failures;
+    impl_->etc2_cache_write_failures += cache_write_failures;
+    if (cache_written != 0U && impl_->config.max_texture_cache_bytes > 0U) {
+        // Count what this run adds; walk the directory (under the API lock) only when the cap is
+        // actually passed, not every few writes.
+        impl_->etc2_cache_bytes += cache_written;
+        if (impl_->etc2_cache_bytes > impl_->config.max_texture_cache_bytes) {
+            impl_->etc2_cache_bytes =
+                wse::asset::prune_texture_cache_lru(impl_->config.texture_cache_dir, impl_->config.max_texture_cache_bytes)
+                    .remaining_bytes;
+        }
+    }
+    if (!impl_->initialized) return;
+    const auto it = impl_->textures.find(id);
+    if (it == impl_->textures.end()) return;  // released while it was prepared
+
+    Impl::TextureObj& t = it->second;
+    if (impl_->gpu_ready) impl_->retire_texture_image_locked(t);  // a new image replaces one queued frames may sample
+
+    std::vector<std::uint8_t> packed;
+    std::vector<VkBufferImageCopy> copies;
+    std::vector<std::uint8_t> rgba_tmp;
+    bool used_etc2 = false;
+
+    if (want_etc2) {
         if (!etc_img.data.empty()) {
             const VkFormat etc2_vk_fmt = impl_->config.simulate_etc2
                                              ? VK_FORMAT_R8G8B8A8_UNORM
@@ -6864,6 +6944,7 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
                                      std::uint32_t start_index, std::uint32_t prim_count) {
     (void)min_v;
     (void)num_v;
+    const Impl::DrawTimer draw_timer{impl_->draw_ns};
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     const std::uint32_t index_count = vertex_count_for_prims(prim_type, prim_count);
     if (!impl_->gpu_ready || index_count == 0U || state.indices == 0U) return;
@@ -6913,6 +6994,7 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
 
 void VulkanD3d9Backend::draw_primitive(const D3d9DrawState& state, std::uint32_t prim_type,
                                        std::uint32_t start_vertex, std::uint32_t prim_count) {
+    const Impl::DrawTimer draw_timer{impl_->draw_ns};
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     const std::uint32_t vert_count = vertex_count_for_prims(prim_type, prim_count);
     if (!impl_->gpu_ready || vert_count == 0U) return;
@@ -6927,6 +7009,7 @@ void VulkanD3d9Backend::draw_primitive(const D3d9DrawState& state, std::uint32_t
 bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
                                 std::uint32_t* out_width, std::uint32_t* out_height) {
     const auto present_enter = std::chrono::steady_clock::now();
+    const double tcpu_enter = thread_cpu_ms_now();
     std::uint64_t cb_frame = 0;
     double cb_inst_fps = 0.0;
     double cb_avg_fps = 0.0;
@@ -7048,6 +7131,9 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
                 impl_->reported_cpu_ms =
                     std::max(0.0, std::chrono::duration<double, std::milli>(present_enter - impl_->last_present_end_tp)
                                       .count());
+                if (tcpu_enter >= 0.0 && impl_->last_present_end_tcpu_ms >= 0.0) {
+                    impl_->reported_thread_cpu_ms = std::max(0.0, tcpu_enter - impl_->last_present_end_tcpu_ms);
+                }
             }
             double frame_ms = 0.0;
             bool have_frame_ms = false;
@@ -7107,6 +7193,7 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             fire_cb = static_cast<bool>(impl_->config.on_frame_presented);
         }
         impl_->last_present_end_tp = std::chrono::steady_clock::now();
+        impl_->last_present_end_tcpu_ms = thread_cpu_ms_now();
         impl_->has_last_present_end = true;
     }
 
@@ -7186,12 +7273,15 @@ VulkanD3d9Backend::FrameTimings VulkanD3d9Backend::last_frame_timings() const no
     ft.gpu_busy_ms = impl_->reported_gpu_busy_ms;
     ft.output_width = impl_->last_output_w;
     ft.output_height = impl_->last_output_h;
+    ft.thread_cpu_ms = impl_->reported_thread_cpu_ms;
     return ft;
 }
 
 VulkanD3d9Backend::DrawStats VulkanD3d9Backend::draw_stats() const noexcept {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
-    return impl_->draw_stats;
+    DrawStats ds = impl_->draw_stats;
+    ds.draw_ns = impl_->draw_ns.load(std::memory_order_relaxed);
+    return ds;
 }
 
 VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept {

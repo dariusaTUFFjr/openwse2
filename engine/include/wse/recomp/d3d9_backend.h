@@ -358,6 +358,11 @@ struct D3d9EffectInstance {
         std::uint64_t shader_id = 0;
         d3d9sh::Ctab ctab;
         d3d9sh::Preshader preshader;
+        // The effect parameter of each `ctab` / `preshader.ctab` entry (-1: none), found once
+        // here: `commit` runs for every draw, and finding them by name there cost a string compare
+        // per parameter per entry per draw.
+        std::vector<int> params;
+        std::vector<int> pre_params;
     };
     struct PassCompiled {
         PassShader vs;
@@ -398,6 +403,10 @@ struct D3d9EffectInstance {
             ps.shader_id = ++next_shader_id;
             (void)d3d9sh::parse_ctab(code, ps.ctab);
             (void)d3d9sh::parse_preshader(code, ps.preshader);
+            ps.params.reserve(ps.ctab.entries.size());
+            for (const d3d9sh::CtabEntry& e : ps.ctab.entries) ps.params.push_back(find_param(e.name));
+            ps.pre_params.reserve(ps.preshader.ctab.entries.size());
+            for (const d3d9sh::CtabEntry& e : ps.preshader.ctab.entries) ps.pre_params.push_back(find_param(e.name));
             backend.create_shader(ps.shader_id, is_pixel, code);
             cache.emplace(key, ps);
             return ps;
@@ -443,9 +452,11 @@ struct D3d9EffectInstance {
         if (pass.vs.shader_id != 0) draw_state.vs = pass.vs.shader_id;
         if (pass.ps.shader_id != 0) draw_state.ps = pass.ps.shader_id;
 
-        auto bind_ctab = [&](const d3d9sh::Ctab& ctab, D3d9StageConstants& sc, bool bind_samplers) {
-            for (const d3d9sh::CtabEntry& e : ctab.entries) {
-                const int pi = find_param(e.name);
+        auto bind_ctab = [&](const d3d9sh::Ctab& ctab, const std::vector<int>& params, D3d9StageConstants& sc,
+                             bool bind_samplers) {
+            for (std::size_t ei = 0; ei < ctab.entries.size(); ++ei) {
+                const d3d9sh::CtabEntry& e = ctab.entries[ei];
+                const int pi = ei < params.size() ? params[ei] : find_param(e.name);
                 if (e.reg_set == 3U) {
                     if (bind_samplers && pi >= 0 && e.reg_index < 16U) {
                         const fx::ResolvedSampler& rs = samplers[static_cast<std::size_t>(pi)];
@@ -469,10 +480,10 @@ struct D3d9EffectInstance {
 
         auto apply_stage = [&](const PassShader& sh, D3d9StageConstants& sc) {
             if (sh.shader_id == 0) return;
-            bind_ctab(sh.ctab, sc, true);
+            bind_ctab(sh.ctab, sh.params, sc, true);
             if (!sh.preshader.empty()) {
                 D3d9StageConstants pin;
-                bind_ctab(sh.preshader.ctab, pin, false);
+                bind_ctab(sh.preshader.ctab, sh.pre_params, pin, false);
                 d3d9sh::eval_preshader(sh.preshader, pin.c, sc.c, sc.i, sc.b);
             }
         };

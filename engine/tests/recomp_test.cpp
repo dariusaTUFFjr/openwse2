@@ -6255,7 +6255,8 @@ void test_d3d9_backend_and_preshader() {
         void destroy_buffer(std::uint64_t id) override { bufs.erase(id); }
         void create_texture(std::uint64_t, int, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override {}
         void upload_texture_level(std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {}
-        void upload_texture_dds(std::uint64_t, std::span<const std::uint8_t>) override {}
+        std::vector<std::uint8_t> last_dds;
+        void upload_texture_dds(std::uint64_t, std::span<const std::uint8_t> b) override { last_dds.assign(b.begin(), b.end()); }
         void destroy_texture(std::uint64_t) override {}
         void create_surface(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t) override {}
         void destroy_surface(std::uint64_t) override {}
@@ -6333,6 +6334,87 @@ void test_d3d9_backend_and_preshader() {
                    std::fabs(ds.vs_const.c[12] + 1.0F) < 1e-5F && std::fabs(ds.vs_const.c[14] - 0.5F) < 1e-5F &&
                    std::fabs(ds.vs_const.c[40] - 11.0F) < 1e-5F && ds.vs_const.b[0] == 1,
                "d3d9 effect instance: packs SetMatrixTranspose into c0..c3 and evaluates PRES into c10/b0");
+    }
+
+    // 3b. D3DX_SKIP_DDS_MIP_LEVELS in the MipFilter argument (WSE2 asks for 7 for an on-demand
+    // texture's stand-in): the texture is the file without its top levels, the backend gets that
+    // file, and pSrcInfo still describes the file as it is.
+    {
+        using d3d_test::com;
+        using u32_test::call;
+        namespace d3s = wse::recomp::shim;
+        Runtime rt;
+        d3s::D3d9 d3d(rt);
+        MockBackend mock;
+        d3d.backend = &mock;
+        (void)d3d.install();
+        GuestStack stack(256 * 1024);
+        CpuState s;
+        stack.prepare(s);
+        rt.attach(s);
+        auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+        auto put = [](std::vector<std::uint8_t>& b, std::size_t off, std::uint32_t v) { std::memcpy(b.data() + off, &v, 4); };
+        auto get = [](const std::vector<std::uint8_t>& b, std::size_t off) {
+            std::uint32_t v = 0;
+            if (off + 4 <= b.size()) std::memcpy(&v, b.data() + off, 4);
+            return v;
+        };
+        const std::uint64_t d9 = call(rt, s, "d3d9.dll", "Direct3DCreate9", {32});
+        alignas(8) std::uint8_t pp[64] = {};
+        const std::uint32_t pw = 320, ph = 240;
+        std::memcpy(pp, &pw, 4);
+        std::memcpy(pp + 4, &ph, 4);
+        std::uint64_t dev = 0;
+        (void)com(s, d9, comi::kIDirect3D9, "CreateDevice", {0, 1, 0, 0x40, va(pp), va(&dev)});
+
+        // 32x32 DXT1 with 4 levels: 512 + 128 + 32 + 8 bytes, each level filled with 0x10 + level.
+        std::vector<std::uint8_t> dds(128 + 680, 0);
+        std::memcpy(dds.data(), "DDS ", 4);
+        put(dds, 4, 124);
+        put(dds, 8, 0x1U | 0x2U | 0x4U | 0x1000U | 0x20000U | 0x80000U);  // CAPS HEIGHT WIDTH PIXELFORMAT MIPMAPCOUNT LINEARSIZE
+        put(dds, 12, 32);
+        put(dds, 16, 32);
+        put(dds, 20, 512);
+        put(dds, 28, 4);
+        put(dds, 76, 32);
+        put(dds, 80, 4);
+        put(dds, 84, 0x31545844U);  // DXT1
+        put(dds, 108, 0x401008U);
+        std::memset(dds.data() + 128, 0x10, 512);
+        std::memset(dds.data() + 640, 0x11, 128);
+        std::memset(dds.data() + 768, 0x12, 32);
+        std::memset(dds.data() + 800, 0x13, 8);
+
+        auto load = [&](std::uint64_t mip_filter, std::uint32_t* info) {
+            std::uint64_t tex = 0;
+            const std::uint64_t hr = call(rt, s, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemoryEx",
+                                          {dev, va(dds.data()), dds.size(), d3s::kD3dxDefault, d3s::kD3dxDefault, 0xFFFFFFFDU, 0, 0, 1,
+                                           d3s::kD3dxDefault, mip_filter, 0, va(info), 0, va(&tex)});
+            return hr == 0 ? tex : 0;
+        };
+        std::uint32_t info[7] = {};
+        std::uint32_t desc[8] = {};
+        const std::uint64_t t2 = load((2ULL << 26) | 5U, info);  // D3DX_SKIP_DDS_MIP_LEVELS(2, D3DX_FILTER_BOX)
+        const bool desc_ok = t2 != 0 && com(s, t2, comi::kIDirect3DTexture9, "GetLevelDesc", {0, va(desc)}) == 0;
+        const std::uint64_t levels2 = t2 != 0 ? com(s, t2, comi::kIDirect3DTexture9, "GetLevelCount", {}) : 0;
+        const std::vector<std::uint8_t>& up = mock.last_dds;
+        expect(desc_ok && info[0] == 32 && info[1] == 32 && info[3] == 4 && levels2 == 2 && desc[6] == 8 && desc[7] == 8 &&
+                   up.size() == 128U + 32U + 8U && get(up, 12) == 8 && get(up, 16) == 8 && get(up, 28) == 2 && get(up, 20) == 32 &&
+                   up[128] == 0x12 && up[160] == 0x13,
+               "d3dx: a skipping MipFilter leaves out the file's top levels (texture, backend file); pSrcInfo describes the file");
+
+        const std::uint64_t t0 = load(d3s::kD3dxDefault, info);
+        const std::uint64_t levels0 = t0 != 0 ? com(s, t0, comi::kIDirect3DTexture9, "GetLevelCount", {}) : 0;
+        expect(t0 != 0 && levels0 == 4 && mock.last_dds.size() == dds.size(),
+               "d3dx: D3DX_DEFAULT as the MipFilter skips nothing, and D3DX_FROM_FILE keeps the file's levels");
+
+        const std::uint64_t t7 = load((7ULL << 26) | 5U, info);  // what WSE2 asks for an on-demand stand-in
+        std::uint32_t desc7[8] = {};
+        const bool d7 = t7 != 0 && com(s, t7, comi::kIDirect3DTexture9, "GetLevelDesc", {0, va(desc7)}) == 0;
+        expect(d7 && com(s, t7, comi::kIDirect3DTexture9, "GetLevelCount", {}) == 1 && desc7[6] == 4 && desc7[7] == 4 &&
+                   mock.last_dds.size() == 128U + 8U && get(mock.last_dds, 28) == 1,
+               "d3dx: a skip past the end keeps a 4x4 top level of a block-compressed file");
+        expect(d3d.shim_ns() > 0U, "d3d9: the time inside the shims is counted");
     }
 
     // 4. Live shim::D3d9 with attached D3d9Backend + capture -> D3d9CaptureReplayer round-trip.

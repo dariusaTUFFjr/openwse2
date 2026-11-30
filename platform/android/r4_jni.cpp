@@ -1042,21 +1042,43 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                         " cpu_ms=" + format_fixed1(ft.cpu_ms);
                 // Work per frame since the previous line: draws, game render passes (each loads and
                 // stores its targets on a tile-based GPU), and D3D9 COM calls through the shim.
+                // Where the frame's CPU time goes, per frame since the previous line:
+                //   rt_cpu_ms   CPU the presenting thread used (cpu_ms minus this: it waited)
+                //   d3d_ms      inside the D3D9/D3DX shims (our layer, the draw calls included)
+                //   vk_ms       of which inside the Vulkan backend's draw calls
+                //   proc_cpu_ms CPU all threads of the process used (the game's other threads)
+                // The game's own code on the presenting thread is about rt_cpu_ms - d3d_ms.
                 {
                     static std::uint64_t last_frame = 0, last_draws = 0, last_passes = 0, last_com = 0;
+                    static std::uint64_t last_shim_ns = 0, last_draw_ns = 0;
+                    static double last_proc_ms = -1.0;
                     const auto ds = bk->draw_stats();
                     const auto* shim = g_d3d9_shim.load(std::memory_order_acquire);
                     const std::uint64_t com = shim != nullptr ? shim->com_calls() : 0U;
+                    const std::uint64_t shim_ns = shim != nullptr ? shim->shim_ns() : 0U;
+                    timespec pts{};
+                    const double proc_ms = clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &pts) == 0
+                                               ? static_cast<double>(pts.tv_sec) * 1000.0 + static_cast<double>(pts.tv_nsec) / 1e6
+                                               : -1.0;
                     if (last_frame != 0U && frame > last_frame) {
                         const std::uint64_t nf = frame - last_frame;
                         line += " draws_pf=" + std::to_string((ds.draws - last_draws) / nf) +
                                 " passes_pf=" + std::to_string((ds.render_passes - last_passes) / nf) +
                                 " com_pf=" + std::to_string((com - last_com) / nf);
+                        if (ft.thread_cpu_ms >= 0.0) line += " rt_cpu_ms=" + format_fixed1(ft.thread_cpu_ms);
+                        line += " d3d_ms=" + format_fixed1(static_cast<double>(shim_ns - last_shim_ns) / 1e6 / static_cast<double>(nf)) +
+                                " vk_ms=" + format_fixed1(static_cast<double>(ds.draw_ns - last_draw_ns) / 1e6 / static_cast<double>(nf));
+                        if (proc_ms >= 0.0 && last_proc_ms >= 0.0) {
+                            line += " proc_cpu_ms=" + format_fixed1((proc_ms - last_proc_ms) / static_cast<double>(nf));
+                        }
                     }
                     last_frame = frame;
                     last_draws = ds.draws;
                     last_passes = ds.render_passes;
                     last_com = com;
+                    last_shim_ns = shim_ns;
+                    last_draw_ns = ds.draw_ns;
+                    last_proc_ms = proc_ms;
                 }
                 if (ft.gpu_ms >= 0.0) {
                     line += " gpu_ms=" + format_fixed1(ft.gpu_ms);

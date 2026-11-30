@@ -200,6 +200,10 @@ public:
         double gpu_busy_ms = -1.0;
         std::uint32_t output_width = 0U;   // the size shown in the window (CPU copy: render size)
         std::uint32_t output_height = 0U;
+        // CPU time the presenting thread itself used between two presents (<0: not measured on
+        // this platform). `cpu_ms` minus this is the time it waited (on the game's other
+        // threads, a lock, the loader).
+        double thread_cpu_ms = -1.0;
     };
     [[nodiscard]] FrameTimings last_frame_timings() const noexcept;
     struct DrawStats {
@@ -211,6 +215,7 @@ public:
         std::uint64_t ubo_reused_ps = 0;
         std::uint64_t state_binds_skipped = 0;
         std::uint64_t render_passes = 0;  // game render passes begun (each loads and stores its targets)
+        std::uint64_t draw_ns = 0;  // wall time inside draw_indexed / draw_primitive, waiting for the lock included
     };
     [[nodiscard]] DrawStats draw_stats() const noexcept;
     // What the device holds in memory (on a phone, GPU memory is system RAM), for the report's

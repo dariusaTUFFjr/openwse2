@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "wse/asset/dds.h"
 #include "wse/recomp/com_vtables.h"
 #include "wse/recomp/cpu_state.h"
 #include "wse/recomp/d3d9_backend.h"
@@ -102,6 +104,9 @@ public:
 
     // COM method calls dispatched so far (all interfaces), for the per-frame count in reports.
     [[nodiscard]] std::uint64_t com_calls() const noexcept { return com_calls_.load(std::memory_order_relaxed); }
+    // Wall time spent inside the D3D9 / D3DX / DINPUT8 shims so far (the backend's draw calls
+    // included), for the report's per-frame split of the game thread's time.
+    [[nodiscard]] std::uint64_t shim_ns() const noexcept { return shim_ns_.load(std::memory_order_relaxed); }
 
     static std::function<void(D3d9&)>& created_hook() {
         static std::function<void(D3d9&)> hook;
@@ -233,9 +238,12 @@ private:
             const std::string file = crt_detail::guest_string(win64_arg(s, 1));
             if (read_file && !read_file(file, bytes)) return win64_return(s, kD3dxErrInvalidData);
             Image img = parse_image(bytes);
-            const auto edge = size_or(win64_arg(s, 2), img.width);
+            std::uint32_t skip = dds_skip_levels(win64_arg(s, 8));
+            std::vector<std::uint8_t> trimmed;
+            if (skip != 0) trimmed = skip_dds_levels(bytes, skip);
+            const auto edge = size_or(win64_arg(s, 2), std::max<std::uint32_t>(1, img.width >> skip));
             const auto fmt = static_cast<std::uint32_t>(win64_arg(s, 5));
-            Desc d = texture_desc(edge, edge, 1, static_cast<std::uint32_t>(win64_arg(s, 3)) == kD3dxDefault ? 0 : static_cast<std::uint32_t>(win64_arg(s, 3)),
+            Desc d = texture_desc(edge, edge, 1, mip_levels(static_cast<std::uint32_t>(win64_arg(s, 3)), img, skip),
                                   fmt == 0 || fmt == kD3dxDefault ? img.format : fmt, static_cast<std::uint32_t>(win64_arg(s, 4)),
                                   static_cast<std::uint32_t>(win64_arg(s, 6)));
             put_image_info(win64_arg(s, 10), img);
@@ -244,7 +252,8 @@ private:
             if (hr == kD3dOk && backend != nullptr) {
                 const std::uint64_t id = crt_detail::get<std::uint64_t>(out);
                 backend->create_texture(id, 1, d.width, d.height, 1, d.levels, d.format, d.usage);
-                if (!bytes.empty()) backend->upload_texture_dds(id, bytes);
+                const std::vector<std::uint8_t>& data = skip != 0 ? trimmed : bytes;
+                if (!data.empty()) backend->upload_texture_dds(id, data);
             }
             win64_return(s, hr);
         });
@@ -523,6 +532,16 @@ private:
     template <typename Run>
     void captured(const std::string& iface, const std::string& method, CpuState& s, Obj* o, std::uint64_t self, bool com_method,
                   Run&& run) {
+        const auto t0 = std::chrono::steady_clock::now();
+        struct AddTime {
+            std::atomic<std::uint64_t>& out;
+            std::chrono::steady_clock::time_point t0;
+            ~AddTime() {
+                out.fetch_add(static_cast<std::uint64_t>(
+                                  std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                              std::memory_order_relaxed);
+            }
+        } add_time{shim_ns_, t0};
         if (!on_call) {
             run();
             return;
@@ -905,14 +924,76 @@ private:
         const std::uint32_t v[7] = {img.width, img.height, img.depth, img.levels, img.format, img.type, img.file_format};
         std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p)), v, sizeof(v));
     }
+    // D3DX_SKIP_DDS_MIP_LEVELS(n, filter) in a MipFilter argument (bits 26-30): leave out the top
+    // `n` levels of a DDS file. WSE2 asks for 7 for the small stand-in of an on-demand texture
+    // and for 3 - texture quality otherwise (`rglTexture::initDeviceObjects`, 0x140318562-
+    // 0x1403185dc). D3DX_DEFAULT is a plain filter, not 31 levels.
+    static std::uint32_t dds_skip_levels(std::uint64_t mip_filter) {
+        const auto f = static_cast<std::uint32_t>(mip_filter);
+        return f == kD3dxDefault ? 0U : (f >> 26) & 0x1FU;
+    }
+    // The MipLevels argument: D3DX_DEFAULT (0) a full chain, D3DX_FROM_FILE (-3) as many as the
+    // file has after the skipped ones. -2 (D3DX_DEFAULT_NONPOW2) was read as the file's count
+    // before and still is.
+    static std::uint32_t mip_levels(std::uint32_t mips, const Image& img, std::uint32_t skip) {
+        if (mips == kD3dxDefault) return 0;
+        if (mips == 0xFFFFFFFDU || mips == 0xFFFFFFFEU) return img.levels > skip ? img.levels - skip : 1;
+        return mips;
+    }
+    // A DDS file without its top `skip` levels (every face): what D3DX loads for a skipping
+    // MipFilter. At least one level stays, and a block-compressed file keeps a top level of at
+    // least 4x4 where it had one. `skip` comes back as the levels left out (0: `b` as it is, for
+    // a file that is not a plain 2D or cube DDS).
+    static std::vector<std::uint8_t> skip_dds_levels(const std::vector<std::uint8_t>& b, std::uint32_t& skip) {
+        wse::asset::DdsImageView v;
+        const auto bytes = std::span<const std::byte>(reinterpret_cast<const std::byte*>(b.data()), b.size());
+        if (!wse::asset::parse_dds(bytes, v) || v.mip_count < 2 || (v.is_cubemap && v.face_count != 6) ||
+            v.slices.size() != static_cast<std::size_t>(v.face_count) * v.mip_count || (u32_at(b, 8) & 0x800000U) != 0) {
+            skip = 0;  // DDSD_DEPTH: a volume
+            return {};
+        }
+        using F = wse::asset::DdsFormat;
+        const bool blocks = v.format == F::BC1_UNORM || v.format == F::BC2_UNORM || v.format == F::BC3_UNORM ||
+                            v.format == F::BC4_UNORM || v.format == F::BC5_UNORM;
+        skip = std::min(skip, v.mip_count - 1U);
+        while (blocks && skip > 0 && ((v.width >> skip) < 4U || (v.height >> skip) < 4U) && v.width >= 4U && v.height >= 4U) --skip;
+        if (skip == 0) return {};
+        const std::size_t header = v.has_dx10_header ? 148U : 128U;
+        std::vector<std::uint8_t> out(b.begin(), b.begin() + static_cast<std::ptrdiff_t>(header));
+        const wse::asset::DdsMipSlice& top = v.slices[skip];
+        auto put32 = [&](std::size_t off, std::uint32_t x) { std::memcpy(out.data() + off, &x, 4); };
+        put32(12, std::max<std::uint32_t>(1, v.height >> skip));
+        put32(16, std::max<std::uint32_t>(1, v.width >> skip));
+        put32(28, v.mip_count - skip);
+        const std::uint32_t flags = u32_at(b, 8);
+        if ((flags & 0x80000U) != 0) put32(20, static_cast<std::uint32_t>(top.data.size()));  // DDSD_LINEARSIZE
+        else if ((flags & 0x8U) != 0) put32(20, top.row_pitch);                               // DDSD_PITCH
+        for (std::uint32_t f = 0; f < v.face_count; ++f) {
+            for (std::uint32_t m = skip; m < v.mip_count; ++m) {
+                const auto& sl = v.slices[static_cast<std::size_t>(f) * v.mip_count + m];
+                const auto* p = reinterpret_cast<const std::uint8_t*>(sl.data.data());
+                out.insert(out.end(), p, p + sl.data.size());
+            }
+        }
+        return out;
+    }
+    static std::uint32_t u32_at(const std::vector<std::uint8_t>& b, std::size_t off) {
+        std::uint32_t x = 0;
+        if (off + 4 <= b.size()) std::memcpy(&x, b.data() + off, 4);
+        return x;
+    }
     // Shared by the two FromFile(InMemory)Ex texture functions: `first` is the index of the width
-    // argument, `info` of pSrcInfo, `out` of ppTexture.
+    // argument, `info` of pSrcInfo, `out` of ppTexture. pSrcInfo describes the file as it is.
     void texture_from_image(CpuState& s, const std::vector<std::uint8_t>& bytes, int first, int info, int out, Kind kind) {
         const Image img = parse_image(bytes);
         const auto mips = static_cast<std::uint32_t>(win64_arg(s, first + 2));
         const auto fmt = static_cast<std::uint32_t>(win64_arg(s, first + 4));
-        Desc d = texture_desc(size_or(win64_arg(s, first), img.width), size_or(win64_arg(s, first + 1), img.height), 1,
-                              mips == kD3dxDefault ? 0 : (mips == 0xFFFFFFFEU ? img.levels : mips), // D3DX_FROM_FILE
+        std::uint32_t skip = dds_skip_levels(win64_arg(s, first + 7));
+        std::vector<std::uint8_t> trimmed;
+        if (skip != 0) trimmed = skip_dds_levels(bytes, skip);
+        Desc d = texture_desc(size_or(win64_arg(s, first), std::max<std::uint32_t>(1, img.width >> skip)),
+                              size_or(win64_arg(s, first + 1), std::max<std::uint32_t>(1, img.height >> skip)), 1,
+                              mip_levels(mips, img, skip),
                               fmt == 0 || fmt == kD3dxDefault ? img.format : fmt, static_cast<std::uint32_t>(win64_arg(s, first + 3)),
                               static_cast<std::uint32_t>(win64_arg(s, first + 5)));
         put_image_info(win64_arg(s, info), img);
@@ -921,7 +1002,8 @@ private:
         if (hr == kD3dOk && backend != nullptr) {
             const std::uint64_t id = crt_detail::get<std::uint64_t>(out_ptr);
             backend->create_texture(id, kind == Kind::cube ? 1 : 0, d.width, d.height, 1, d.levels, d.format, d.usage);
-            if (!bytes.empty()) backend->upload_texture_dds(id, bytes);
+            const std::vector<std::uint8_t>& data = skip != 0 ? trimmed : bytes;
+            if (!data.empty()) backend->upload_texture_dds(id, data);
         }
         win64_return(s, hr);
     }
@@ -1124,6 +1206,7 @@ private:
     D3d9Config cfg_;
     mutable std::mutex m_;
     std::atomic<std::uint64_t> com_calls_{0};
+    std::atomic<std::uint64_t> shim_ns_{0};
     std::map<int, Table> tables_;
     std::map<std::uint64_t, std::unique_ptr<Obj>> objs_;
     // `objs_` by address for `obj()`, read without `m_`: an open-addressed table that only grows.
