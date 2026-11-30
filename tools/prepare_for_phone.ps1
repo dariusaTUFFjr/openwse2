@@ -172,14 +172,13 @@ files = sorted(
 )
 # A part cut short (the PC switched off while it was written) can be all zeros: drop it with its
 # key, so the next run translates it again, instead of packing it.
-broken = [f for f in files if f.endswith(".so") and open(f, "rb").read(4) != b"ELF"]
+broken = [f for f in files if f.endswith(".so") and open(f, "rb").read(4) != bytes([0x7F]) + b"ELF"]
 if broken:
     for f in broken:
         for g in (f, f[:-3] + ".key"):
             if os.path.exists(g):
                 os.remove(g)
-    sys.stderr.write("damaged parts removed (" + ", ".join(broken) + "): run this again to translate them
-")
+    print("damaged parts removed (" + ", ".join(broken) + "): run this again to translate them", file=sys.stderr)
     sys.exit(3)
 hashes = {}
 fingerprint = ""
