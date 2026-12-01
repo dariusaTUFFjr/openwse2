@@ -1620,7 +1620,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             modules = emptyList(),
             selectedIndex = -1,
             installStatuses = emptyMap(),
-            emptyMessage = "No modules available."
+            emptyMessage = reason
         )
         _moduleArt.value = emptyMap()
         _heroArt.value = null

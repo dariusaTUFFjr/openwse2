@@ -406,6 +406,11 @@ private:
     return out;
 }
 
+// Shown to the player when Android's storage service fails to list a folder of the Warband tree.
+// The failing folder and the exception are in logcat (tag WseSafBridge).
+constexpr const char* kFolderUnreadable =
+    "Android couldn't read your Warband folder. Tap Rescan. If that doesn't help, restart your phone.";
+
 // Attaches `session` to the cached `SafVfs` for its tree URI, rebuilding the index on a miss.
 // Caller must hold `cache.mutex`.
 [[nodiscard]] bool ensure_cached_tree_vfs(SafCacheState& cache,
@@ -432,7 +437,7 @@ private:
         const std::int64_t i1 = clock.ticks();
         index_ms = ((i1 - i0) * 1000) / wse::platform::kTicksPerSecond;
         if (!ok) {
-            error_out = "failed indexing SAF document tree";
+            error_out = kFolderUnreadable;
             return false;
         }
     } else {
@@ -475,7 +480,7 @@ Java_org_wse2_android_WseSafBridge_nativeScanTree(JNIEnv* env, jobject thiz) {
     const std::int64_t index_ms = ((t1 - t0) * 1000) / wse::platform::kTicksPerSecond;
 
     if (!indexed) {
-        return utf8_to_jstring(env, format_scan_error("failed indexing SAF document tree"));
+        return utf8_to_jstring(env, format_scan_error(kFolderUnreadable));
     }
 
     const std::vector<wse::platform::WarbandModuleInfo> modules =

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.util.Log
 
 class WseSafBridge(
     private val context: Context,
@@ -55,11 +56,19 @@ class WseSafBridge(
                     }
                     out.add("$isDir\t$size\t$docId\t$name\t$mtimeMs")
                 }
-            } ?: return null
+            } ?: run {
+                Log.w(TAG, "listing folder $parentDocId: the storage provider returned no cursor")
+                return null
+            }
             out.toTypedArray()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "listing folder $parentDocId failed", e)
             null
         }
+    }
+
+    private companion object {
+        const val TAG = "WseSafBridge"
     }
 
     // Opens a document for native code and hands over its file descriptor (the caller reads and
