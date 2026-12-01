@@ -25,11 +25,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -60,6 +62,14 @@ constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // un
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
 // frame N+1 while the GPU draws frame N. Each slot owns its command buffers, fence and host rings.
 constexpr std::size_t kFramesInFlight = 2U;
+// GPU time per render pass (the report's "gpu passes:" line): a timestamp before each pass begins,
+// in queries 2.., after the frame's start (0) and end (1). Passes past this many go uncounted.
+constexpr std::uint32_t kMaxPassTimestamps = 48U;
+// What a pass draws into, for that line: kind in the top 4 bits, then width and height.
+enum class PassKind : std::uint32_t { Start = 0, Screen = 1, Target = 2, PostFx = 3, Overlay = 4 };
+constexpr std::uint32_t pass_key(PassKind k, std::uint32_t w = 0U, std::uint32_t h = 0U) noexcept {
+    return (static_cast<std::uint32_t>(k) << 28U) | ((w & 0x3FFFU) << 14U) | (h & 0x3FFFU);
+}
 // A fence wait at least this long means the GPU held the frame back (`advance_frame_slot`).
 constexpr double kGpuLimitedWaitMs = 1.0;
 // Upload staging per frame slot: grows as needed; past this size an upload first waits for the
@@ -1065,6 +1075,8 @@ struct VulkanD3d9Backend::Impl {
         std::vector<RetiredBuf> retired;
         VkQueryPool query_pool = VK_NULL_HANDLE;
         bool has_timestamps = false;
+        std::uint32_t pass_ts_n = 0U;                               // pass timestamps written
+        std::array<std::uint32_t, kMaxPassTimestamps> pass_ts_key{};  // `pass_key` of each
 #ifdef __ANDROID__
         // Safe to reuse once this slot's fence has signaled: the submit that waited on it is done.
         VkSemaphore sc_acquire = VK_NULL_HANDLE;
@@ -1393,6 +1405,11 @@ struct VulkanD3d9Backend::Impl {
     bool timestamp_queries_supported = false;
     float timestamp_period_ns = 0.0F;
     bool frame_has_start_ts = false;
+    // GPU ms per `pass_key` and the number of passes, summed over `pass_frames` frames since the
+    // last `take_gpu_pass_summary()`. A pass's time runs from its timestamp to the next one, so
+    // copies and barriers between passes count to the pass before them.
+    std::map<std::uint32_t, std::pair<double, std::uint32_t>> pass_gpu_sum;
+    std::uint32_t pass_frames = 0U;
     double last_gpu_frame_ms = -1.0;
     double reported_gpu_ms = -1.0;
     double reported_frame_ms = 0.0;
@@ -2923,15 +2940,30 @@ struct VulkanD3d9Backend::Impl {
         }
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && slots[cur_slot].has_timestamps &&
             vk.get_query_pool_results != nullptr && timestamp_period_ns > 0.0F) {
-            std::uint64_t ts[2]{0U, 0U};
-            const VkResult qr = vk.get_query_pool_results(
-                h.device, slots[cur_slot].query_pool, 0U, 2U, sizeof(ts), ts, sizeof(std::uint64_t),
-                VK_QUERY_RESULT_64_BIT);
+            FrameSlot& s = slots[cur_slot];
+            std::array<std::uint64_t, 2U + kMaxPassTimestamps> ts{};
+            const std::uint32_t nq = 2U + s.pass_ts_n;
+            const VkResult qr = vk.get_query_pool_results(h.device, s.query_pool, 0U, nq,
+                                                          nq * sizeof(std::uint64_t), ts.data(),
+                                                          sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
+            const double to_ms = static_cast<double>(timestamp_period_ns) / 1e6;
             if (qr == VK_SUCCESS && ts[1] >= ts[0]) {
-                last_gpu_frame_ms =
-                    static_cast<double>(ts[1] - ts[0]) * static_cast<double>(timestamp_period_ns) / 1e6;
+                last_gpu_frame_ms = static_cast<double>(ts[1] - ts[0]) * to_ms;
+                if (s.pass_ts_n != 0U) {
+                    auto add = [&](std::uint32_t key, std::uint64_t from, std::uint64_t to) {
+                        auto& e = pass_gpu_sum[key];
+                        e.first += to >= from ? static_cast<double>(to - from) * to_ms : 0.0;
+                        ++e.second;
+                    };
+                    add(pass_key(PassKind::Start), ts[0], ts[2]);
+                    for (std::uint32_t i = 0; i < s.pass_ts_n; ++i) {
+                        add(s.pass_ts_key[i], ts[2U + i], (i + 1U < s.pass_ts_n) ? ts[3U + i] : ts[1]);
+                    }
+                    ++pass_frames;
+                }
             }
-            slots[cur_slot].has_timestamps = false;
+            s.has_timestamps = false;
+            s.pass_ts_n = 0U;
         }
         ubo_ring.cursor = 0U;
         dyn_geom_ring.cursor = 0U;
@@ -3957,6 +3989,7 @@ void main() {
         rpbi.renderPass = overlay_rp;
         rpbi.framebuffer = target_fb;
         rpbi.renderArea = {{0, 0}, {out_w, out_h}};
+        mark_pass_timestamp(pass_key(PassKind::Overlay));
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlay_pip);
         VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
@@ -4033,6 +4066,7 @@ void main() {
                     rpbi.renderPass = post_rp;
                     rpbi.framebuffer = dst.fb;
                     rpbi.renderArea = {{0, 0}, {out_w, out_h}};
+                    mark_pass_timestamp(pass_key(PassKind::PostFx));
                     vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
                     vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pip);
                     VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
@@ -4943,7 +4977,7 @@ void main() {
                         VkQueryPoolCreateInfo qpci{};
                         qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
                         qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-                        qpci.queryCount = 2U;
+                        qpci.queryCount = 2U + kMaxPassTimestamps;
                         if (vk.create_query_pool(h.device, &qpci, nullptr, &s.query_pool) != VK_SUCCESS) {
                             s.query_pool = VK_NULL_HANDLE;
                             timestamp_queries_supported = false;
@@ -5109,12 +5143,22 @@ void main() {
         reset_bound_state();
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && !frame_has_start_ts &&
             vk.cmd_reset_query_pool != nullptr && vk.cmd_write_timestamp != nullptr) {
-            vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].query_pool, 0U, 2U);
+            vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].query_pool, 0U, 2U + kMaxPassTimestamps);
             vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                    slots[cur_slot].query_pool, 0U);
+            slots[cur_slot].pass_ts_n = 0U;
             frame_has_start_ts = true;
         }
         return true;
+    }
+
+    // Marks the start of a render pass for the "gpu passes:" line: the GPU's time when all work
+    // recorded so far has finished. Call outside a render pass, just before beginning one.
+    void mark_pass_timestamp(std::uint32_t key) {
+        FrameSlot& s = slots[cur_slot];
+        if (!frame_has_start_ts || s.query_pool == VK_NULL_HANDLE || s.pass_ts_n >= kMaxPassTimestamps) return;
+        vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.query_pool, 2U + s.pass_ts_n);
+        s.pass_ts_key[s.pass_ts_n++] = key;
     }
 
     // --- render targets -------------------------------------------------------------------------
@@ -5479,6 +5523,8 @@ void main() {
         rpbi.renderArea = {{0, 0}, {area_w, area_h}};
         rpbi.clearValueCount = has_depth ? 2U : 1U;
         rpbi.pClearValues = cv.data();
+        mark_pass_timestamp(active_rt == 0U ? pass_key(PassKind::Screen)
+                                            : pass_key(PassKind::Target, ct.width, ct.height));
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         ++draw_stats.render_passes;
         render_pass_active = true;
@@ -7365,6 +7411,43 @@ VulkanD3d9Backend::DrawStats VulkanD3d9Backend::draw_stats() const noexcept {
     DrawStats ds = impl_->draw_stats;
     ds.draw_ns = impl_->draw_ns.load(std::memory_order_relaxed);
     return ds;
+}
+
+std::string VulkanD3d9Backend::take_gpu_pass_summary() {
+    std::vector<std::pair<std::uint32_t, std::pair<double, std::uint32_t>>> rows;
+    std::uint32_t frames = 0U;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+        rows.assign(impl_->pass_gpu_sum.begin(), impl_->pass_gpu_sum.end());
+        frames = impl_->pass_frames;
+        impl_->pass_gpu_sum.clear();
+        impl_->pass_frames = 0U;
+    }
+    if (frames == 0U) return {};
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+    auto fixed = [](double v, int places) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.*f", places, v);
+        return std::string(buf);
+    };
+    std::string line = "gpu passes: frames=" + std::to_string(frames);
+    for (std::size_t i = 0; i < rows.size() && i < 12U; ++i) {
+        const std::uint32_t key = rows[i].first;
+        const std::uint32_t w = (key >> 14U) & 0x3FFFU;
+        const std::uint32_t hgt = key & 0x3FFFU;
+        std::string name;
+        switch (static_cast<PassKind>(key >> 28U)) {
+        case PassKind::Start: name = "start"; break;
+        case PassKind::Screen: name = "screen"; break;
+        case PassKind::Target: name = "rt" + std::to_string(w) + "x" + std::to_string(hgt); break;
+        case PassKind::PostFx: name = "postfx"; break;
+        case PassKind::Overlay: name = "overlay"; break;
+        }
+        const double per_frame = rows[i].second.first / static_cast<double>(frames);
+        const double passes = static_cast<double>(rows[i].second.second) / static_cast<double>(frames);
+        line += " " + name + " " + fixed(per_frame, 2) + "ms x" + fixed(passes, 1);
+    }
+    return line;
 }
 
 VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept {

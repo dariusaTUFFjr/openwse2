@@ -53,6 +53,25 @@
 
 namespace wse::recomp::shim {
 
+// Nanoseconds for the per-call D3D9 timing ("d3d top:", d3d_ms). Every D3D9 call reads it four
+// times; through clock_gettime that was 6.4% of the DirectX thread in a battle (simpleperf,
+// 2026-12-01). On ARM64 it reads the virtual counter directly, the source clock_gettime uses.
+inline std::uint64_t shim_clock_ns() noexcept {
+#if defined(__aarch64__)
+    static const double ns_per_tick = [] {
+        std::uint64_t f = 0;
+        asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+        return f != 0 ? 1e9 / static_cast<double>(f) : 1.0;
+    }();
+    std::uint64_t t = 0;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return static_cast<std::uint64_t>(static_cast<double>(t) * ns_per_tick);
+#else
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+
 inline constexpr std::uint32_t kD3dOk = 0, kD3dErrInvalidCall = 0x8876086CU, kD3dErrNotAvailable = 0x8876086AU,
                                kENoInterface = 0x80004002U, kD3dxErrInvalidData = 0x88760B59U;
 inline constexpr std::uint32_t kD3dFmtA8R8G8B8 = 21, kD3dFmtX8R8G8B8 = 22, kD3dFmtD24S8 = 75;
@@ -566,16 +585,11 @@ private:
     template <typename Run>
     void captured(const std::string& iface, const std::string& method, CpuState& s, Obj* o, std::uint64_t self, bool com_method,
                   Run&& run) {
-        const auto t0 = std::chrono::steady_clock::now();
         struct AddTime {
             std::atomic<std::uint64_t>& out;
-            std::chrono::steady_clock::time_point t0;
-            ~AddTime() {
-                out.fetch_add(static_cast<std::uint64_t>(
-                                  std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
-                              std::memory_order_relaxed);
-            }
-        } add_time{shim_ns_, t0};
+            std::uint64_t t0;
+            ~AddTime() { out.fetch_add(shim_clock_ns() - t0, std::memory_order_relaxed); }
+        } add_time{shim_ns_, shim_clock_ns()};
         if (!on_call) {
             run();
             return;
@@ -1323,11 +1337,9 @@ private:
     }
     struct TimeInto {
         MethodStat* st;
-        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        std::uint64_t t0 = shim_clock_ns();
         ~TimeInto() {
-            st->ns.fetch_add(static_cast<std::uint64_t>(
-                                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
-                             std::memory_order_relaxed);
+            st->ns.fetch_add(shim_clock_ns() - t0, std::memory_order_relaxed);
             st->calls.fetch_add(1U, std::memory_order_relaxed);
         }
     };

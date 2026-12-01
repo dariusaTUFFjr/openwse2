@@ -257,6 +257,9 @@ public:
         return locked([&] { return inner_.list_dir(p, out); });
     }
     bool is_file(std::string_view p) override { return locked([&] { return inner_.is_file(p); }); }
+    bool find_entry(std::string_view p, wse::platform::VfsEntry& out) override {
+        return locked([&] { return inner_.find_entry(p, out); });
+    }
     bool is_dir(std::string_view p) override { return locked([&] { return inner_.is_dir(p); }); }
     bool make_dir(std::string_view p) override { return locked([&] { return inner_.make_dir(p); }); }
     bool remove_dir(std::string_view p) override { return locked([&] { return inner_.remove_dir(p); }); }
@@ -602,6 +605,17 @@ void log_d3d_top_line() {
                    "/s\n");
         }
         prev = u;
+    }
+    {
+        std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
+        {
+            const std::lock_guard<std::mutex> lock(g_vk_m);
+            bk = g_vk_backend;
+        }
+        if (bk) {
+            const std::string passes = bk->take_gpu_pass_summary();
+            if (!passes.empty()) report(passes + "\n");
+        }
     }
     if (rows.empty()) return;
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms_per_s > b.ms_per_s; });

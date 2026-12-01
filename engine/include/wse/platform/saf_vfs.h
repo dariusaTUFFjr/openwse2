@@ -749,6 +749,22 @@ public:
         return it != index_.end() && !it->second.is_directory;
     }
 
+    [[nodiscard]] bool find_entry(std::string_view path, VfsEntry& out) override {
+        if (!index_complete_) {
+            return false;
+        }
+        const auto key = normalize_path(path);
+        if (!key || key->empty()) {
+            return false;
+        }
+        const auto it = index_.find(*key);
+        if (it == index_.end()) {
+            return false;
+        }
+        out = VfsEntry{it->second.original_name, it->second.is_directory};
+        return true;
+    }
+
     [[nodiscard]] bool is_dir(std::string_view path) override {
         if (!index_complete_) {
             return false;

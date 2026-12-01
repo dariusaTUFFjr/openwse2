@@ -3821,6 +3821,7 @@ void test_files() {
     wse::platform::MemoryVfs user;
     (void)install.write_text("Modules/Native/module.ini", "native");
     (void)install.write_text("Modules/Native/Data/old.txt", "old");
+    (void)install.write_text("Modules/Native/Textures/Keep.TXT", "abc");
     sh::FilesConfig cfg;
     cfg.install = &install;
     cfg.user = &user;
@@ -3880,6 +3881,24 @@ void test_files() {
     expect(call(s, "DeleteFileA", {va(old)}) == 1 && call(s, "GetFileAttributesA", {va(old)}) == 0xFFFFFFFFU &&
                install.is_file("Modules/Native/Data/old.txt"),
            "files: deleting an install file hides it from the guest without touching the install");
+
+    // FindFirstFile on one exact name (how the game checks each texture): the spelling on disk and
+    // the size, as a directory listing would give; a missing or deleted name is not found.
+    {
+        alignas(4) std::uint8_t fd1[320] = {};
+        const char keep[] = "C:\\WSE2\\modules\\native\\TEXTURES\\keep.txt";
+        const std::uint64_t fh = call(s, "FindFirstFileA", {va(keep), va(fd1)});
+        std::uint32_t size_low = 0;
+        std::memcpy(&size_low, fd1 + 32, 4);
+        const bool found = fh != ~0ULL && std::string(reinterpret_cast<const char*>(fd1 + 44)) == "Keep.TXT" &&
+                           size_low == 3U && call(s, "FindNextFileA", {fh, va(fd1)}) == 0;
+        if (fh != ~0ULL) (void)call(s, "FindClose", {fh});
+        const char nope[] = "C:\\WSE2\\Modules\\Native\\Textures\\nope.txt";
+        const bool missing = call(s, "FindFirstFileA", {va(nope), va(fd1)}) == sh::kInvalidHandleValue;
+        const bool deleted = call(s, "FindFirstFileA", {va(old), va(fd1)}) == sh::kInvalidHandleValue;
+        expect(found && missing && deleted,
+               "files: FindFirstFile on an exact name gives the on-disk spelling and size; missing and deleted names fail");
+    }
 
     // Ancestors of mounts are read-only directories that list the mounts below them.
     alignas(4) std::uint8_t fd[320] = {};

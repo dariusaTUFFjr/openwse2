@@ -232,6 +232,9 @@ public:
         std::uint64_t textures_live = 0;    // texture objects alive (created and not destroyed)
     };
     [[nodiscard]] MemoryStats memory_stats() const noexcept;
+    // "gpu passes: frames=N screen 12.30ms x3.0 rt1024x1024 2.10ms x1.0 ...": GPU ms and passes per
+    // frame for each kind of render target since the last call (empty without timestamp queries).
+    [[nodiscard]] std::string take_gpu_pass_summary();
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;
     [[nodiscard]] std::string active_presentation_path() const;

@@ -134,6 +134,33 @@ public:
         return false;
     }
 
+    // Optional: adds `data` to the end of an existing file, without the atomic rewrite and flush to
+    // storage `write_file` does. False when unsupported or the file is missing (then rewrite it).
+    virtual bool append_file(std::string_view /*path*/, std::span<const std::uint8_t> /*data*/) { return false; }
+
+    // The entry at `path` (a file or directory), with the spelling it has on disk, matched without
+    // regard to ASCII case. False when missing. The default lists the parent directory; an
+    // implementation with an index answers directly (FindFirstFile on one exact name, done once
+    // per texture while the game loads, listed a whole 8,479-file folder each time).
+    virtual bool find_entry(std::string_view path, VfsEntry& out) {
+        const std::size_t cut = path.rfind('/');
+        const std::string_view parent = cut == std::string_view::npos ? std::string_view{} : path.substr(0, cut);
+        const std::string_view leaf = cut == std::string_view::npos ? path : path.substr(cut + 1);
+        if (leaf.empty()) return false;
+        std::vector<VfsEntry> entries;
+        if (!list_dir(parent, entries)) return false;
+        for (VfsEntry& e : entries) {
+            if (e.name.size() != leaf.size()) continue;
+            bool same = true;
+            for (std::size_t i = 0; i < leaf.size() && same; ++i) same = ascii_lower(e.name[i]) == ascii_lower(leaf[i]);
+            if (same) {
+                out = std::move(e);
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The size of a file in bytes. False when missing. The default reads the
     // whole file; HostVfs and MemoryVfs answer without reading it (R4 file
     // shims list directories with sizes).
@@ -244,6 +271,15 @@ public:
         File& file = files_[key];
         if (file.name.empty()) file.name = parts->back();
         file.data.assign(data.begin(), data.end());
+        return true;
+    }
+
+    bool append_file(std::string_view path, std::span<const std::uint8_t> data) override {
+        const auto key = normalize_path(path);
+        if (!key) return false;
+        const auto it = files_.find(*key);
+        if (it == files_.end()) return false;
+        it->second.data.insert(it->second.data.end(), data.begin(), data.end());
         return true;
     }
 
@@ -427,6 +463,21 @@ public:
             return false;
         }
         return true;
+    }
+
+    // Appends without a temporary file or fsync: the bytes are in the kernel's page cache when this
+    // returns, so they survive the process ending or crashing (not a power cut). The file keeps
+    // its directory entry, so the listing caches stay valid.
+    bool append_file(std::string_view path, std::span<const std::uint8_t> data) override {
+        const auto real = resolve(path, false);
+        if (!real) return false;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(*real, ec) || ec) return false;
+        std::FILE* file = open(*real, "ab");
+        if (file == nullptr) return false;
+        bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), file) == data.size();
+        if (std::fclose(file) != 0) ok = false;
+        return ok;
     }
 
     bool remove_file(std::string_view path) override {

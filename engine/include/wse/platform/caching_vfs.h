@@ -77,6 +77,10 @@ public:
         return inner_.is_file(path);
     }
 
+    [[nodiscard]] bool find_entry(std::string_view path, VfsEntry& out) override {
+        return inner_.find_entry(path, out);
+    }
+
     [[nodiscard]] bool is_dir(std::string_view path) override {
         return inner_.is_dir(path);
     }

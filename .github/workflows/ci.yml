@@ -327,6 +327,31 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+      # The APK's libraries are stripped, so a simpleperf profile on the phone shows bare offsets.
+      # Keep each library's symbol table (function names, no DWARF) for `simpleperf report --symfs`.
+      - name: Keep native symbols for profiling
+        env:
+          WSE_NDK_VERSION: '30.0.16248370'
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          objcopy="${sdk_root}/ndk/${WSE_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objcopy"
+          mkdir -p native-symbols
+          for lib in libwse_r0.so libwse2.so; do
+            src="$(find android/app/build/intermediates/merged_native_libs -path '*arm64-v8a*' -name "${lib}" | head -1)"
+            test -n "${src}"
+            "${objcopy}" --strip-debug "${src}" "native-symbols/${lib}"
+          done
+          ls -l native-symbols
+
+      - name: Upload native symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: wse2-android-native-symbols
+          path: native-symbols/
+          if-no-files-found: error
+          retention-days: 30
+
       # After the APK upload: the screenshot tests download Robolectric's android-all jar from
       # Maven Central, and a failed download (2026-11-22, three runs in a row) must not withhold the
       # APK; the job still fails.

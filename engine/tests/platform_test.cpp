@@ -130,6 +130,14 @@ void check_contract(wse::platform::Vfs& vfs, const char* label) {
     }
     expect(!vfs.list_dir("Modules/Nope", entries), "listing a missing directory fails");
 
+    VfsEntry found;
+    expect(vfs.find_entry("modules/native/RESOURCE/a.brf", found) && found.name == "A.brf" && !found.is_directory,
+           "find_entry is case-insensitive and gives the spelling on disk");
+    expect(vfs.find_entry("Modules/native/resource", found) && found.name == "Resource" && found.is_directory,
+           "find_entry finds a directory");
+    expect(!vfs.find_entry("Modules/Native/Resource/c.brf", found) && !vfs.find_entry("Modules/Nope/a.brf", found),
+           "find_entry misses a missing file and a file in a missing directory");
+
     expect(vfs.remove_file("MODULES/NATIVE/RESOURCE/B.BRF"), "remove is case-insensitive");
     expect(!vfs.is_file("Modules/Native/Resource/b.brf"), "removed file is gone");
     expect(!vfs.remove_file("Modules/Native/Resource/b.brf"), "second remove fails");
@@ -161,6 +169,17 @@ void test_host_vfs() {
     expect(!vfs.write_text("Modules/Missing/file.txt", "x"),
            "host write does not create parents");
     check_contract(vfs, "HostVfs");
+    {
+        const std::string tail = "1\n";
+        std::string text;
+        expect(vfs.append_file("modules/native/SCRIPTS.TXT",
+                               std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(tail.data()), tail.size())) &&
+                   vfs.read_text("Modules/Native/scripts.txt", text) && text == "scriptsfile version 1\n0\n1\n",
+               "host append adds to the end of an existing file");
+        expect(!vfs.append_file("Modules/Native/new.txt",
+                                std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(tail.data()), tail.size())),
+               "host append does not create a file");
+    }
 
     // A symbolic link inside the tree must not let a path leave the root.
     // Skipped where the host cannot create links (e.g. unprivileged Windows).

@@ -461,6 +461,11 @@ private:
         bool commit_on_write = false;
         static constexpr std::size_t kCommitEveryWriteBytes = 1U << 20U;
         std::chrono::steady_clock::time_point committed_at{};
+        // The upper layer's file holds `data[0, saved_size)` unchanged: a write past it only needs
+        // the new tail appended (`append_tail`). WSE2 flushes rgl_log.txt after every line; the
+        // whole-file rewrite plus fsync per line wrote 1.5 GB and fsynced 5,704 times in one load.
+        std::uint64_t saved_size = 0;
+        bool saved_prefix = false;
         std::mutex m;
         ~OpenFile() {
             if (owner != nullptr && dirty) {
@@ -685,6 +690,24 @@ private:
         }
         return any;
     }
+    // The overlay's entry for one exact `name` in directory `l`, as `list(l)` would give it, without
+    // listing the directory. False when missing. A miss is final only for an ASCII name: the
+    // layers match ASCII case only, while `list` folds case beyond ASCII.
+    bool find_exact(const Location& l, const std::string& name, platform::VfsEntry& out) const {
+        const Mount& m = *l.mount;
+        const std::string rel = l.rel.empty() ? name : l.rel + "/" + name;
+        if (m.upper != nullptr && m.upper->find_entry(join(m.upper_root, rel), out)) {
+            // As in `list`: the profile root also holds the overlay's and ProgramData's storage.
+            const bool hidden = l.rel.empty() && m.upper_root.empty() && &m == &mounts_[1] &&
+                                (files_detail::upper_utf8(out.name) == "INSTALL" ||
+                                 files_detail::upper_utf8(out.name) == "PROGRAMDATA");
+            if (!hidden) return true;
+        }
+        if (m.lower == nullptr) return false;
+        if (!whiteouts_.empty() && whiteouts_.count(files_detail::upper_utf8(l.guest + "\\" + name)) != 0) return false;
+        return m.lower->find_entry(join(m.lower_root, rel), out);
+    }
+
     // Directory entries of `l` (the overlay's union; ancestors of mounts list their next component).
     std::vector<std::pair<std::string, bool>> list(const Location& l) const {
         std::map<std::string, std::pair<std::string, bool>> merged;  // upper-case name -> entry
@@ -758,7 +781,21 @@ private:
         // that length, the extension reading as zeros (as on Windows).
         if (f.data.size() < f.logical_size) f.data.resize(static_cast<std::size_t>(f.logical_size));
         std::lock_guard<std::mutex> lock(m_);
-        (void)write_whole(f.loc, f.data);
+        f.saved_prefix = write_whole(f.loc, f.data);
+        f.saved_size = f.data.size();
+    }
+    // Writes only what `WriteFile` added past the saved bytes; false when the whole file must be
+    // written instead (an earlier byte changed, or the layer cannot append).
+    bool append_tail(OpenFile& f) {
+        if (!f.saved_prefix || f.saved_size > f.data.size() || f.logical_size > f.data.size()) return false;
+        const Location& l = f.loc;
+        if (l.mount == nullptr || l.mount->upper == nullptr) return false;
+        const std::span<const std::uint8_t> tail(f.data.data() + f.saved_size, f.data.size() - f.saved_size);
+        std::lock_guard<std::mutex> lock(m_);
+        if (!l.mount->upper->append_file(join(l.mount->upper_root, l.rel), tail)) return false;
+        f.saved_size = f.data.size();
+        f.dirty = false;
+        return true;
     }
 
     // CreateFile(name, access, share, security, disposition, flags, template).
@@ -854,7 +891,8 @@ private:
             const std::string up = join(l.mount->upper_root, l.rel);
             if (!is_savegame_rel(up)) {
                 // A new or truncated file exists from now on (CreateFile writes it at once).
-                (void)write_whole(l, f->data);
+                f->saved_prefix = write_whole(l, f->data);
+                f->saved_size = f->data.size();
                 f->dirty = false;
             }
         }
@@ -915,6 +953,7 @@ private:
                 on_console(std::string(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(buf)), n));
             }
         } else if (n != 0) {
+            if (f->pos < f->saved_size) f->saved_prefix = false;  // rewrites bytes already saved
             if (f->data.size() < f->pos + n) f->data.resize(static_cast<std::size_t>(f->pos + n));
             std::memcpy(f->data.data() + f->pos, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(buf)), n);
             f->pos += n;
@@ -924,7 +963,7 @@ private:
             // keeps open to the end (rgl_log.txt) would keep only what CreateFile wrote. Each
             // write reaches the layer at once (at most once a second above 1 MiB, as the layer
             // rewrites the whole file); a savegame still commits whole at flush or close.
-            if (f->commit_on_write) {
+            if (f->commit_on_write && !append_tail(*f)) {
                 const auto now = std::chrono::steady_clock::now();
                 if (f->data.size() <= OpenFile::kCommitEveryWriteBytes || now - f->committed_at >= std::chrono::seconds(1)) {
                     flush_locked(*f);
@@ -1003,6 +1042,7 @@ private:
         }
         // Extending past data.size() records logical_size without allocating sparse zeroes in RAM.
         if (f->pos < f->data.size()) f->data.resize(static_cast<std::size_t>(f->pos));
+        if (f->pos < f->saved_size) f->saved_prefix = false;  // the saved file is longer
         f->logical_size = f->pos;
         f->dirty = true;
         win64_return(s, 1);
@@ -1064,8 +1104,7 @@ private:
                 }
             }
         }
-        for (const auto& [name, is_directory] : list(l)) {
-            if (!files_detail::matches(pattern, name)) continue;
+        auto add_entry = [&](const std::string& name, bool is_directory) {
             std::uint64_t size = 0;
             if (!is_directory) {
                 Location child = l;
@@ -1076,6 +1115,24 @@ private:
             }
             f.entries.emplace_back(name, is_directory);
             f.sizes.push_back(size);
+        };
+        // One exact name (the game checks each texture this way, ~4,000 times while loading): look
+        // it up instead of listing the directory. Names ending in '.' keep the wildcard rules.
+        bool answered = false;
+        if (!l.virtual_dir && pattern.find_first_of("*?") == std::string::npos && pattern.back() != '.') {
+            platform::VfsEntry e;
+            if (find_exact(l, pattern, e)) {
+                add_entry(e.name, e.is_directory);
+                answered = true;
+            } else {
+                answered = std::all_of(pattern.begin(), pattern.end(),
+                                       [](char c) { return static_cast<unsigned char>(c) < 0x80U; });
+            }
+        }
+        if (!answered) {
+            for (const auto& [name, is_directory] : list(l)) {
+                if (files_detail::matches(pattern, name)) add_entry(name, is_directory);
+            }
         }
         if (f.entries.empty()) {
             lock.unlock();
