@@ -67,10 +67,6 @@ class WseSafBridge(
         }
     }
 
-    private companion object {
-        const val TAG = "WseSafBridge"
-    }
-
     // Opens a document for native code and hands over its file descriptor (the caller reads and
     // closes it), or returns -1. The game's file reads go through this: reading in Java copied
     // each file several times and left the bytes for the garbage collector (2026-11-23).
@@ -212,6 +208,8 @@ class WseSafBridge(
     ): String
 
     companion object {
+        private const val TAG = "WseSafBridge"
+
         // `<configRoot>/config/performance.json` is the one saved copy of the performance and
         // launcher settings; these read, update and apply it through the native serializer.
         @JvmStatic
