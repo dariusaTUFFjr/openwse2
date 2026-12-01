@@ -371,10 +371,56 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             }
         }
     }
+    // Functions with an exception handler are resumable (the runtime may continue in their body
+    // after an exception, which costs them registers in CpuState and a resume switch), unless
+    // the handler provably never continues there (`handler_never_resumes`: the stack-cookie check,
+    // or a C++ frame handler with no try blocks, by PDB name). Then the body is only unwound
+    // through, as for any function. A function that also calls setjmp or RtlCaptureContext
+    // stays resumable (checked when it is discovered below). An image without a PDB keeps every
+    // handler function resumable. agy counted 2,594 -> ~370 resumable functions in the exe,
+    // including ~190 hot battle functions (Bullet, mbAgent, mbMission).
+    std::set<std::uint64_t> gs_only;
+    std::set<std::uint64_t> cxx_eh3;
+    std::set<std::uint64_t> context_fns;  // setjmp / RtlCaptureContext linked in statically
+    for (const PdbPublic& p : publics) {
+        if (p.section == 0 || p.section > m.img.sections.size()) continue;
+        const std::uint64_t va = m.img.image_base + m.img.sections[p.section - 1].virtual_address + p.offset;
+        if (p.name == "__GSHandlerCheck") gs_only.insert(va);
+        if (p.name == "__CxxFrameHandler3" || p.name == "__GSHandlerCheck_EH") cxx_eh3.insert(va);
+        if (abi::import_reads_context(p.name)) context_fns.insert(va);
+    }
+    std::set<std::uint64_t> narrowed;  // handler functions taken out of `resumable`
     for (const PeFunctionRange& r : m.img.functions) {
         const std::uint8_t f = r.unwind < m.img.size_of_image ? static_cast<std::uint8_t>(m.mapped[r.unwind] >> 3) : 0;
-        if ((f & 0x3) != 0 && (f & 0x4) == 0) info.resumable.insert(m.img.image_base + r.begin);
+        if ((f & 0x3) == 0 || (f & 0x4) != 0) continue;
+        if (handler_never_resumes(view, m.img, r, gs_only, cxx_eh3)) {
+            narrowed.insert(m.img.image_base + r.begin);
+        } else {
+            info.resumable.insert(m.img.image_base + r.begin);
+        }
     }
+    std::set<std::uint64_t> context_slots;  // IAT slots of imports that read the caller's registers
+    for (const PeImport& imp : imports) {
+        if (abi::import_reads_context(imp.name)) context_slots.insert(imp.slot_va);
+    }
+    // A call to setjmp or RtlCaptureContext: a later longjmp / RtlRestoreContext continues there.
+    auto reads_context = [&](const DFunction& fn) {
+        for (const auto& [va, d] : fn.insns) {
+            (void)va;
+            if (d.ins.meta.category != ZYDIS_CATEGORY_CALL && d.ins.meta.category != ZYDIS_CATEGORY_UNCOND_BR) continue;
+            const ZydisDecodedOperand& op0 = d.ops[0];
+            if (op0.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                context_fns.count(d.next() + static_cast<std::uint64_t>(op0.imm.value.s)) != 0) {
+                return true;
+            }
+            if (op0.type == ZYDIS_OPERAND_TYPE_MEMORY && op0.mem.base == ZYDIS_REGISTER_RIP &&
+                op0.mem.index == ZYDIS_REGISTER_NONE &&
+                context_slots.count(d.next() + static_cast<std::uint64_t>(op0.mem.disp.value)) != 0) {
+                return true;
+            }
+        }
+        return false;
+    };
     const std::vector<std::uint64_t> all(entries.begin(), entries.end());
     // Translated without optimisation: the game's settings file reader and writer. Each is one
     // giant resumable function (rglConfig::load 15,236 instructions with 3,755 calls, ::save 15,255
@@ -402,6 +448,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         for (const std::uint64_t e : all) {
             const auto cont = eh.by_function.find(e);
             const DFunction f = d0.discover(e, entries, cont == eh.by_function.end() ? nullptr : &cont->second);
+            if (narrowed.count(e) != 0 && reads_context(f)) {
+                narrowed.erase(e);
+                info.resumable.insert(e);
+            }
             add_interior_resumable(info, m.img.functions, m.mapped, m.img.size_of_image, f);
             std::array<std::size_t, 4> v{f.jump_tables.size(), 0, f.unresolved_indirect_jumps.size(), 0};
             for (const JumpTable& jt : f.jump_tables) {

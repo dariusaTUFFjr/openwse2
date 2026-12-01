@@ -660,6 +660,27 @@ std::set<std::uint64_t> find_code_address_entries(const ImageView& view, const P
     return out;
 }
 
+bool handler_never_resumes(const ImageView& view, const PeImage& img, const PeFunctionRange& r,
+                           const std::set<std::uint64_t>& gs_only, const std::set<std::uint64_t>& cxx_eh3) {
+    const std::uint64_t base = img.image_base;
+    std::uint8_t flags = 0;
+    const std::uint64_t tail = unwind_tail(view, base + r.unwind, flags);
+    std::uint32_t handler = 0;
+    if (tail == 0 || (flags & 0x3) == 0 || (flags & 0x4) != 0 || !view.read32(tail, handler) || handler == 0) {
+        return false;
+    }
+    if (gs_only.count(base + handler) != 0) return true;
+    if (cxx_eh3.count(base + handler) == 0) return false;
+    std::uint32_t fi = 0;
+    std::uint32_t magic = 0;
+    std::uint32_t n_try = 0;
+    if (!view.read32(tail + 4, fi) || fi == 0 || !view.read32(base + fi, magic) || magic < 0x19930520U ||
+        magic > 0x19930522U || !view.read32(base + fi + 12, n_try)) {
+        return false;
+    }
+    return n_try == 0;
+}
+
 EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                                       const std::set<std::uint64_t>& entries) {
     EhContinuations out;

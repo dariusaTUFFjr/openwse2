@@ -147,6 +147,14 @@ struct EhContinuations {
 EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                                       const std::set<std::uint64_t>& entries);
 
+// True when the exception handler of `.pdata` entry `r` provably never continues in the function's
+// body, so the function need not be resumable: the handler is in `gs_only` (the stack-cookie check,
+// `__GSHandlerCheck`), or in `cxx_eh3` (`__CxxFrameHandler3`, `__GSHandlerCheck_EH`: FuncInfo first in
+// the handler data) and its FuncInfo has no try blocks (destructors only; they run as funclets, and
+// the body is only unwound through). Any other or unknown handler: false.
+bool handler_never_resumes(const ImageView& view, const PeImage& img, const PeFunctionRange& r,
+                           const std::set<std::uint64_t>& gs_only, const std::set<std::uint64_t>& cxx_eh3);
+
 // R4 (`docs/RECOMP_PLAN.md` "R4 design"): code reached only through a table of 16-bit offsets
 // from a function's start, which the program turns into addresses at run time and jumps through
 // (LuaJIT's interpreter: `lj_dispatch_init` adds each `lj_bc_ofs` entry to the VM's start and fills
