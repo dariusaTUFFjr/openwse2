@@ -1506,6 +1506,7 @@ struct VulkanD3d9Backend::Impl {
     VkPipelineLayout overlay_pipeline_layout = VK_NULL_HANDLE;
     VkRenderPass overlay_rp = VK_NULL_HANDLE;
     VkPipeline overlay_pip = VK_NULL_HANDLE;
+    VkPipeline overlay_post_pip = VK_NULL_HANDLE;  // `overlay_pip` for `post_rp`
     VkPipeline post_zoom_pip = VK_NULL_HANDLE;
     VkFramebuffer overlay_bb_fb = VK_NULL_HANDLE;
     std::array<VkFramebuffer, 2> overlay_post_fbs{VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -3192,7 +3193,7 @@ struct VulkanD3d9Backend::Impl {
 
     void destroy_postfx_pipelines() noexcept {
         destroy_postfx_targets();
-        for (VkPipeline* p : {&post_easu_pip, &post_rcas_pip, &post_fxaa_pip, &post_zoom_pip, &overlay_pip}) {
+        for (VkPipeline* p : {&post_easu_pip, &post_rcas_pip, &post_fxaa_pip, &post_zoom_pip, &overlay_pip, &overlay_post_pip}) {
             if (*p != VK_NULL_HANDLE) {
                 vk.destroy_pipeline(h.device, *p, nullptr);
                 *p = VK_NULL_HANDLE;
@@ -3783,6 +3784,15 @@ void main() {
             if (vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &overlay_pip) != VK_SUCCESS) {
                 return false;
             }
+            // The same pipeline for drawing inside the last post pass (`post_rp`): that render pass
+            // has no subpass dependency, so by the spec it is not compatible with `overlay_rp`.
+            // Without it the overlay keeps its own pass.
+            if (post_rp != VK_NULL_HANDLE) {
+                gpci.renderPass = post_rp;
+                if (vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &overlay_post_pip) != VK_SUCCESS) {
+                    overlay_post_pip = VK_NULL_HANDLE;
+                }
+            }
             for (std::size_t i = 0; i < kFramesInFlight; ++i) {
                 if (!create_host_ring(overlay_vb[i], kOverlayVbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &last_error) ||
                     !create_host_ring(overlay_ib[i], kOverlayIbBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &last_error)) {
@@ -3898,42 +3908,24 @@ void main() {
     // `out_w` x `out_h`: the region of the output image the frame occupies (the back buffer's
     // size, or the render size when the CPU copy reads back at the render size): the overlay,
     // built in back-buffer pixels, is drawn scaled into it.
-    void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout, std::uint32_t out_w,
-                                       std::uint32_t out_h) {
-        if (!config.build_touch_overlay || !gpu_ready || bb_width == 0U || bb_height == 0U || out_w == 0U ||
-            out_h == 0U) {
-            return;
-        }
-        if (!config.build_touch_overlay(overlay_frame, bb_width, bb_height)) {
-            return;
-        }
-        if (overlay_frame.vertices.empty() || overlay_frame.indices.empty()) {
-            return;
-        }
-        if (!ensure_overlay_locked() || !ensure_frame_recording()) {
-            return;
-        }
-
-        VkFramebuffer target_fb = VK_NULL_HANDLE;
-        if (out_img == bb_img) {
-            target_fb = overlay_bb_fb;
-        } else if (out_img == post_imgs[0].img) {
-            target_fb = overlay_post_fbs[0];
-        } else if (out_img == post_imgs[1].img) {
-            target_fb = overlay_post_fbs[1];
-        }
-        if (target_fb == VK_NULL_HANDLE) return;
+    // Builds this frame's touch overlay into the slot's ring buffers: the number of indices to draw
+    // (0: nothing to draw).
+    std::uint32_t prepare_touch_overlay_locked() {
+        if (!config.build_touch_overlay || !gpu_ready || bb_width == 0U || bb_height == 0U) return 0U;
+        if (!config.build_touch_overlay(overlay_frame, bb_width, bb_height)) return 0U;
+        if (overlay_frame.vertices.empty() || overlay_frame.indices.empty()) return 0U;
+        if (!ensure_overlay_locked() || !ensure_frame_recording()) return 0U;
 
         const std::size_t slot = cur_slot % kFramesInFlight;
         RingBuf& vb = overlay_vb[slot];
         RingBuf& ib = overlay_ib[slot];
-        if (vb.mem.mapped == nullptr || ib.mem.mapped == nullptr) return;
+        if (vb.mem.mapped == nullptr || ib.mem.mapped == nullptr) return 0U;
 
         const std::size_t max_v = static_cast<std::size_t>(kOverlayVbBytes / sizeof(OverlayVertex));
         const std::size_t max_i = static_cast<std::size_t>(kOverlayIbBytes / sizeof(std::uint32_t));
         const std::size_t v_count = std::min(overlay_frame.vertices.size(), max_v);
         const std::size_t i_count = std::min(overlay_frame.indices.size(), max_i);
-        if (v_count == 0U || i_count == 0U) return;
+        if (v_count == 0U || i_count == 0U) return 0U;
 
         auto* vdst = static_cast<OverlayVertex*>(vb.mem.mapped);
         for (std::size_t i = 0U; i < v_count; ++i) {
@@ -3956,14 +3948,48 @@ void main() {
             idst[valid_indices++] = static_cast<std::uint32_t>(i1);
             idst[valid_indices++] = static_cast<std::uint32_t>(i2);
         }
-        if (valid_indices == 0U) return;
+        if (valid_indices == 0U) return 0U;
 
         alloc.flush(vb.mem, 0U, v_count * sizeof(OverlayVertex));
         alloc.flush(ib.mem, 0U, valid_indices * sizeof(std::uint32_t));
+        return static_cast<std::uint32_t>(valid_indices);
+    }
 
-        if (out_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
-            return;
+    // Draws the prepared overlay (`index_count` from `prepare_touch_overlay_locked`) inside the
+    // render pass being recorded, scaled into `out_w` x `out_h`. The overlay pipeline is made for
+    // `overlay_rp`; it can run in `post_rp` too, as both have one R8G8B8A8 attachment.
+    void record_touch_overlay_locked(std::uint32_t index_count, std::uint32_t out_w, std::uint32_t out_h,
+                                     VkPipeline pip) {
+        const std::size_t slot = cur_slot % kFramesInFlight;
+        vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pip);
+        VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
+        VkRect2D sc{{0, 0}, {out_w, out_h}};
+        vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vp);
+        vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sc);
+        const float inv_ext[2] = {2.0F / static_cast<float>(bb_width), 2.0F / static_cast<float>(bb_height)};
+        vk.cmd_push_constants(frame_cmd, overlay_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(inv_ext), inv_ext);
+        const VkDeviceSize zero_off = 0U;
+        vk.cmd_bind_vertex_buffers(frame_cmd, 0U, 1U, &overlay_vb[slot].buf, &zero_off);
+        vk.cmd_bind_index_buffer(frame_cmd, overlay_ib[slot].buf, 0U, VK_INDEX_TYPE_UINT32);
+        vk.cmd_draw_indexed(frame_cmd, index_count, 1U, 0U, 0, 0U);
+    }
+
+    // The overlay as a render pass of its own, for a frame no post pass ends (no upscale, FXAA,
+    // sharpening or zoom): it loads and stores the whole output image once more.
+    void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout, std::uint32_t out_w,
+                                       std::uint32_t out_h) {
+        if (out_w == 0U || out_h == 0U || out_layout == VK_IMAGE_LAYOUT_UNDEFINED) return;
+        const std::uint32_t index_count = prepare_touch_overlay_locked();
+        if (index_count == 0U) return;
+        VkFramebuffer target_fb = VK_NULL_HANDLE;
+        if (out_img == bb_img) {
+            target_fb = overlay_bb_fb;
+        } else if (out_img == post_imgs[0].img) {
+            target_fb = overlay_post_fbs[0];
+        } else if (out_img == post_imgs[1].img) {
+            target_fb = overlay_post_fbs[1];
         }
+        if (target_fb == VK_NULL_HANDLE) return;
         if (out_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             VkImageMemoryBarrier bar{};
             bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -3991,17 +4017,7 @@ void main() {
         rpbi.renderArea = {{0, 0}, {out_w, out_h}};
         mark_pass_timestamp(pass_key(PassKind::Overlay));
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlay_pip);
-        VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
-        VkRect2D sc{{0, 0}, {out_w, out_h}};
-        vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vp);
-        vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sc);
-        const float inv_ext[2] = {2.0F / static_cast<float>(bb_width), 2.0F / static_cast<float>(bb_height)};
-        vk.cmd_push_constants(frame_cmd, overlay_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(inv_ext), inv_ext);
-        const VkDeviceSize zero_off = 0U;
-        vk.cmd_bind_vertex_buffers(frame_cmd, 0U, 1U, &vb.buf, &zero_off);
-        vk.cmd_bind_index_buffer(frame_cmd, ib.buf, 0U, VK_INDEX_TYPE_UINT32);
-        vk.cmd_draw_indexed(frame_cmd, static_cast<std::uint32_t>(valid_indices), 1U, 0U, 0, 0U);
+        record_touch_overlay_locked(index_count, out_w, out_h, overlay_pip);
         vk.cmd_end_render_pass(frame_cmd);
 
         // The overlay bound its own vertex/index buffers, viewport and scissor: forget every
@@ -4032,8 +4048,13 @@ void main() {
         if (out_w != nullptr) *out_w = final_w;
         if (out_h != nullptr) *out_h = final_h;
 
+        // The touch overlay is drawn inside the last post pass when there is one: as a pass of its own
+        // it loaded and stored the whole 2412x1080 output once more (1.6 ms of GPU a frame on a
+        // Mali-G68, 2026-12-02 "gpu passes:").
+        bool overlay_done = false;
         if (do_fxaa || do_easu || do_rcas || do_zoom) {
             if (ensure_postfx_targets_locked() && ensure_frame_recording()) {
+                const std::uint32_t overlay_n = prepare_touch_overlay_locked();
                 const auto [sw, sh] = do_easu ? scaled_render_extent(bb_width, bb_height, rscale)
                                               : std::pair<std::uint32_t, std::uint32_t>{bb_width, bb_height};
 
@@ -4043,7 +4064,7 @@ void main() {
                 int dst_idx = 0;
 
                 auto run_pass = [&](VkPipeline pip, VkDescriptorSet ds, std::uint32_t out_w, std::uint32_t out_h,
-                                    const void* pc_data, std::uint32_t pc_size) {
+                                    const void* pc_data, std::uint32_t pc_size, bool last) {
                     VkImageMemoryBarrier bar{};
                     bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                     bar.oldLayout = src_layout;
@@ -4080,6 +4101,10 @@ void main() {
                                               0U, pc_size, pc_data);
                     }
                     vk.cmd_draw(frame_cmd, 3U, 1U, 0U, 0U);
+                    if (last && overlay_n != 0U && overlay_post_pip != VK_NULL_HANDLE) {
+                        record_touch_overlay_locked(overlay_n, final_w, final_h, overlay_post_pip);
+                        overlay_done = true;
+                    }
                     vk.cmd_end_render_pass(frame_cmd);
 
                     dst.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -4097,14 +4122,14 @@ void main() {
                                               static_cast<float>(sw) / bw, static_cast<float>(sh) / bh,
                                               (static_cast<float>(sw) - 0.5F) / bw, (static_cast<float>(sh) - 0.5F) / bh};
                     static_assert(sizeof(fxaa_pc) <= sizeof(EasuConstants), "post push-constant range");
-                    run_pass(post_fxaa_pip, src_ds, sw, sh, fxaa_pc, sizeof(fxaa_pc));
+                    run_pass(post_fxaa_pip, src_ds, sw, sh, fxaa_pc, sizeof(fxaa_pc), !do_easu && !do_rcas && !do_zoom);
                 }
                 if (do_easu) {
                     const EasuConstants con = easu_constants(
                         static_cast<float>(bb_width), static_cast<float>(bb_height),
                         static_cast<float>(sw), static_cast<float>(sh),
                         static_cast<float>(bb_width), static_cast<float>(bb_height));
-                    run_pass(post_easu_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con));
+                    run_pass(post_easu_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con), !do_rcas && !do_zoom);
                 }
                 if (do_rcas) {
                     RcasConstants con = rcas_constants(config.sharpness);
@@ -4112,11 +4137,11 @@ void main() {
                         con.con[2] = static_cast<float>(final_w);
                         con.con[3] = static_cast<float>(final_h);
                     }
-                    run_pass(post_rcas_pip, src_ds, final_w, final_h, con.con, sizeof(con.con));
+                    run_pass(post_rcas_pip, src_ds, final_w, final_h, con.con, sizeof(con.con), !do_zoom);
                 }
                 if (do_zoom && ensure_menu_zoom_pipeline_locked()) {
                     const float zpc[4] = {zoom_pan[0], zoom_pan[1], zoom_pan[2], 0.0F};
-                    run_pass(post_zoom_pip, src_ds, bb_width, bb_height, zpc, sizeof(zpc));
+                    run_pass(post_zoom_pip, src_ds, bb_width, bb_height, zpc, sizeof(zpc), true);
                 }
 
                 // Post passes bound descriptor set 0 with another layout (disturbing the game's
@@ -4127,9 +4152,9 @@ void main() {
             }
         }
 
-        // Final touch overlay pass: full resolution (never upscaled or blurred), except into the
-        // rendered region when the result stays at the render size.
-        run_touch_overlay_pass_locked(out_img, out_layout, final_w, final_h);
+        // Otherwise a touch overlay pass of its own: full resolution (never upscaled or blurred),
+        // except into the rendered region when the result stays at the render size.
+        if (!overlay_done) run_touch_overlay_pass_locked(out_img, out_layout, final_w, final_h);
     }
 
     void destroy_backbuffer() noexcept {
