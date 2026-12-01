@@ -55,10 +55,15 @@ void main() {
 // THE SOFTWARE.
 inline constexpr std::string_view kFsrEasu = R"glsl(#version 450
 
+// Pixel and texture coordinates in 32-bit; colours, luma, direction and the filter weights in
+// 16-bit (`mediump`), as AMD's FsrEasuH: Mali runs fp16 at twice the fp32 rate and the twelve
+// gathers take half the registers. The fp32 bit tricks for 1/x and 1/sqrt(x) are exact maths here,
+// and every divisor is kept at or above 2^-14, the smallest normal fp16, so nothing becomes NaN.
+
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 fragColor;
 
-layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 0) uniform mediump sampler2D src;
 
 layout(push_constant) uniform Push {
     vec4 con0;
@@ -67,75 +72,67 @@ layout(push_constant) uniform Push {
     vec4 con3;
 } pc;
 
-float fsrAprxLoRcp(float a) {
-    return uintBitsToFloat(0x7ef07ebbu - floatBitsToUint(a));
-}
-
-float fsrAprxLoRsq(float a) {
-    return uintBitsToFloat(0x5f347d74u - (floatBitsToUint(a) >> 1u));
-}
+const mediump float kTiny = 1.0 / 16384.0;
 
 void fsrEasuTap(
-    inout vec3 aC,
-    inout float aW,
-    vec2 off,
-    vec2 dir,
-    vec2 len,
-    float lob,
-    float clp,
-    vec3 c
+    inout mediump vec3 aC,
+    inout mediump float aW,
+    mediump vec2 off,
+    mediump vec2 dir,
+    mediump vec2 len,
+    mediump float lob,
+    mediump float clp,
+    mediump vec3 c
 ) {
-    vec2 v;
+    mediump vec2 v;
     v.x = (off.x * dir.x) + (off.y * dir.y);
     v.y = (off.x * (-dir.y)) + (off.y * dir.x);
     v *= len;
-    float d2 = v.x * v.x + v.y * v.y;
+    mediump float d2 = v.x * v.x + v.y * v.y;
     d2 = min(d2, clp);
-    float wB = (2.0 / 5.0) * d2 - 1.0;
-    float wA = lob * d2 - 1.0;
+    mediump float wB = (2.0 / 5.0) * d2 - 1.0;
+    mediump float wA = lob * d2 - 1.0;
     wB *= wB;
     wA *= wA;
     wB = (25.0 / 16.0) * wB - (25.0 / 16.0 - 1.0);
-    float w = wB * wA;
+    mediump float w = wB * wA;
     aC += c * w;
     aW += w;
 }
 
 void fsrEasuSet(
-    inout vec2 dir,
-    inout float len,
-    vec2 pp,
+    inout mediump vec2 dir,
+    inout mediump float len,
+    mediump vec2 pp,
     bool biS,
     bool biT,
     bool biU,
     bool biV,
-    float lA,
-    float lB,
-    float lC,
-    float lD,
-    float lE
+    mediump float lA,
+    mediump float lB,
+    mediump float lC,
+    mediump float lD,
+    mediump float lE
 ) {
-    float w = 0.0;
+    mediump float w = 0.0;
     if (biS) w = (1.0 - pp.x) * (1.0 - pp.y);
     if (biT) w = pp.x * (1.0 - pp.y);
     if (biU) w = (1.0 - pp.x) * pp.y;
     if (biV) w = pp.x * pp.y;
 
-    float dc = lD - lC;
-    float cb = lC - lB;
-    float lenX = max(abs(dc), abs(cb));
-    lenX = fsrAprxLoRcp(lenX);
-    float dirX = lD - lB;
+    mediump float dc = lD - lC;
+    mediump float cb = lC - lB;
+    mediump float lenX = 1.0 / max(max(abs(dc), abs(cb)), kTiny);
+    mediump float dirX = lD - lB;
     dir.x += dirX * w;
     lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
     lenX *= lenX;
     len += lenX * w;
 
-    float ec = lE - lC;
-    float ca = lC - lA;
-    float lenY = max(abs(ec), abs(ca));
-    lenY = fsrAprxLoRcp(lenY);
-    float dirY = lE - lA;
+    mediump float ec = lE - lC;
+    mediump float ca = lC - lA;
+    mediump float lenY = 1.0 / max(max(abs(ec), abs(ca)), kTiny);
+    mediump float dirY = lE - lA;
     dir.y += dirY * w;
     lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
     lenY *= lenY;
@@ -144,78 +141,77 @@ void fsrEasuSet(
 
 void main() {
     uvec2 ip = uvec2(gl_FragCoord.xy);
-    vec2 pp = vec2(ip) * pc.con0.xy + pc.con0.zw;
-    vec2 fp = floor(pp);
-    pp -= fp;
+    highp vec2 pp32 = vec2(ip) * pc.con0.xy + pc.con0.zw;
+    highp vec2 fp = floor(pp32);
+    mediump vec2 pp = pp32 - fp;  // in [0, 1)
 
-    vec2 p0 = fp * pc.con1.xy + pc.con1.zw;
-    vec2 p1 = p0 + pc.con2.xy;
-    vec2 p2 = p0 + pc.con2.zw;
-    vec2 p3 = p0 + pc.con3.xy;
+    highp vec2 p0 = fp * pc.con1.xy + pc.con1.zw;
+    highp vec2 p1 = p0 + pc.con2.xy;
+    highp vec2 p2 = p0 + pc.con2.zw;
+    highp vec2 p3 = p0 + pc.con3.xy;
 
-    vec4 bczzR = textureGather(src, p0, 0);
-    vec4 bczzG = textureGather(src, p0, 1);
-    vec4 bczzB = textureGather(src, p0, 2);
-    vec4 ijfeR = textureGather(src, p1, 0);
-    vec4 ijfeG = textureGather(src, p1, 1);
-    vec4 ijfeB = textureGather(src, p1, 2);
-    vec4 klhgR = textureGather(src, p2, 0);
-    vec4 klhgG = textureGather(src, p2, 1);
-    vec4 klhgB = textureGather(src, p2, 2);
-    vec4 zzonR = textureGather(src, p3, 0);
-    vec4 zzonG = textureGather(src, p3, 1);
-    vec4 zzonB = textureGather(src, p3, 2);
+    mediump vec4 bczzR = textureGather(src, p0, 0);
+    mediump vec4 bczzG = textureGather(src, p0, 1);
+    mediump vec4 bczzB = textureGather(src, p0, 2);
+    mediump vec4 ijfeR = textureGather(src, p1, 0);
+    mediump vec4 ijfeG = textureGather(src, p1, 1);
+    mediump vec4 ijfeB = textureGather(src, p1, 2);
+    mediump vec4 klhgR = textureGather(src, p2, 0);
+    mediump vec4 klhgG = textureGather(src, p2, 1);
+    mediump vec4 klhgB = textureGather(src, p2, 2);
+    mediump vec4 zzonR = textureGather(src, p3, 0);
+    mediump vec4 zzonG = textureGather(src, p3, 1);
+    mediump vec4 zzonB = textureGather(src, p3, 2);
 
-    vec4 bczzL = bczzB * 0.5 + (bczzR * 0.5 + bczzG);
-    vec4 ijfeL = ijfeB * 0.5 + (ijfeR * 0.5 + ijfeG);
-    vec4 klhgL = klhgB * 0.5 + (klhgR * 0.5 + klhgG);
-    vec4 zzonL = zzonB * 0.5 + (zzonR * 0.5 + zzonG);
+    mediump vec4 bczzL = bczzB * 0.5 + (bczzR * 0.5 + bczzG);
+    mediump vec4 ijfeL = ijfeB * 0.5 + (ijfeR * 0.5 + ijfeG);
+    mediump vec4 klhgL = klhgB * 0.5 + (klhgR * 0.5 + klhgG);
+    mediump vec4 zzonL = zzonB * 0.5 + (zzonR * 0.5 + zzonG);
 
-    float bL = bczzL.x;
-    float cL = bczzL.y;
-    float iL = ijfeL.x;
-    float jL = ijfeL.y;
-    float fL = ijfeL.z;
-    float eL = ijfeL.w;
-    float kL = klhgL.x;
-    float lL = klhgL.y;
-    float hL = klhgL.z;
-    float gL = klhgL.w;
-    float oL = zzonL.z;
-    float nL = zzonL.w;
+    mediump float bL = bczzL.x;
+    mediump float cL = bczzL.y;
+    mediump float iL = ijfeL.x;
+    mediump float jL = ijfeL.y;
+    mediump float fL = ijfeL.z;
+    mediump float eL = ijfeL.w;
+    mediump float kL = klhgL.x;
+    mediump float lL = klhgL.y;
+    mediump float hL = klhgL.z;
+    mediump float gL = klhgL.w;
+    mediump float oL = zzonL.z;
+    mediump float nL = zzonL.w;
 
-    vec2 dir = vec2(0.0);
-    float len = 0.0;
+    mediump vec2 dir = vec2(0.0);
+    mediump float len = 0.0;
     fsrEasuSet(dir, len, pp, true, false, false, false, bL, eL, fL, gL, jL);
     fsrEasuSet(dir, len, pp, false, true, false, false, cL, fL, gL, hL, kL);
     fsrEasuSet(dir, len, pp, false, false, true, false, fL, iL, jL, kL, nL);
     fsrEasuSet(dir, len, pp, false, false, false, true, gL, jL, kL, lL, oL);
 
-    vec2 dir2 = dir * dir;
-    float dirR = dir2.x + dir2.y;
-    bool zro = dirR < (1.0 / 32768.0);
-    dirR = fsrAprxLoRsq(dirR);
-    dirR = zro ? 1.0 : dirR;
+    mediump vec2 dir2 = dir * dir;
+    mediump float dirR = dir2.x + dir2.y;
+    bool zro = dirR < kTiny;
+    dirR = zro ? 1.0 : inversesqrt(dirR);
     dir.x = zro ? 1.0 : dir.x;
     dir *= dirR;
 
     len = len * 0.5;
     len *= len;
 
-    float stretch = (dir.x * dir.x + dir.y * dir.y) * fsrAprxLoRcp(max(abs(dir.x), abs(dir.y)));
-    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
-    float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
-    float clp = fsrAprxLoRcp(lob);
+    mediump float stretch = (dir.x * dir.x + dir.y * dir.y) / max(max(abs(dir.x), abs(dir.y)), kTiny);
+    mediump vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+    mediump float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
+    mediump float clp = 1.0 / lob;
 
-    vec3 tapF = vec3(ijfeR.z, ijfeG.z, ijfeB.z);
-    vec3 tapG = vec3(klhgR.w, klhgG.w, klhgB.w);
-    vec3 tapJ = vec3(ijfeR.y, ijfeG.y, ijfeB.y);
-    vec3 tapK = vec3(klhgR.x, klhgG.x, klhgB.x);
-    vec3 min4 = min(min(tapF, tapG), min(tapJ, tapK));
-    vec3 max4 = max(max(tapF, tapG), max(tapJ, tapK));
+    mediump vec3 tapF = vec3(ijfeR.z, ijfeG.z, ijfeB.z);
+    mediump vec3 tapG = vec3(klhgR.w, klhgG.w, klhgB.w);
+    mediump vec3 tapJ = vec3(ijfeR.y, ijfeG.y, ijfeB.y);
+    mediump vec3 tapK = vec3(klhgR.x, klhgG.x, klhgB.x);
+    mediump vec3 min4 = min(min(tapF, tapG), min(tapJ, tapK));
+    mediump vec3 max4 = max(max(tapF, tapG), max(tapJ, tapK));
 
-    vec3 aC = vec3(0.0);
-    float aW = 0.0;
+    mediump vec3 aC = vec3(0.0);
+    mediump float aW = 0.0;
     fsrEasuTap(aC, aW, vec2(0.0, -1.0) - pp, dir, len2, lob, clp, vec3(bczzR.x, bczzG.x, bczzB.x));
     fsrEasuTap(aC, aW, vec2(1.0, -1.0) - pp, dir, len2, lob, clp, vec3(bczzR.y, bczzG.y, bczzB.y));
     fsrEasuTap(aC, aW, vec2(-1.0, 1.0) - pp, dir, len2, lob, clp, vec3(ijfeR.x, ijfeG.x, ijfeB.x));
@@ -229,7 +225,7 @@ void main() {
     fsrEasuTap(aC, aW, vec2(1.0, 2.0) - pp, dir, len2, lob, clp, vec3(zzonR.z, zzonG.z, zzonB.z));
     fsrEasuTap(aC, aW, vec2(0.0, 2.0) - pp, dir, len2, lob, clp, vec3(zzonR.w, zzonG.w, zzonB.w));
 
-    vec3 pix = min(max4, max(min4, aC / aW));
+    mediump vec3 pix = min(max4, max(min4, aC / max(aW, kTiny)));
     fragColor = vec4(pix, 1.0);
 }
 )glsl";
@@ -260,19 +256,18 @@ inline constexpr std::string_view kFsrRcas = R"glsl(#version 450
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 fragColor;
 
-layout(set = 0, binding = 0) uniform sampler2D src;
+// Colour maths in 16-bit (`mediump`), as AMD's FsrRcasH: Mali runs fp16 at twice the fp32 rate.
+// Pixel positions stay 32-bit. The fp32 bit trick for 1/x is gone (an exact divide), and the 0/0
+// guards are 2^-14, the smallest normal fp16 (1e-6 would flush to zero).
+layout(set = 0, binding = 0) uniform mediump sampler2D src;
 
 layout(push_constant) uniform Push {
     vec4 con;
 } pc;
 
-float fsrAprxMedRcp(float a) {
-    float b = uintBitsToFloat(0x7ef19fffu - floatBitsToUint(a));
-    return b * (-b * a + 2.0);
-}
-
 void main() {
-    const float rcasLimit = 0.25 - (1.0 / 16.0);
+    const mediump float rcasLimit = 0.25 - (1.0 / 16.0);
+    const mediump float kTiny = 1.0 / 16384.0;
     ivec2 sz = textureSize(src, 0);
     ivec2 mx = max(sz - ivec2(1), ivec2(0));
     // con.zw: the rendered region in the image's top-left (0: the whole image), so a pass that
@@ -280,25 +275,26 @@ void main() {
     if (pc.con.z > 0.0) mx = clamp(ivec2(pc.con.zw) - ivec2(1), ivec2(0), mx);
     ivec2 sp = ivec2(gl_FragCoord.xy);
 
-    vec3 b = texelFetch(src, clamp(sp + ivec2(0, -1), ivec2(0), mx), 0).rgb;
-    vec3 d = texelFetch(src, clamp(sp + ivec2(-1, 0), ivec2(0), mx), 0).rgb;
-    vec4 ee = texelFetch(src, clamp(sp, ivec2(0), mx), 0);
-    vec3 e = ee.rgb;
-    vec3 f = texelFetch(src, clamp(sp + ivec2(1, 0), ivec2(0), mx), 0).rgb;
-    vec3 h = texelFetch(src, clamp(sp + ivec2(0, 1), ivec2(0), mx), 0).rgb;
+    mediump vec3 b = texelFetch(src, clamp(sp + ivec2(0, -1), ivec2(0), mx), 0).rgb;
+    mediump vec3 d = texelFetch(src, clamp(sp + ivec2(-1, 0), ivec2(0), mx), 0).rgb;
+    mediump vec4 ee = texelFetch(src, clamp(sp, ivec2(0), mx), 0);
+    mediump vec3 e = ee.rgb;
+    mediump vec3 f = texelFetch(src, clamp(sp + ivec2(1, 0), ivec2(0), mx), 0).rgb;
+    mediump vec3 h = texelFetch(src, clamp(sp + ivec2(0, 1), ivec2(0), mx), 0).rgb;
 
-    vec3 mn4 = min(min(b, d), min(f, h));
-    vec3 mx4 = max(max(b, d), max(f, h));
+    mediump vec3 mn4 = min(min(b, d), min(f, h));
+    mediump vec3 mx4 = max(max(b, d), max(f, h));
 
     // Guard 0/0 on flat black (mx4 == 0) or flat white (mn4 == 1) regions.
-    vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1e-6));
-    vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, vec3(-1e-6));
-    vec3 lobeRGB = max(-hitMin, hitMax);
-    float lobeMax = max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b));
-    float lobe = max(-rcasLimit, min(lobeMax, 0.0)) * pc.con.x;
+    mediump vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(kTiny));
+    mediump vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, vec3(-kTiny));
+    mediump vec3 lobeRGB = max(-hitMin, hitMax);
+    mediump float lobeMax = max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b));
+    mediump float sharp = pc.con.x;
+    mediump float lobe = max(-rcasLimit, min(lobeMax, 0.0)) * sharp;
 
-    float rcpL = fsrAprxMedRcp(4.0 * lobe + 1.0);
-    vec3 pix = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;
+    mediump float rcpL = 1.0 / (4.0 * lobe + 1.0);
+    mediump vec3 pix = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;
     fragColor = vec4(pix, ee.a);
 }
 )glsl";

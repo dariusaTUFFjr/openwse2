@@ -1213,6 +1213,11 @@ struct VulkanD3d9Backend::Impl {
         };
         std::vector<DynInst> insts;
         int cur = -1;
+        // Dynamic: `update_buffer` wrote the game's bytes straight into `insts[cur]`, so `shadow`
+        // is older than that copy. `dyn_sync_shadow` brings it up to date when a new copy must
+        // start from the old contents (rare: WSE2 locks its dynamic buffers with DISCARD or
+        // NOOVERWRITE).
+        bool shadow_stale = false;
     };
     std::unordered_map<std::uint64_t, BufferObj> buffers;
 
@@ -2799,6 +2804,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     void destroy_buffer_gpu(BufferObj& b) noexcept {
+        dyn_sync_shadow(b);  // the copies go: keep their bytes for the next draw
         if (b.vk_buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, b.vk_buf, nullptr);
         b.vk_buf = VK_NULL_HANDLE;
         alloc.free(b.vk_mem);
@@ -3127,6 +3133,27 @@ struct VulkanD3d9Backend::Impl {
         if (n == 0U) return;
         std::memcpy(static_cast<std::uint8_t*>(d.mem.mapped) + off, b.shadow.data() + off, n);
         alloc.flush(d.mem, off, n);
+    }
+    // Writes the game's bytes straight into copy `d` (no stop in `shadow`).
+    void dyn_write_bytes(BufferObj& b, BufferObj::DynInst& d, std::size_t off, std::span<const std::uint8_t> bytes) {
+        const std::size_t cap = std::max<std::size_t>(b.size, 16U);
+        if (off >= cap || d.mem.mapped == nullptr) return;
+        const std::size_t n = std::min(bytes.size(), cap - off);
+        if (n == 0U) return;
+        std::memcpy(static_cast<std::uint8_t*>(d.mem.mapped) + off, bytes.data(), n);
+        alloc.flush(d.mem, off, n);
+        b.shadow_stale = true;
+    }
+    // `shadow` = the current copy's bytes, when `dyn_write_bytes` made it older. The copy was
+    // written by the CPU, so it can be read back without an invalidate.
+    void dyn_sync_shadow(BufferObj& b) noexcept {
+        if (!b.shadow_stale) return;
+        b.shadow_stale = false;
+        if (b.cur < 0) return;
+        const BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
+        if (d.mem.mapped == nullptr) return;
+        const std::size_t n = std::min<std::size_t>(b.shadow.size(), std::max<std::size_t>(b.size, 16U));
+        std::memcpy(b.shadow.data(), d.mem.mapped, n);
     }
 
     void destroy_dummy_tex(DummyTex& d) noexcept {
@@ -6357,33 +6384,48 @@ void VulkanD3d9Backend::update_buffer(std::uint64_t id, std::uint32_t offset,
         return;
     }
     const std::size_t end = static_cast<std::size_t>(offset) + bytes.size();
-    if (b.shadow.size() < end) b.shadow.resize(end, 0U);
-    std::memcpy(b.shadow.data() + offset, bytes.data(), bytes.size());
+    auto write_shadow = [&] {
+        if (b.shadow.size() < end) b.shadow.resize(end, 0U);
+        std::memcpy(b.shadow.data() + offset, bytes.data(), bytes.size());
+    };
     if (!b.dynamic) {
+        write_shadow();
         b.dirty = true;
         b.dirty_lo = std::min<std::size_t>(b.dirty_lo, offset);
         b.dirty_hi = std::max(b.dirty_hi, end);
         return;
     }
-    // Dynamic: copy only what changed into a GPU-visible copy now, as a D3D9 driver would.
-    if (!impl_->gpu_ready || b.cur < 0) return;  // the next draw copies the whole buffer
-    Impl::BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
-    if ((lock_flags & kLockNoOverwrite) != 0U || !impl_->dyn_busy(d)) {
-        // NOOVERWRITE: the game promises queued draws do not read these bytes.
-        impl_->dyn_write(b, d, offset, bytes.size());
+    // Dynamic: the bytes go straight into a GPU-visible copy, as a D3D9 driver would. Through
+    // `shadow` they were copied twice per Unlock: ~540 MB/s of memcpy in a battle, 28% of the
+    // DirectX thread (simpleperf 2026-12-02; WSE2 locks whole 2-6 MB buffers with DISCARD).
+    if (!impl_->gpu_ready) {
+        write_shadow();  // the first draw copies the whole buffer
         return;
     }
+    if (b.cur >= 0) {
+        Impl::BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
+        if ((lock_flags & kLockNoOverwrite) != 0U || !impl_->dyn_busy(d)) {
+            // NOOVERWRITE: the game promises queued draws do not read these bytes.
+            impl_->dyn_write_bytes(b, d, offset, bytes);
+            return;
+        }
+    }
+    const bool keep_rest = (lock_flags & kLockDiscard) == 0U;  // a discarded buffer's other bytes are undefined
+    if (keep_rest || b.cur < 0) impl_->dyn_sync_shadow(b);
     const int ni = impl_->dyn_acquire(b);
     if (ni < 0) {
-        b.cur = -1;
+        impl_->dyn_sync_shadow(b);
+        write_shadow();
+        b.cur = -1;  // the next draw copies the whole buffer
         return;
     }
     b.cur = ni;
     Impl::BufferObj::DynInst& fresh = b.insts[static_cast<std::size_t>(ni)];
-    if ((lock_flags & kLockDiscard) != 0U) {
-        impl_->dyn_write(b, fresh, offset, bytes.size());  // a discarded buffer's other bytes are undefined
-    } else {
+    if (keep_rest) {
+        write_shadow();
         impl_->dyn_write(b, fresh, 0U, b.shadow.size());
+    } else {
+        impl_->dyn_write_bytes(b, fresh, offset, bytes);
     }
 }
 
