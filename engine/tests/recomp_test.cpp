@@ -6144,11 +6144,6 @@ void test_d3d9_backend_and_preshader() {
         b.resize(at + 2);
         std::memcpy(b.data() + at, &v, 2);
     };
-    auto putf = [&](std::vector<std::uint8_t>& b, float f) {
-        std::uint32_t v = 0;
-        std::memcpy(&v, &f, 4);
-        put32(b, v);
-    };
     auto make_comment = [&](std::uint32_t fourcc, const std::vector<std::uint8_t>& payload) {
         std::vector<std::uint8_t> pad = payload;
         while (pad.size() % 4 != 0) pad.push_back(0);
@@ -6200,15 +6195,18 @@ void test_d3d9_backend_and_preshader() {
         {"vScale", 2, 4, 1, 1, 3, 1, 4},
         {"sDiff", 3, 0, 1, 4, 10, 1, 1},
     });
-    // Preshader: input vScale at c0 (scalar slots 0..3), CLIT = {2.0f, -1.0f, 0.0f, 3.0f}.
+    // Preshader: input vScale at c0 (scalar slots 0..3), CLIT = {2.0, -1.0, 0.0, 3.0}.
+    // CLIT holds a 32-bit count followed by doubles, as in the retail .fxo files.
     // FXLC insn 1: scalar-broadcast mul (0x80000A05, ncomp=1) r0.x = c0.x * clit[0]
     // FXLC insn 2: add (0x00000204, ncomp=1) oc[40] (c10.x) = r0.x + clit[3]
     // FXLC insn 3: lt (0x00000A02, ncomp=1) ob[0] (b0.x) = (clit[1] < c0.x)
     std::vector<std::uint8_t> clit;
-    putf(clit, 2.0F);
-    putf(clit, -1.0F);
-    putf(clit, 0.0F);
-    putf(clit, 3.0F);
+    put32(clit, 4);
+    for (const double d : {2.0, -1.0, 0.0, 3.0}) {
+        std::uint8_t raw[8];
+        std::memcpy(raw, &d, 8);
+        clit.insert(clit.end(), raw, raw + 8);
+    }
     std::vector<std::uint8_t> fxlc;
     put32(fxlc, 3);  // 3 instructions
     // insn 1: mul_s r[0] = c[0] * clit[0]
@@ -6265,6 +6263,24 @@ void test_d3d9_backend_and_preshader() {
            "d3d9 ctab: parses matrix, vector, and sampler entries");
     expect(pres_ok && parsed_pres.insns.size() == 3 && std::fabs(out_c[40] - 13.0F) < 1e-5F && out_b[0] == 1,
            "d3d9 preshader: parses and evaluates FXLC (5.0 * 2.0 + 3.0 == 13.0, -1.0 < 5.0 -> b0=1)");
+    {
+        // An int loop count in i0 packs as {count, 0, 1, 0}, as native D3DX9 does, so `loop aL, i0` steps by 1.
+        sh::CtabEntry ie;
+        ie.reg_set = 1;
+        ie.reg_index = 0;
+        ie.reg_count = 1;
+        ie.cls = 0;
+        ie.type = 2;
+        ie.rows = 1;
+        ie.cols = 1;
+        const std::int32_t count = 3;
+        std::vector<std::uint8_t> val(4);
+        std::memcpy(val.data(), &count, 4);
+        D3d9StageConstants sc{};
+        d3d9_fx_detail::pack_ctab_entry(ie, val, 1, 1, 2, sc);
+        expect(sc.i[0] == 3 && sc.i[1] == 0 && sc.i[2] == 1 && sc.i[3] == 0,
+               "d3d9 effect: an int loop count packs as {count, 0, 1, 0}");
+    }
 
     // 2. Recording mock D3d9Backend to test D3d9CaptureReplayer + live shim::D3d9 forwarding.
     struct MockBackend final : D3d9Backend {

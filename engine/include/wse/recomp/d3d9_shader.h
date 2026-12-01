@@ -850,10 +850,18 @@ inline bool parse_preshader(std::span<const std::uint8_t> bytecode, Preshader& o
                         q += cbytes;
                         if (cbytes >= 32 && std::memcmp(chunk.data(), "CTAB", 4) == 0) {
                             (void)parse_ctab_payload(chunk.subspan(4), out.ctab);
-                        } else if (cbytes >= 4 && std::memcmp(chunk.data(), "CLIT", 4) == 0) {
-                            const std::size_t nflt = (cbytes - 4) / 4;
-                            out.literals.resize(nflt);
-                            if (nflt != 0) std::memcpy(out.literals.data(), chunk.data() + 4, nflt * 4);
+                        } else if (cbytes >= 8 && std::memcmp(chunk.data(), "CLIT", 4) == 0) {
+                            // CLIT is a 32-bit count followed by that many doubles (every CLIT chunk in
+                            // the retail mb_wse2_3_0.fxo has size 8 + 8 * count).
+                            std::uint32_t count = 0;
+                            std::memcpy(&count, chunk.data() + 4, 4);
+                            if (count > (cbytes - 8) / 8) return false;
+                            out.literals.resize(count);
+                            for (std::uint32_t k = 0; k < count; ++k) {
+                                double v = 0.0;
+                                std::memcpy(&v, chunk.data() + 8 + static_cast<std::size_t>(k) * 8U, 8);
+                                out.literals[k] = static_cast<float>(v);
+                            }
                         } else if (cbytes >= 8 && std::memcmp(chunk.data(), "FXLC", 4) == 0) {
                             auto rd32 = [&](std::size_t& off, std::uint32_t& v) -> bool {
                                 if (off > chunk.size() || chunk.size() - off < 4) return false;

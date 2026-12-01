@@ -306,6 +306,9 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
         for (std::uint32_t k = 0; k < n && static_cast<std::uint32_t>(e.reg_index) + k < 16U; ++k) {
             const std::size_t rbase = (static_cast<std::size_t>(e.reg_index) + k) * 4U;
             dst.i[rbase] = dst.i[rbase + 1] = dst.i[rbase + 2] = dst.i[rbase + 3] = 0;
+            // A scalar int in an i# register is a loop count: native D3DX9 writes {count, 0, 1, 0}, so
+            // `loop aL, i#` steps by 1 (checked against d3dx9_43.dll on Windows).
+            if (comps == 1U) dst.i[rbase + 2] = 1;
             for (std::uint32_t c = 0; c < comps; ++c) {
                 dst.i[rbase + c] = static_cast<std::int32_t>(read_word(static_cast<std::size_t>(k) * comps + c));
             }
