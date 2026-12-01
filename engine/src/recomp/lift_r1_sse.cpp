@@ -188,7 +188,7 @@ Value* by_rounding_mode(Ctx& c, Value* rc, Fast&& fast, Slow&& slow) {
     llvm::BasicBlock* other_bb = llvm::BasicBlock::Create(c.C, "rc_other", c.F);
     llvm::BasicBlock* done = llvm::BasicBlock::Create(c.C, "rc_done", c.F);
     llvm::MDBuilder md(c.C);
-    c.B.CreateCondBr(c.B.CreateICmpEQ(rc, c.B.getInt32(0)), near_bb, other_bb, md.createLikelyBranchWeights());
+    c.B.CreateCondBr(c.B.CreateICmpEQ(rc, c.B.getInt32(0)), near_bb, other_bb, md.createBranchWeights(2000, 1));
     c.B.SetInsertPoint(near_bb);
     Value* a = fast();
     llvm::BasicBlock* a_end = c.B.GetInsertBlock();
