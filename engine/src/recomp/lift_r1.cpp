@@ -1047,8 +1047,15 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
     c.stack_reg_mask = static_cast<std::uint16_t>((1U << 4) | (c.rbp_is_frame_ptr ? (1U << 5) : 0U));
     c.keep_volatile = impl.image.resumable.count(fn.entry) != 0;
     c.abi_keeper = impl.image.abi_keepers.count(fn.entry) != 0;
-    // Call-free loops: a backward branch whose span [target, branch] holds no call (and no
-    // indirect jump, which may leave the span). Their relaxed shared accesses stay volatile.
+    // Spin-wait loops: a backward branch whose span [target, branch] holds no call (and no
+    // indirect jump, which may leave the span), and either a `pause` or at most
+    // `kSpinLoopMaxInsns` instructions. Their relaxed shared accesses stay volatile, so a loop
+    // that polls a flag another thread sets re-reads it. Before 2026-12-02 every call-free loop
+    // counted: 314 hot functions, ~45% of the battle's game samples, kept volatile accesses in
+    // ordinary loops (bone updates, key lookups, render lists). A scan of the exe's 14,644
+    // functions found no relaxed-TSO poll loop without `pause` (the three with `pause` are
+    // already strict: `function_has_sync`); a poll loop is a load, a test and a branch.
+    constexpr std::size_t kSpinLoopMaxInsns = 8;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> spin_ranges;
     for (const auto& [bva, bd] : fn.insns) {
         const auto bcat = bd.ins.meta.category;
@@ -1059,6 +1066,8 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
         ZyanU64 target = 0;
         if (!ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&bd.ins, &bd.ops[0], bd.va, &target)) || target > bva) continue;
         bool calls = false;
+        bool pause = false;
+        std::size_t insns = 0;
         for (auto it = fn.insns.lower_bound(target); it != fn.insns.end() && it->first <= bva; ++it) {
             const auto icat = it->second.ins.meta.category;
             if (icat == ZYDIS_CATEGORY_CALL ||
@@ -1066,8 +1075,10 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
                 calls = true;
                 break;
             }
+            pause = pause || it->second.ins.mnemonic == ZYDIS_MNEMONIC_PAUSE;
+            ++insns;
         }
-        if (!calls) spin_ranges.emplace_back(target, bd.next());
+        if (!calls && (pause || insns <= kSpinLoopMaxInsns)) spin_ranges.emplace_back(target, bd.next());
     }
     // B1 (`abi_contract.h`, `guest_call`): what a call to an `abi_keepers` function stores and
     // reloads besides the flags: the volatile registers, rsp, and this frame's frame register.
@@ -1696,6 +1707,33 @@ bool R1Translator::emit_object(int opt_level, std::vector<char>& object, Transla
         if (it != impl_->functions.end() && !it->second->empty()) {
             it->second->addFnAttr(llvm::Attribute::NoInline);
             it->second->addFnAttr(llvm::Attribute::OptimizeNone);
+        }
+    }
+    // Every function here that takes the thread's CpuState* first: no other pointer reaches that
+    // state while it runs (only the crash report reads it, through Runtime::current_thread_state),
+    // and no callee keeps it. `noalias` + `nocapture` let LLVM keep guest registers a function
+    // never touches out of its loads and stores across calls and guest memory accesses (without
+    // `nocapture` on the calls, BasicAA gives up on `noalias` after the first call).
+    // `optnone` functions take no attributes the optimiser would act on.
+    for (llvm::Function& fn : m) {
+        if (fn.isDeclaration() || fn.arg_size() == 0 || !fn.getArg(0)->getType()->isPointerTy() ||
+            fn.hasFnAttribute(llvm::Attribute::OptimizeNone)) {
+            continue;
+        }
+        const bool takes_state = fn.getFunctionType() == impl_->guest_fn_ty() || fn.getFunctionType() == impl_->fast_fn_ty();
+        if (!takes_state) continue;
+        fn.addParamAttr(0, llvm::Attribute::NoAlias);
+        fn.addParamAttr(0, llvm::Attribute::NoCapture);
+        fn.addDereferenceableParamAttr(0, sizeof(CpuState));
+        fn.addParamAttr(0, llvm::Attribute::getWithAlignment(ctx, llvm::Align(alignof(CpuState))));
+        llvm::Argument* st = fn.getArg(0);
+        for (llvm::BasicBlock& bb : fn) {
+            for (llvm::Instruction& inst : bb) {
+                if (auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+                    call != nullptr && call->arg_size() != 0 && call->getArgOperand(0) == st) {
+                    call->addParamAttr(0, llvm::Attribute::NoCapture);
+                }
+            }
         }
     }
     const double lift_ms = impl_->lift_ms;

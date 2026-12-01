@@ -5,6 +5,8 @@
 
 #include "lift_r1_ctx.h"
 
+#include <llvm/IR/MDBuilder.h>
+
 #include <array>
 
 namespace wse::recomp::r1 {
@@ -176,7 +178,33 @@ Value* mxcsr_rc(Ctx& c) {
     return c.B.CreateAnd(c.B.CreateLShr(mxcsr, 13), c.B.getInt32(3));
 }
 
-Value* round_with_mode(Ctx& c, Value* x, Value* rc_i32) {
+// `rc == 0 ? fast() : slow()` as a branch, so the usual round-to-nearest case runs only `fast`. A
+// select ran the whole four-mode emulation (~25 operations) on every conversion; WSE2 never changes
+// MXCSR.RC (the exe's only LDMXCSRs, in fmod and fmodf, restore a saved value), so the branch is
+// always taken the same way. Both sides give bit-identical results to the select.
+template <typename Fast, typename Slow>
+Value* by_rounding_mode(Ctx& c, Value* rc, Fast&& fast, Slow&& slow) {
+    llvm::BasicBlock* near_bb = llvm::BasicBlock::Create(c.C, "rc_nearest", c.F);
+    llvm::BasicBlock* other_bb = llvm::BasicBlock::Create(c.C, "rc_other", c.F);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(c.C, "rc_done", c.F);
+    llvm::MDBuilder md(c.C);
+    c.B.CreateCondBr(c.B.CreateICmpEQ(rc, c.B.getInt32(0)), near_bb, other_bb, md.createLikelyBranchWeights());
+    c.B.SetInsertPoint(near_bb);
+    Value* a = fast();
+    llvm::BasicBlock* a_end = c.B.GetInsertBlock();
+    c.B.CreateBr(done);
+    c.B.SetInsertPoint(other_bb);
+    Value* b = slow();
+    llvm::BasicBlock* b_end = c.B.GetInsertBlock();
+    c.B.CreateBr(done);
+    c.B.SetInsertPoint(done);
+    llvm::PHINode* phi = c.B.CreatePHI(a->getType(), 2);
+    phi->addIncoming(a, a_end);
+    phi->addIncoming(b, b_end);
+    return phi;
+}
+
+Value* round_with_mode_select(Ctx& c, Value* x, Value* rc_i32) {
     Value* r0 = c.B.CreateUnaryIntrinsic(llvm::Intrinsic::roundeven, x);
     Value* r1 = c.B.CreateUnaryIntrinsic(llvm::Intrinsic::floor, x);
     Value* r2 = c.B.CreateUnaryIntrinsic(llvm::Intrinsic::ceil, x);
@@ -184,6 +212,12 @@ Value* round_with_mode(Ctx& c, Value* x, Value* rc_i32) {
     Value* r = c.B.CreateSelect(c.B.CreateICmpEQ(rc_i32, c.B.getInt32(1)), r1, r0);
     r = c.B.CreateSelect(c.B.CreateICmpEQ(rc_i32, c.B.getInt32(2)), r2, r);
     return c.B.CreateSelect(c.B.CreateICmpEQ(rc_i32, c.B.getInt32(3)), r3, r);
+}
+
+Value* round_with_mode(Ctx& c, Value* x, Value* rc_i32) {
+    return by_rounding_mode(
+        c, rc_i32, [&] { return c.B.CreateUnaryIntrinsic(llvm::Intrinsic::roundeven, x); },
+        [&] { return round_with_mode_select(c, x, rc_i32); });
 }
 
 Value* round_with_imm(Ctx& c, Value* x, unsigned mode) {
@@ -214,10 +248,19 @@ Value* fp_to_si_checked(Ctx& c, Value* x, Type* dst_int_ty, bool trunc_mode) {
 }
 
 // Signed integer -> float/double honoring all 4 MXCSR rounding modes via exact magnitude bitops.
+Value* si64_to_fp_other_modes(Ctx& c, Value* x64, Type* fp_ty, Value* rc);
+Value* v4i32_to_v4f_other_modes(Ctx& c, Value* v, Value* rc);
+
 Value* si64_to_fp_mxcsr(Ctx& c, Value* x64, Type* fp_ty) {
+    Value* rc = mxcsr_rc(c);
+    return by_rounding_mode(c, rc, [&] { return c.B.CreateSIToFP(x64, fp_ty); },
+                            [&] { return si64_to_fp_other_modes(c, x64, fp_ty, rc); });
+}
+
+// The directed rounding modes of `si64_to_fp_mxcsr` (nearest-even included, for the select).
+Value* si64_to_fp_other_modes(Ctx& c, Value* x64, Type* fp_ty, Value* rc) {
     const unsigned mant_bits = fp_ty->isDoubleTy() ? 53U : 24U;
     Value* rne = c.B.CreateSIToFP(x64, fp_ty);
-    Value* rc = mxcsr_rc(c);
     Value* is_rne = c.B.CreateICmpEQ(rc, c.B.getInt32(0));
     Value* zero = c.B.getInt64(0);
     Value* neg = c.B.CreateICmpSLT(x64, zero);
@@ -241,10 +284,16 @@ Value* si64_to_fp_mxcsr(Ctx& c, Value* x64, Type* fp_ty) {
 }
 
 Value* v4i32_to_v4f_mxcsr(Ctx& c, Value* v) {
+    Value* rc = mxcsr_rc(c);
+    return by_rounding_mode(c, rc, [&] { return c.B.CreateSIToFP(v, v4f_ty(c)); },
+                            [&] { return v4i32_to_v4f_other_modes(c, v, rc); });
+}
+
+// The directed rounding modes of `v4i32_to_v4f_mxcsr` (nearest-even included, for the select).
+Value* v4i32_to_v4f_other_modes(Ctx& c, Value* v, Value* rc) {
     auto* v4i = v4i32_ty(c);
     auto* v4f = v4f_ty(c);
     Value* rne = c.B.CreateSIToFP(v, v4f);
-    Value* rc = mxcsr_rc(c);
     Value* is_rne = c.B.CreateICmpEQ(rc, c.B.getInt32(0));
     Value* zero = llvm::ConstantAggregateZero::get(v4i);
     Value* ones = llvm::ConstantInt::get(v4i, 1, false);
