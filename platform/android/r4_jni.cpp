@@ -435,12 +435,6 @@ std::string format_fixed1(double v) {
     return std::string(buf);
 }
 
-std::string format_fixed2(double v) {
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%.2f", v);
-    return std::string(buf);
-}
-
 struct ThermalProbe {
     void* lib = nullptr;
     void* mgr = nullptr;
