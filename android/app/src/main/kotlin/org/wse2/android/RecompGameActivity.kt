@@ -86,7 +86,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var hapticWhenDealing = true
     private var hapticStrength = 60
 
-    private var pictureResIndex = 0
     private var pictureSharpen = true
     private var pictureFxaa = false
     private var pictureTargetFps = 60
@@ -773,9 +772,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             keyboardOverlay?.dismiss()
             if (quickOptionsOverlay?.isShowing == true) return@runOnUiThread
             val cb = object : QuickOptionsOverlay.Callbacks {
-                override var pictureResIndex: Int
-                    get() = this@RecompGameActivity.pictureResIndex
-                    set(value) { this@RecompGameActivity.pictureResIndex = value }
                 override var pictureTargetFps: Int
                     get() = this@RecompGameActivity.pictureTargetFps
                     set(value) { this@RecompGameActivity.pictureTargetFps = value }
@@ -910,23 +906,12 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         hapticWhenDealing = c.hapticWhenDealing
         hapticStrength = c.hapticStrength
 
-        val autoRes = intent.getBooleanExtra(EXTRA_AUTO_RESOLUTION, true)
-        val scale = intent.getFloatExtra(EXTRA_RENDER_SCALE, 1.0f)
-        val fallbackResIdx = if (autoRes) 0 else when {
-            scale >= 0.95f -> 1
-            scale >= 0.80f -> 2
-            scale >= 0.71f -> 3
-            scale >= 0.58f -> 4
-            else -> 5
-        }
         val fallbackPic = ModulePicturePrefs(
-            resolutionIndex = fallbackResIdx,
             sharpen = intent.getFloatExtra(EXTRA_SHARPNESS, 0.2f) > 0.01f,
             fxaa = intent.getBooleanExtra(EXTRA_FXAA, false),
             targetFps = intent.getIntExtra(EXTRA_TARGET_FPS, 60).coerceIn(30, 120)
         )
         val p = ModuleProfileStore.loadPicturePrefs(filesDir, activeModule, fallbackPic)
-        pictureResIndex = p.resolutionIndex
         pictureSharpen = p.sharpen
         pictureFxaa = p.fxaa
         pictureTargetFps = p.targetFps
@@ -967,7 +952,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     private fun pushGraphicsConfig() {
         val pic = ModulePicturePrefs(
-            resolutionIndex = pictureResIndex.coerceIn(0, 5),
             sharpen = pictureSharpen,
             fxaa = pictureFxaa,
             targetFps = pictureTargetFps.coerceIn(30, 120)
@@ -975,8 +959,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         ModuleProfileStore.savePicturePrefs(filesDir, activeModule, pic)
         if (R4Native.loadError != null) return
         R4Native.nativeSetGraphicsConfig(
-            pic.fixedRenderScale,
-            pic.autoResolution,
             pic.sharpnessValue,
             pic.fxaa,
             pic.targetFps.toFloat()
@@ -1041,13 +1023,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val shaderCacheDir = intent.getStringExtra(EXTRA_SHADER_CACHE_DIR).orEmpty()
         val maxTextureSize = intent.getIntExtra(EXTRA_MAX_TEXTURE_SIZE, 0).coerceAtLeast(0)
         val pic = ModulePicturePrefs(
-            resolutionIndex = pictureResIndex,
             sharpen = pictureSharpen,
             fxaa = pictureFxaa,
             targetFps = pictureTargetFps
         )
-        val renderScale = pic.fixedRenderScale
-        val autoResolution = pic.autoResolution
         val sharpness = pic.sharpnessValue
         val fxaa = pic.fxaa
         val customDriverSharedBuffers = intent.getBooleanExtra(EXTRA_CUSTOM_DRIVER_SHARED_BUFFERS, false)
@@ -1114,8 +1093,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     nativeLibDir,
                     shaderCacheDir,
                     maxTextureSize,
-                    renderScale,
-                    autoResolution,
                     sharpness,
                     fxaa,
                     pic.targetFps.toFloat(),
@@ -1215,8 +1192,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_NATIVE_LIB_DIR = "wse.recomp.native_lib_dir"
         const val EXTRA_SHADER_CACHE_DIR = "wse.recomp.shader_cache_dir"
         const val EXTRA_MAX_TEXTURE_SIZE = "wse.recomp.max_texture_size"
-        const val EXTRA_RENDER_SCALE = "wse.recomp.render_scale"
-        const val EXTRA_AUTO_RESOLUTION = "wse.recomp.auto_resolution"
         const val EXTRA_SHARPNESS = "wse.recomp.sharpness"
         const val EXTRA_FXAA = "wse.recomp.fxaa"
         const val EXTRA_CUSTOM_DRIVER_SHARED_BUFFERS = "wse.recomp.custom_driver_shared_buffers"

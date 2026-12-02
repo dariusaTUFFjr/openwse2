@@ -108,9 +108,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _showFpsOverlay = MutableStateFlow(false)
     val showFpsOverlay: StateFlow<Boolean> = _showFpsOverlay.asStateFlow()
 
-    private val _pictureResolutionIndex = MutableStateFlow(0)
-    val pictureResolutionIndex: StateFlow<Int> = _pictureResolutionIndex.asStateFlow()
-
     private val _pictureSharpen = MutableStateFlow(true)
     val pictureSharpen: StateFlow<Boolean> = _pictureSharpen.asStateFlow()
 
@@ -751,7 +748,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             app.filesDir,
             moduleName,
             ModulePicturePrefs(
-                resolutionIndex = _pictureResolutionIndex.value.coerceIn(0, 5),
                 sharpen = _pictureSharpen.value,
                 fxaa = _pictureFxaa.value,
                 targetFps = targetFps
@@ -772,8 +768,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         nativeLibDir = nativeLibDir,
                         shaderCacheDir = shaderCache.absolutePath,
                         maxTextureSize = maxTex,
-                        renderScale = modPic.fixedRenderScale,
-                        autoResolution = modPic.autoResolution,
                         sharpness = modPic.sharpnessValue,
                         fxaa = modPic.fxaa,
                         customDriverSharedBuffers = _customDriverSharedBuffers.value,
@@ -1017,23 +1011,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         updateRglConfig { it.copy(forceVsync = vsync) }
     }
 
-    fun setRenderScalePercent(percent: Int) {
-        val prev = lastCommittedSettings ?: return
-        val snapped = snapPercent(percent, RENDER_SCALE_MIN, RENDER_SCALE_MAX)
-        if (snapped == prev.renderScalePercent) {
-            return
-        }
-        val next = prev.copy(
-            qualityPresetKey = QUALITY_PRESET_CUSTOM,
-            renderScalePercent = snapped
-        )
-        val json = JSONObject()
-            .put("render_scale", formatScaleDecimal(snapped))
-            .put("quality_preset", QUALITY_PRESET_CUSTOM)
-            .toString()
-        commitSettingsChange(next, json, refreshGraphics = false)
-    }
-
     fun setMaxTextureSize(maxTextureSize: Int) {
         val prev = lastCommittedSettings ?: return
         if (maxTextureSize !in TEXTURE_SIZE_VALUES || maxTextureSize == prev.maxTextureSize) {
@@ -1061,22 +1038,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
         val json = JSONObject()
             .put("thermal_throttling_enabled", enabled.toString())
-            .put("quality_preset", QUALITY_PRESET_CUSTOM)
-            .toString()
-        commitSettingsChange(next, json, refreshGraphics = false)
-    }
-
-    fun setDynamicResolution(enabled: Boolean) {
-        val prev = lastCommittedSettings ?: return
-        if (enabled == prev.dynamicResolutionEnabled) {
-            return
-        }
-        val next = prev.copy(
-            qualityPresetKey = QUALITY_PRESET_CUSTOM,
-            dynamicResolutionEnabled = enabled
-        )
-        val json = JSONObject()
-            .put("dynamic_resolution_enabled", enabled.toString())
             .put("quality_preset", QUALITY_PRESET_CUSTOM)
             .toString()
         commitSettingsChange(next, json, refreshGraphics = false)
@@ -1227,7 +1188,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun restorePreferences() {
         val prefs = prefs()
         _showFpsOverlay.value = prefs.getBoolean(KEY_SHOW_FPS_OVERLAY, false)
-        _pictureResolutionIndex.value = prefs.getInt(KEY_PICTURE_RESOLUTION_INDEX, 0).coerceIn(0, 5)
         _pictureSharpen.value = prefs.getBoolean(KEY_PICTURE_SHARPEN, true)
         _pictureFxaa.value = prefs.getBoolean(KEY_PICTURE_FXAA, false)
         _customDriverSharedBuffers.value = prefs.getBoolean(KEY_CUSTOM_DRIVER_SHARED_BUFFERS, false)
@@ -1279,7 +1239,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     "thermal_throttling_enabled",
                     prefs.getBoolean(KEY_THERMAL_THROTTLE, true).toString()
                 )
-                .put("dynamic_resolution_enabled", "true")
                 .put("lod_bias_scaling_enabled", "true")
                 .put("gyro_aim_enabled", prefs.getBoolean(KEY_GYRO_AIM, false).toString())
                 .put("pinch_zoom_enabled", prefs.getBoolean(KEY_PINCH_ZOOM, true).toString())
@@ -1399,10 +1358,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             qualityPresetKey = snappedReloaded.qualityPresetKey,
             frameRateCapHz = snappedReloaded.frameRateCapHz,
             presentModeKey = snappedReloaded.presentModeKey,
-            renderScalePercent = snappedReloaded.renderScalePercent,
             maxTextureSize = snappedReloaded.maxTextureSize,
             thermalThrottlingEnabled = snappedReloaded.thermalThrottlingEnabled,
-            dynamicResolutionEnabled = snappedReloaded.dynamicResolutionEnabled,
             lodBiasScalingEnabled = snappedReloaded.lodBiasScalingEnabled
         )
         lastCommittedSettings = merged
@@ -2038,14 +1995,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return Math.round(max)
     }
 
-    fun setPictureResolution(index: Int) {
-        val clamped = index.coerceIn(0, 5)
-        if (_pictureResolutionIndex.value == clamped) return
-        _pictureResolutionIndex.value = clamped
-        prefs().edit().putInt(KEY_PICTURE_RESOLUTION_INDEX, clamped).apply()
-        syncSelectedModulePicture { it.copy(resolutionIndex = clamped) }
-    }
-
     fun setPictureSharpen(enabled: Boolean) {
         if (_pictureSharpen.value == enabled) return
         _pictureSharpen.value = enabled
@@ -2083,8 +2032,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val UI_ASPECT_LABELS = LauncherDefaults.UI_ASPECT_LABELS
         val UI_ASPECT_KEYS = LauncherDefaults.UI_ASPECT_KEYS
 
-        const val RENDER_SCALE_MIN = LauncherDefaults.RENDER_SCALE_MIN
-        const val RENDER_SCALE_MAX = LauncherDefaults.RENDER_SCALE_MAX
         const val UI_SCALE_MIN = LauncherDefaults.UI_SCALE_MIN
         const val UI_SCALE_MAX = LauncherDefaults.UI_SCALE_MAX
         const val SCALE_STEP = LauncherDefaults.SCALE_STEP
@@ -2099,7 +2046,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_DRIVER_PATH_PREFIX = "driver_path_"
         private const val KEY_DRIVER_NAME_PREFIX = "driver_name_"
         private const val KEY_SHOW_FPS_OVERLAY = "show_fps_overlay"
-        private const val KEY_PICTURE_RESOLUTION_INDEX = "picture_resolution_index"
         private const val KEY_PICTURE_SHARPEN = "picture_sharpen"
         private const val KEY_PICTURE_FXAA = "picture_fxaa"
         private const val KEY_CUSTOM_DRIVER_SHARED_BUFFERS = "custom_driver_shared_buffers"
@@ -2196,11 +2142,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 qualityPresetKey = preset,
                 frameRateCapHz = cap,
                 presentModeKey = mode,
-                renderScalePercent = snapPercent(
-                    state.renderScalePercent,
-                    RENDER_SCALE_MIN,
-                    RENDER_SCALE_MAX
-                ),
                 maxTextureSize = tex,
                 uiAspectKey = aspect,
                 uiScalePercent = snapPercent(state.uiScalePercent, UI_SCALE_MIN, UI_SCALE_MAX),

@@ -730,7 +730,6 @@ int main(int argc, char** argv) {
         cfg.pipeline_cache_path = (work / "r7_pipeline_cache.bin").string();
         cfg.prefer_bc_compression = probe.texture_compression_bc;
         cfg.prefer_etc2 = false;
-        cfg.render_scale = 1.0F;
         vk_backend = std::make_shared<wse::platform::VulkanD3d9Backend>(vk_loader, std::move(cfg));
     }
 

@@ -13,7 +13,6 @@
 #include "wse/asset/shader.h"
 #include "wse/asset/shader_compiler.h"
 #include "wse/asset/texture_cache.h"
-#include "wse/platform/dynres.h"
 #include "wse/platform/frame_presenter.h"
 #include "wse/platform/postfx_shaders.h"
 #include "wse/recomp/d3d9_shader.h"
@@ -62,9 +61,11 @@ constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // un
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
 // frame N+1 while the GPU draws frame N. Each slot owns its command buffers, fence and host rings.
 constexpr std::size_t kFramesInFlight = 2U;
-// GPU time per render pass (the report's "gpu passes:" line): a timestamp before each pass begins,
-// in queries 2.., after the frame's start (0) and end (1). Passes past this many go uncounted.
+// GPU time per render pass (the report's "gpu passes:" line): two timestamps per pass (before
+// begin and after end, outside the pass), in queries 2.., after frame start (0) and end (1).
+// Passes past `kMaxPassTimestamps` go uncounted.
 constexpr std::uint32_t kMaxPassTimestamps = 48U;
+constexpr std::uint32_t kPassQueryCount = 2U + 2U * kMaxPassTimestamps;
 // What a pass draws into, for that line: kind in the top 4 bits, then width and height.
 enum class PassKind : std::uint32_t { Start = 0, Screen = 1, Target = 2, PostFx = 3, Overlay = 4 };
 constexpr std::uint32_t pass_key(PassKind k, std::uint32_t w = 0U, std::uint32_t h = 0U) noexcept {
@@ -205,6 +206,13 @@ void set_err(std::string* out, std::string msg) {
     case 6: return prim_count + 2U;
     default: return 0U;
     }
+}
+
+[[nodiscard]] std::uint64_t triangle_count_for_prims(std::uint32_t prim_type, std::uint32_t prim_count,
+                                                     std::uint32_t inst_count) noexcept {
+    return (prim_type >= 4U && prim_type <= 6U)
+               ? static_cast<std::uint64_t>(prim_count) * static_cast<std::uint64_t>(inst_count)
+               : 0ULL;
 }
 
 [[nodiscard]] VkFormat map_decl_type(std::uint8_t type, bool bgra_vertex_ok, bool& needs_bgra_swizzle) noexcept {
@@ -1322,6 +1330,7 @@ struct VulkanD3d9Backend::Impl {
         std::int32_t base_vertex = 0;
         std::uint32_t first_index = 0U;
         std::uint32_t index_count = 0U;
+        bool skinned = false;
     } pending_draw;
 
     // One-entry caches in `prepare_draw` for what consecutive draws repeat: the shader pair, the
@@ -1391,6 +1400,12 @@ struct VulkanD3d9Backend::Impl {
         }
         vk.cmd_draw_indexed(frame_cmd, pending_draw.index_count, 1U, pending_draw.first_index, pending_draw.base_vertex, 0U);
         ++draw_stats.draws;
+        const std::uint64_t tris = pending_draw.index_count / 3U;
+        draw_stats.triangles += tris;
+        if (pending_draw.skinned) {
+            ++draw_stats.skinned_draws;
+            draw_stats.skinned_triangles += tris;
+        }
     }
 
     mutable std::mutex api_mutex;
@@ -1403,17 +1418,20 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t fps_win_frames = 0;
     double last_inst_fps = 0.0;
 
-    // R5b FSR upscaling, sharpening, FXAA, and dynamic resolution.
-    DynamicResolution dyn_res{};
+    // R5b sharpening (RCAS), FXAA, and thermal/GPU timing telemetry.
     ThermalStatus thermal_status = ThermalStatus::None;
-    std::atomic<float> active_scale{1.0F};
     bool timestamp_queries_supported = false;
     float timestamp_period_ns = 0.0F;
     bool frame_has_start_ts = false;
-    // GPU ms per `pass_key` and the number of passes, summed over `pass_frames` frames since the
-    // last `take_gpu_pass_summary()`. A pass's time runs from its timestamp to the next one, so
-    // copies and barriers between passes count to the pass before them.
-    std::map<std::uint32_t, std::pair<double, std::uint32_t>> pass_gpu_sum;
+    bool pass_ts_open = false;
+    // GPU work and post-pass gap ms per `pass_key`, plus pass count, summed over `pass_frames`
+    // frames since the last `take_gpu_pass_summary()`.
+    struct PassGpuStats {
+        double work_ms = 0.0;
+        double gap_ms = 0.0;
+        std::uint32_t count = 0U;
+    };
+    std::map<std::uint32_t, PassGpuStats> pass_gpu_sum;
     std::uint32_t pass_frames = 0U;
     double last_gpu_frame_ms = -1.0;
     double reported_gpu_ms = -1.0;
@@ -1474,14 +1492,12 @@ struct VulkanD3d9Backend::Impl {
     bool post_shaders_ok = false;
     std::string post_shader_status = "unused";
     VkShaderModule post_vs = VK_NULL_HANDLE;
-    VkShaderModule post_easu_fs = VK_NULL_HANDLE;
     VkShaderModule post_rcas_fs = VK_NULL_HANDLE;
     VkShaderModule post_fxaa_fs = VK_NULL_HANDLE;
     VkDescriptorSetLayout post_dsl = VK_NULL_HANDLE;
     VkPipelineLayout post_pipeline_layout = VK_NULL_HANDLE;
     VkRenderPass post_rp = VK_NULL_HANDLE;
     VkSampler post_sampler = VK_NULL_HANDLE;
-    VkPipeline post_easu_pip = VK_NULL_HANDLE;
     VkPipeline post_rcas_pip = VK_NULL_HANDLE;
     VkPipeline post_fxaa_pip = VK_NULL_HANDLE;
     VkDescriptorPool post_desc_pool = VK_NULL_HANDLE;
@@ -2055,10 +2071,7 @@ struct VulkanD3d9Backend::Impl {
 
             if (!ensure_frame_recording()) return false;
             flush_pending_draw();
-            if (render_pass_active) {
-                vk.cmd_end_render_pass(frame_cmd);
-                render_pass_active = false;
-            }
+            end_render_pass_locked();
             VkImage src_img = bb_img;
             VkImageLayout src_layout = bb_layout;
             run_postfx_passes_locked(src_img, src_layout);
@@ -2212,10 +2225,7 @@ struct VulkanD3d9Backend::Impl {
             ahb_slot_idx = (ahb_slot_idx + 1U) % kAhbRingSize;
             if (!ensure_frame_recording()) return false;
             flush_pending_draw();
-            if (render_pass_active) {
-                vk.cmd_end_render_pass(frame_cmd);
-                render_pass_active = false;
-            }
+            end_render_pass_locked();
             VkImage src_img = bb_img;
             VkImageLayout src_layout = bb_layout;
             run_postfx_passes_locked(src_img, src_layout);
@@ -2546,20 +2556,12 @@ struct VulkanD3d9Backend::Impl {
         start_cpu_presenter_locked();
         if (!ensure_frame_recording()) return false;
         flush_pending_draw();
-        if (render_pass_active) {
-            vk.cmd_end_render_pass(frame_cmd);
-            render_pass_active = false;
-        }
+        end_render_pass_locked();
         VkImage src_img = bb_img;
         VkImageLayout src_layout = bb_layout;
-        // The window gets the frame at the size it was rendered (`cpu_copy_render_size`); a caller
-        // that wants the pixels gets the whole back buffer, as before.
-        std::uint32_t out_w = bb_width, out_h = bb_height;
-        run_postfx_passes_locked(src_img, src_layout, config.cpu_copy_render_size && out_rgba8 == nullptr, &out_w,
-                                 &out_h);
-        last_output_w = out_w;
-        last_output_h = out_h;
-        if (out_rgba8 == nullptr) rb_bytes = static_cast<VkDeviceSize>(out_w) * out_h * 4U;
+        run_postfx_passes_locked(src_img, src_layout);
+        last_output_w = bb_width;
+        last_output_h = bb_height;
         wse::platform::FrameMailbox& box = cpu_box();
         const std::size_t rb_index = box.acquire();
         const bool rb_ok = rb_index < cpu_rb.size() && ensure_cpu_readback(cpu_rb[rb_index], rb_bytes);
@@ -2580,7 +2582,7 @@ struct VulkanD3d9Backend::Impl {
                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
             VkBufferImageCopy cpy{};
             cpy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
-            cpy.imageExtent = {out_w, out_h, 1U};  // the top-left region (tightly packed)
+            cpy.imageExtent = {bb_width, bb_height, 1U};
             vk.cmd_copy_image_to_buffer(frame_cmd, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                         slot_rb.buf, 1U, &cpy);
             bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -2603,7 +2605,7 @@ struct VulkanD3d9Backend::Impl {
         if (!rb_ok) return true;
         CpuReadback& rb = cpu_rb[rb_index];
         rb.needs_invalidate = alloc.invalidate_range(rb.mem, 0U, rb_bytes, rb.range);
-        box.submitted(rb_index, fence_serial, out_w, out_h, active_window, cpu_win_epoch);
+        box.submitted(rb_index, fence_serial, bb_width, bb_height, active_window, cpu_win_epoch);
         if (want_pixels) {  // waited: hand the pixels back, then show the frame like any other
             if (rb.needs_invalidate) (void)vk.invalidate_memory(h.device, 1U, &rb.range);
             const auto* src = static_cast<const std::uint8_t*>(rb.mem.mapped);
@@ -2869,11 +2871,9 @@ struct VulkanD3d9Backend::Impl {
             up_recording = false;
             if (vk.end_cmd_buffer(up_cmd) == VK_SUCCESS) cbs[n++] = up_cmd;
         }
-        if (render_pass_active) {
-            vk.cmd_end_render_pass(frame_cmd);
-            render_pass_active = false;
-        }
+        end_render_pass_locked();
         if (frame_recording) {
+            if (pass_ts_open) mark_pass_end();
             if (frame_has_start_ts && slots[cur_slot].query_pool != VK_NULL_HANDLE &&
                 vk.cmd_write_timestamp != nullptr) {
                 vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
@@ -2948,8 +2948,8 @@ struct VulkanD3d9Backend::Impl {
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && slots[cur_slot].has_timestamps &&
             vk.get_query_pool_results != nullptr && timestamp_period_ns > 0.0F) {
             FrameSlot& s = slots[cur_slot];
-            std::array<std::uint64_t, 2U + kMaxPassTimestamps> ts{};
-            const std::uint32_t nq = 2U + s.pass_ts_n;
+            std::array<std::uint64_t, kPassQueryCount> ts{};
+            const std::uint32_t nq = 2U + 2U * s.pass_ts_n;
             const VkResult qr = vk.get_query_pool_results(h.device, s.query_pool, 0U, nq,
                                                           nq * sizeof(std::uint64_t), ts.data(),
                                                           sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
@@ -2957,14 +2957,17 @@ struct VulkanD3d9Backend::Impl {
             if (qr == VK_SUCCESS && ts[1] >= ts[0]) {
                 last_gpu_frame_ms = static_cast<double>(ts[1] - ts[0]) * to_ms;
                 if (s.pass_ts_n != 0U) {
-                    auto add = [&](std::uint32_t key, std::uint64_t from, std::uint64_t to) {
-                        auto& e = pass_gpu_sum[key];
-                        e.first += to >= from ? static_cast<double>(to - from) * to_ms : 0.0;
-                        ++e.second;
-                    };
-                    add(pass_key(PassKind::Start), ts[0], ts[2]);
+                    auto& st_entry = pass_gpu_sum[pass_key(PassKind::Start)];
+                    st_entry.work_ms += ts[2] >= ts[0] ? static_cast<double>(ts[2] - ts[0]) * to_ms : 0.0;
+                    ++st_entry.count;
                     for (std::uint32_t i = 0; i < s.pass_ts_n; ++i) {
-                        add(s.pass_ts_key[i], ts[2U + i], (i + 1U < s.pass_ts_n) ? ts[3U + i] : ts[1]);
+                        const std::uint64_t t_beg = ts[2U + 2U * i];
+                        const std::uint64_t t_end = ts[2U + 2U * i + 1U];
+                        const std::uint64_t t_next = (i + 1U < s.pass_ts_n) ? ts[2U + 2U * (i + 1U)] : ts[1];
+                        auto& e = pass_gpu_sum[s.pass_ts_key[i]];
+                        e.work_ms += t_end >= t_beg ? static_cast<double>(t_end - t_beg) * to_ms : 0.0;
+                        e.gap_ms += t_next >= t_end ? static_cast<double>(t_next - t_end) * to_ms : 0.0;
+                        ++e.count;
                     }
                     ++pass_frames;
                 }
@@ -3037,8 +3040,7 @@ struct VulkanD3d9Backend::Impl {
         if (used_this_frame) {
             flush_pending_draw();
             if (render_pass_active) {
-                vk.cmd_end_render_pass(frame_cmd);
-                render_pass_active = false;
+                end_render_pass_locked();
                 bound_pipeline = VK_NULL_HANDLE;
                 bound_sampler_set = VK_NULL_HANDLE;
             }
@@ -3220,13 +3222,13 @@ struct VulkanD3d9Backend::Impl {
 
     void destroy_postfx_pipelines() noexcept {
         destroy_postfx_targets();
-        for (VkPipeline* p : {&post_easu_pip, &post_rcas_pip, &post_fxaa_pip, &post_zoom_pip, &overlay_pip, &overlay_post_pip}) {
+        for (VkPipeline* p : {&post_rcas_pip, &post_fxaa_pip, &post_zoom_pip, &overlay_pip, &overlay_post_pip}) {
             if (*p != VK_NULL_HANDLE) {
                 vk.destroy_pipeline(h.device, *p, nullptr);
                 *p = VK_NULL_HANDLE;
             }
         }
-        for (VkShaderModule* m : {&post_vs, &post_easu_fs, &post_rcas_fs, &post_fxaa_fs,
+        for (VkShaderModule* m : {&post_vs, &post_rcas_fs, &post_fxaa_fs,
                                   &post_zoom_fs, &overlay_vs, &overlay_fs}) {
             if (*m != VK_NULL_HANDLE) {
                 vk.destroy_shader_module(h.device, *m, nullptr);
@@ -3270,22 +3272,15 @@ struct VulkanD3d9Backend::Impl {
     }
 
     void update_render_report() {
-        const float s = active_scale.load(std::memory_order_relaxed);
-        char sbuf[32];
-        std::snprintf(sbuf, sizeof(sbuf), "%.2f", s);
         std::string passes;
         auto add_pass = [&](std::string_view name) {
             if (!passes.empty()) passes += '+';
             passes += name;
         };
         if (config.fxaa) add_pass("fxaa");
-        if (s < 1.0F) add_pass("easu");
         if (config.sharpness > 0.0F) add_pass("rcas");
         if (passes.empty()) passes = "none";
-        report.render_summary = std::string("scale=") + sbuf +
-                                (config.auto_resolution ? " (auto)" : " (fixed)") +
-                                " passes=" + passes +
-                                " post_shaders=" + post_shader_status;
+        report.render_summary = "passes=" + passes + " post_shaders=" + post_shader_status;
     }
 
     bool compile_post_shader(std::string_view glsl, wse::asset::SpirvStage stage, VkShaderModule& out_mod,
@@ -3350,7 +3345,6 @@ void main() {
 
         std::string err_msg;
         if (!compile_post_shader(kPostVertex, wse::asset::SpirvStage::Vertex, post_vs, err_msg) ||
-            !compile_post_shader(kFsrEasu, wse::asset::SpirvStage::Fragment, post_easu_fs, err_msg) ||
             !compile_post_shader(kFsrRcas, wse::asset::SpirvStage::Fragment, post_rcas_fs, err_msg) ||
             !compile_post_shader(kFxaa, wse::asset::SpirvStage::Fragment, post_fxaa_fs, err_msg) ||
             !compile_post_shader(kOverlayVert, wse::asset::SpirvStage::Vertex, overlay_vs, err_msg) ||
@@ -3402,7 +3396,7 @@ void main() {
         VkPushConstantRange pcr{};
         pcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         pcr.offset = 0U;
-        pcr.size = sizeof(EasuConstants);
+        pcr.size = sizeof(RcasConstants);
         VkPipelineLayoutCreateInfo pl_ci{};
         pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         pl_ci.setLayoutCount = 1U;
@@ -3526,8 +3520,7 @@ void main() {
             return vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &out_pip) == VK_SUCCESS;
         };
 
-        if (!make_pip(post_easu_fs, post_easu_pip) ||
-            !make_pip(post_rcas_fs, post_rcas_pip) ||
+        if (!make_pip(post_rcas_fs, post_rcas_pip) ||
             !make_pip(post_fxaa_fs, post_fxaa_pip)) {
             post_shader_status = "failed(post_pipeline)";
             destroy_postfx_pipelines();
@@ -4042,25 +4035,20 @@ void main() {
         rpbi.renderPass = overlay_rp;
         rpbi.framebuffer = target_fb;
         rpbi.renderArea = {{0, 0}, {out_w, out_h}};
-        mark_pass_timestamp(pass_key(PassKind::Overlay));
+        mark_pass_start(pass_key(PassKind::Overlay));
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         record_touch_overlay_locked(index_count, out_w, out_h, overlay_pip);
         vk.cmd_end_render_pass(frame_cmd);
+        mark_pass_end();
 
         // The overlay bound its own vertex/index buffers, viewport and scissor: forget every
         // cached binding, not just the pipeline, or the next game draw would skip rebinding them.
         reset_bound_state();
     }
 
-    // `render_size`: leave the frame at the size it was rendered, in the output image's top-left
-    // (the CPU-copy path reads back only that and the compositor scales it): no EASU upscale,
-    // RCAS on that region. Not when FXAA or the menu zoom runs (both sample the whole image).
-    // `out_w` / `out_h`: the size of the result.
-    void run_postfx_passes_locked(VkImage& out_img, VkImageLayout& out_layout, bool render_size = false,
-                                  std::uint32_t* out_w = nullptr, std::uint32_t* out_h = nullptr) {
+    void run_postfx_passes_locked(VkImage& out_img, VkImageLayout& out_layout) {
         out_img = bb_img;
         out_layout = bb_layout;
-        const float rscale = active_scale.load(std::memory_order_relaxed);
         const bool do_fxaa = config.fxaa;
         const bool do_rcas = (config.sharpness > 0.0F);
         std::array<float, 3> zoom_pan{1.0F, 0.5F, 0.5F};
@@ -4068,30 +4056,22 @@ void main() {
             zoom_pan = config.query_menu_zoom();
         }
         const bool do_zoom = (zoom_pan[0] > 1.01F);
-        const bool region = render_size && rscale < 1.0F && !do_fxaa && !do_zoom;
-        const bool do_easu = (rscale < 1.0F) && !region;
-        const auto [final_w, final_h] = region ? scaled_render_extent(bb_width, bb_height, rscale)
-                                               : std::pair<std::uint32_t, std::uint32_t>{bb_width, bb_height};
-        if (out_w != nullptr) *out_w = final_w;
-        if (out_h != nullptr) *out_h = final_h;
 
         // The touch overlay is drawn inside the last post pass when there is one: as a pass of its own
         // it loaded and stored the whole 2412x1080 output once more (1.6 ms of GPU a frame on a
         // Mali-G68, 2026-12-02 "gpu passes:").
         bool overlay_done = false;
-        if (do_fxaa || do_easu || do_rcas || do_zoom) {
+        if (do_fxaa || do_rcas || do_zoom) {
             if (ensure_postfx_targets_locked() && ensure_frame_recording()) {
                 const std::uint32_t overlay_n = prepare_touch_overlay_locked();
-                const auto [sw, sh] = do_easu ? scaled_render_extent(bb_width, bb_height, rscale)
-                                              : std::pair<std::uint32_t, std::uint32_t>{bb_width, bb_height};
 
                 VkImage src_img = bb_img;
                 VkImageLayout src_layout = bb_layout;
                 VkDescriptorSet src_ds = post_bb_ds;
                 int dst_idx = 0;
 
-                auto run_pass = [&](VkPipeline pip, VkDescriptorSet ds, std::uint32_t out_w, std::uint32_t out_h,
-                                    const void* pc_data, std::uint32_t pc_size, bool last) {
+                auto run_pass = [&](VkPipeline pip, VkDescriptorSet ds, const void* pc_data,
+                                    std::uint32_t pc_size, bool last) {
                     VkImageMemoryBarrier bar{};
                     bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                     bar.oldLayout = src_layout;
@@ -4113,12 +4093,12 @@ void main() {
                     rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
                     rpbi.renderPass = post_rp;
                     rpbi.framebuffer = dst.fb;
-                    rpbi.renderArea = {{0, 0}, {out_w, out_h}};
-                    mark_pass_timestamp(pass_key(PassKind::PostFx));
+                    rpbi.renderArea = {{0, 0}, {bb_width, bb_height}};
+                    mark_pass_start(pass_key(PassKind::PostFx));
                     vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
                     vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pip);
-                    VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
-                    VkRect2D sc{{0, 0}, {out_w, out_h}};
+                    VkViewport vp{0.0F, 0.0F, static_cast<float>(bb_width), static_cast<float>(bb_height), 0.0F, 1.0F};
+                    VkRect2D sc{{0, 0}, {bb_width, bb_height}};
                     vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vp);
                     vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sc);
                     vk.cmd_bind_desc_sets(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, post_pipeline_layout,
@@ -4129,10 +4109,11 @@ void main() {
                     }
                     vk.cmd_draw(frame_cmd, 3U, 1U, 0U, 0U);
                     if (last && overlay_n != 0U && overlay_post_pip != VK_NULL_HANDLE) {
-                        record_touch_overlay_locked(overlay_n, final_w, final_h, overlay_post_pip);
+                        record_touch_overlay_locked(overlay_n, bb_width, bb_height, overlay_post_pip);
                         overlay_done = true;
                     }
                     vk.cmd_end_render_pass(frame_cmd);
+                    mark_pass_end();
 
                     dst.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                     src_img = dst.img;
@@ -4142,33 +4123,18 @@ void main() {
                 };
 
                 if (do_fxaa) {
-                    // The source is the whole back buffer; at a reduced scale only its top-left
-                    // `sw` x `sh` was drawn, which is what this pass reads and writes.
-                    const float bw = static_cast<float>(bb_width), bh = static_cast<float>(bb_height);
-                    const float fxaa_pc[6] = {0.166F, 0.0833F,
-                                              static_cast<float>(sw) / bw, static_cast<float>(sh) / bh,
-                                              (static_cast<float>(sw) - 0.5F) / bw, (static_cast<float>(sh) - 0.5F) / bh};
-                    static_assert(sizeof(fxaa_pc) <= sizeof(EasuConstants), "post push-constant range");
-                    run_pass(post_fxaa_pip, src_ds, sw, sh, fxaa_pc, sizeof(fxaa_pc), !do_easu && !do_rcas && !do_zoom);
-                }
-                if (do_easu) {
-                    const EasuConstants con = easu_constants(
-                        static_cast<float>(bb_width), static_cast<float>(bb_height),
-                        static_cast<float>(sw), static_cast<float>(sh),
-                        static_cast<float>(bb_width), static_cast<float>(bb_height));
-                    run_pass(post_easu_pip, src_ds, bb_width, bb_height, con.con, sizeof(con.con), !do_rcas && !do_zoom);
+                    const float fxaa_pc[2] = {0.166F, 0.0833F};
+                    static_assert(sizeof(fxaa_pc) <= sizeof(RcasConstants), "post push-constant range");
+                    run_pass(post_fxaa_pip, src_ds, fxaa_pc, sizeof(fxaa_pc), !do_rcas && !do_zoom);
                 }
                 if (do_rcas) {
-                    RcasConstants con = rcas_constants(config.sharpness);
-                    if (region) {  // stay inside the rendered region (postfx_shaders.h kFsrRcas)
-                        con.con[2] = static_cast<float>(final_w);
-                        con.con[3] = static_cast<float>(final_h);
-                    }
-                    run_pass(post_rcas_pip, src_ds, final_w, final_h, con.con, sizeof(con.con), !do_zoom);
+                    const RcasConstants con = rcas_constants(config.sharpness);
+                    run_pass(post_rcas_pip, src_ds, con.con, sizeof(con.con), !do_zoom);
                 }
                 if (do_zoom && ensure_menu_zoom_pipeline_locked()) {
                     const float zpc[4] = {zoom_pan[0], zoom_pan[1], zoom_pan[2], 0.0F};
-                    run_pass(post_zoom_pip, src_ds, bb_width, bb_height, zpc, sizeof(zpc), true);
+                    static_assert(sizeof(zpc) <= sizeof(RcasConstants), "post push-constant range");
+                    run_pass(post_zoom_pip, src_ds, zpc, sizeof(zpc), true);
                 }
 
                 // Post passes bound descriptor set 0 with another layout (disturbing the game's
@@ -4179,9 +4145,8 @@ void main() {
             }
         }
 
-        // Otherwise a touch overlay pass of its own: full resolution (never upscaled or blurred),
-        // except into the rendered region when the result stays at the render size.
-        if (!overlay_done) run_touch_overlay_pass_locked(out_img, out_layout, final_w, final_h);
+        // Otherwise a touch overlay pass of its own at full resolution.
+        if (!overlay_done) run_touch_overlay_pass_locked(out_img, out_layout, bb_width, bb_height);
     }
 
     void destroy_backbuffer() noexcept {
@@ -4733,31 +4698,16 @@ void main() {
             vk.get_phys_features(h.physical_device, &phys_features);
         }
 
-        // Initialize dynamic resolution controller & active scale.
-        {
-            DynResConfig dcfg{};
-            dcfg.min_scale = std::clamp(config.min_render_scale, 0.5F, 1.0F);
-            dcfg.max_scale = 1.0F;
-            dcfg.target_frame_ms = (config.target_fps > 0.0F)
-                                       ? (1000.0 / static_cast<double>(config.target_fps))
-                                       : (1000.0 / 60.0);
-            dyn_res = DynamicResolution(dcfg);
-            // Always the full resolution: on a Mali-G68 the scene's GPU time was the same at 75%
-            // and 100% (geometry-bound, 14.96 vs 14.87 ms), and the upscale cost 6 ms more than it
-            // saved; at 100% the battle ran 29.8 fps against 25.6 (2026-12-02). Render scale and
-            // dynamic resolution are no longer offered.
-            active_scale.store(1.0F, std::memory_order_relaxed);
-            has_last_present_tp = false;
-            has_last_present_end = false;
-            last_gpu_frame_ms = -1.0;
-        }
+        has_last_present_tp = false;
+        has_last_present_end = false;
+        last_gpu_frame_ms = -1.0;
 
         // Mock / non-executing device: record capability report and return ok without allocating GPU resources.
         if (h.is_mock || !h.can_execute_gpu || !vk.has_core_gpu()) {
             report.texture_compression_etc2 = (phys_features.textureCompressionETC2 == VK_TRUE);
             if (!report.texture_compression_bc) report.missing_features.push_back("textureCompressionBC -> RGBA8");
             if (!h.is_mock && !vk.has_core_gpu()) report.missing_features.push_back("missing core Vulkan GPU procs");
-            if (config.auto_resolution || config.render_scale < 1.0F || config.sharpness > 0.0F || config.fxaa) {
+            if (config.sharpness > 0.0F || config.fxaa) {
                 (void)init_postfx_locked();
             }
             update_render_report();
@@ -4822,6 +4772,18 @@ void main() {
                 report.missing_features.push_back("B8G8R8A8_UNORM vertex -> shader swizzle");
             } else if (!config.prefer_bgra_vertex_format) {
                 report.missing_features.push_back("B8G8R8A8_UNORM vertex disabled -> shader swizzle");
+            }
+        }
+        // Probe scaled integer vertex attribute support (UBYTE4 / SHORT2 / SHORT4).
+        for (const auto [fmt, name] : std::array<std::pair<VkFormat, const char*>, 3>{{
+                 {VK_FORMAT_R8G8B8A8_USCALED, "R8G8B8A8_USCALED vertex"},
+                 {VK_FORMAT_R16G16_SSCALED, "R16G16_SSCALED vertex"},
+                 {VK_FORMAT_R16G16B16A16_SSCALED, "R16G16B16A16_SSCALED vertex"},
+             }}) {
+            VkFormatProperties fp{};
+            vk.get_phys_format_props(h.physical_device, fmt, &fp);
+            if ((fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0U) {
+                report.missing_features.push_back(name);
             }
         }
         if (!h.sampler_anisotropy) report.missing_features.push_back("samplerAnisotropy -> 1x");
@@ -5030,7 +4992,7 @@ void main() {
                         VkQueryPoolCreateInfo qpci{};
                         qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
                         qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-                        qpci.queryCount = 2U + kMaxPassTimestamps;
+                        qpci.queryCount = kPassQueryCount;
                         if (vk.create_query_pool(h.device, &qpci, nullptr, &s.query_pool) != VK_SUCCESS) {
                             s.query_pool = VK_NULL_HANDLE;
                             timestamp_queries_supported = false;
@@ -5050,7 +5012,7 @@ void main() {
             }
         }
 
-        if (config.auto_resolution || config.render_scale < 1.0F || config.sharpness > 0.0F || config.fxaa) {
+        if (config.sharpness > 0.0F || config.fxaa) {
             (void)init_postfx_locked();
         }
         update_render_report();
@@ -5196,22 +5158,46 @@ void main() {
         reset_bound_state();
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && !frame_has_start_ts &&
             vk.cmd_reset_query_pool != nullptr && vk.cmd_write_timestamp != nullptr) {
-            vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].query_pool, 0U, 2U + kMaxPassTimestamps);
+            vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].query_pool, 0U, kPassQueryCount);
             vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                    slots[cur_slot].query_pool, 0U);
             slots[cur_slot].pass_ts_n = 0U;
+            pass_ts_open = false;
             frame_has_start_ts = true;
         }
         return true;
     }
 
-    // Marks the start of a render pass for the "gpu passes:" line: the GPU's time when all work
-    // recorded so far has finished. Call outside a render pass, just before beginning one.
-    void mark_pass_timestamp(std::uint32_t key) {
+    // Marks the start of a render pass for the "gpu passes:" line: BOTTOM_OF_PIPE records when
+    // prior work/copies finish, so `start - prev_end` isolates inter-pass gaps and `end - start`
+    // measures pass work. Call outside a render pass, just before beginning one.
+    void mark_pass_start(std::uint32_t key) {
         FrameSlot& s = slots[cur_slot];
-        if (!frame_has_start_ts || s.query_pool == VK_NULL_HANDLE || s.pass_ts_n >= kMaxPassTimestamps) return;
-        vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.query_pool, 2U + s.pass_ts_n);
+        if (!frame_has_start_ts || s.query_pool == VK_NULL_HANDLE || s.pass_ts_n >= kMaxPassTimestamps) {
+            pass_ts_open = false;
+            return;
+        }
+        vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.query_pool,
+                               2U + 2U * s.pass_ts_n);
         s.pass_ts_key[s.pass_ts_n++] = key;
+        pass_ts_open = true;
+    }
+
+    // Marks the end of a render pass (call immediately after `vkCmdEndRenderPass`, outside the pass).
+    void mark_pass_end() {
+        if (!pass_ts_open) return;
+        pass_ts_open = false;
+        FrameSlot& s = slots[cur_slot];
+        if (s.query_pool == VK_NULL_HANDLE || s.pass_ts_n == 0U) return;
+        vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.query_pool,
+                               2U + 2U * (s.pass_ts_n - 1U) + 1U);
+    }
+
+    void end_render_pass_locked() {
+        if (!render_pass_active) return;
+        vk.cmd_end_render_pass(frame_cmd);
+        render_pass_active = false;
+        mark_pass_end();
     }
 
     // --- render targets -------------------------------------------------------------------------
@@ -5499,10 +5485,7 @@ void main() {
         if (st.render_target == active_rt && st.depth_stencil == active_ds) return;
         flush_pending_draw();
         if (!render_pass_active && (pending_clear_color || pending_clear_depth)) (void)ensure_render_pass_active();
-        if (render_pass_active) {
-            vk.cmd_end_render_pass(frame_cmd);
-            render_pass_active = false;
-        }
+        end_render_pass_locked();
         leave_target(active_rt);
         active_rt = st.render_target;
         active_ds = st.depth_stencil;
@@ -5565,19 +5548,11 @@ void main() {
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbi.renderPass = rp;
         rpbi.framebuffer = fb;
-        // At a reduced render scale the game draws only into the back buffer's top-left region
-        // (viewports, scissors and clears are scaled into it, with this same extent): load, clear
-        // and store only that. A tile-based GPU (Mali) loads and stores every tile of the render
-        // area, so at 50% the full area moved four times the bytes the frame uses, on every pass.
-        const float area_scale = (active_rt == 0U) ? active_scale.load(std::memory_order_relaxed) : 1.0F;
-        const auto [area_w, area_h] = (area_scale < 1.0F)
-                                          ? scaled_render_extent(ct.width, ct.height, area_scale)
-                                          : std::pair<std::uint32_t, std::uint32_t>{ct.width, ct.height};
-        rpbi.renderArea = {{0, 0}, {area_w, area_h}};
+        rpbi.renderArea = {{0, 0}, {ct.width, ct.height}};
         rpbi.clearValueCount = has_depth ? 2U : 1U;
         rpbi.pClearValues = cv.data();
-        mark_pass_timestamp(active_rt == 0U ? pass_key(PassKind::Screen)
-                                            : pass_key(PassKind::Target, ct.width, ct.height));
+        mark_pass_start(active_rt == 0U ? pass_key(PassKind::Screen)
+                                        : pass_key(PassKind::Target, ct.width, ct.height));
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         ++draw_stats.render_passes;
         render_pass_active = true;
@@ -6062,32 +6037,17 @@ void main() {
             flush_pending_draw();
             vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pip);
             bound_pipeline = pip;
+            ++draw_stats.pipeline_binds;
         } else {
             ++draw_stats.state_binds_skipped;
         }
 
         // Dynamic viewport, scissor, depth bias, blend constants.
-        const float rscale = (active_rt == 0U) ? active_scale.load(std::memory_order_relaxed) : 1.0F;
-        const auto [lim_w, lim_h] = (rscale < 1.0F)
-            ? scaled_render_extent(rp_width, rp_height, rscale)
-            : std::pair<std::uint32_t, std::uint32_t>{rp_width, rp_height};
-        const std::uint32_t raw_vpw = st.viewport.width != 0U ? st.viewport.width : rp_width;
-        const std::uint32_t raw_vph = st.viewport.height != 0U ? st.viewport.height : rp_height;
-        const ScaledRect svp = (rscale < 1.0F)
-            ? scale_rect(static_cast<std::int32_t>(st.viewport.x),
-                         static_cast<std::int32_t>(st.viewport.y),
-                         static_cast<std::int32_t>(st.viewport.x + raw_vpw),
-                         static_cast<std::int32_t>(st.viewport.y + raw_vph),
-                         rscale, lim_w, lim_h)
-            : ScaledRect{static_cast<std::int32_t>(st.viewport.x),
-                         static_cast<std::int32_t>(st.viewport.y),
-                         static_cast<std::int32_t>(st.viewport.x + raw_vpw),
-                         static_cast<std::int32_t>(st.viewport.y + raw_vph)};
-        const std::uint32_t vpw = static_cast<std::uint32_t>(std::max(0, svp.right - svp.left));
-        const std::uint32_t vph = static_cast<std::uint32_t>(std::max(0, svp.bottom - svp.top));
+        const std::uint32_t vpw = st.viewport.width != 0U ? st.viewport.width : rp_width;
+        const std::uint32_t vph = st.viewport.height != 0U ? st.viewport.height : rp_height;
         VkViewport vvp{};
-        vvp.x = static_cast<float>(svp.left);
-        vvp.y = static_cast<float>(svp.top);
+        vvp.x = static_cast<float>(st.viewport.x);
+        vvp.y = static_cast<float>(st.viewport.y);
         vvp.width = static_cast<float>(vpw);
         vvp.height = static_cast<float>(vph);
         vvp.minDepth = st.viewport.min_z;
@@ -6103,22 +6063,13 @@ void main() {
 
         VkRect2D sci{};
         if (st.rs[174] != 0U) {  // D3DRS_SCISSORTESTENABLE
-            if (rscale < 1.0F) {
-                const ScaledRect ssc = scale_rect(st.scissor.left, st.scissor.top,
-                                                  st.scissor.right, st.scissor.bottom,
-                                                  rscale, lim_w, lim_h);
-                sci = {{ssc.left, ssc.top},
-                       {static_cast<std::uint32_t>(ssc.right - ssc.left),
-                        static_cast<std::uint32_t>(ssc.bottom - ssc.top)}};
-            } else {
-                const std::int32_t l = std::clamp<std::int32_t>(st.scissor.left, 0, static_cast<std::int32_t>(rp_width));
-                const std::int32_t t = std::clamp<std::int32_t>(st.scissor.top, 0, static_cast<std::int32_t>(rp_height));
-                const std::int32_t r = std::clamp<std::int32_t>(st.scissor.right, l, static_cast<std::int32_t>(rp_width));
-                const std::int32_t b = std::clamp<std::int32_t>(st.scissor.bottom, t, static_cast<std::int32_t>(rp_height));
-                sci = {{l, t}, {static_cast<std::uint32_t>(r - l), static_cast<std::uint32_t>(b - t)}};
-            }
+            const std::int32_t l = std::clamp<std::int32_t>(st.scissor.left, 0, static_cast<std::int32_t>(rp_width));
+            const std::int32_t t = std::clamp<std::int32_t>(st.scissor.top, 0, static_cast<std::int32_t>(rp_height));
+            const std::int32_t r = std::clamp<std::int32_t>(st.scissor.right, l, static_cast<std::int32_t>(rp_width));
+            const std::int32_t b = std::clamp<std::int32_t>(st.scissor.bottom, t, static_cast<std::int32_t>(rp_height));
+            sci = {{l, t}, {static_cast<std::uint32_t>(r - l), static_cast<std::uint32_t>(b - t)}};
         } else {
-            sci = {{svp.left, svp.top}, {vpw, vph}};
+            sci = {{static_cast<std::int32_t>(st.viewport.x), static_cast<std::int32_t>(st.viewport.y)}, {vpw, vph}};
         }
         if (!has_bound_sci || std::memcmp(&bound_sci, &sci, sizeof(sci)) != 0) {
             flush_pending_draw();
@@ -6292,6 +6243,7 @@ void main() {
                     vk.cmd_bind_vertex_buffers(frame_cmd, s, 1U, &stream_bufs[s], &stream_offs[s]);
                     bound_vbs[s] = stream_bufs[s];
                     bound_vb_offs[s] = stream_offs[s];
+                    ++draw_stats.vb_binds;
                 } else {
                     ++draw_stats.state_binds_skipped;
                 }
@@ -6303,6 +6255,7 @@ void main() {
             const VkDeviceSize zero_off = 0U;
             vk.cmd_bind_vertex_buffers(frame_cmd, kDummyVertexBinding, 1U, &dummy_vb, &zero_off);
             bound_dummy_vb = true;
+            ++draw_stats.vb_binds;
         }
         return true;
     }
@@ -7081,52 +7034,23 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
     }
     if (att_cnt == 0U) return;
 
-    const float rscale = (impl_->active_rt == 0U) ? impl_->active_scale.load(std::memory_order_relaxed) : 1.0F;
-    const auto [lim_w, lim_h] = (rscale < 1.0F)
-        ? scaled_render_extent(tw, th, rscale)
-        : std::pair<std::uint32_t, std::uint32_t>{tw, th};
-
     std::vector<VkClearRect> vk_rects;
     if (rects.empty()) {
-        if (rscale < 1.0F) {
-            const ScaledRect sr = scale_rect(static_cast<std::int32_t>(state.viewport.x),
-                                             static_cast<std::int32_t>(state.viewport.y),
-                                             static_cast<std::int32_t>(state.viewport.x + vpw),
-                                             static_cast<std::int32_t>(state.viewport.y + vph),
-                                             rscale, lim_w, lim_h);
-            if (sr.right > sr.left && sr.bottom > sr.top) {
-                vk_rects.push_back({{{sr.left, sr.top},
-                                     {static_cast<std::uint32_t>(sr.right - sr.left),
-                                      static_cast<std::uint32_t>(sr.bottom - sr.top)}},
-                                    0U, 1U});
-            }
-        } else {
-            VkClearRect cr{};
-            cr.rect = {{static_cast<std::int32_t>(state.viewport.x), static_cast<std::int32_t>(state.viewport.y)},
-                       {std::min(vpw, tw - std::min(state.viewport.x, tw)),
-                        std::min(vph, th - std::min(state.viewport.y, th))}};
-            cr.baseArrayLayer = 0U;
-            cr.layerCount = 1U;
-            if (cr.rect.extent.width > 0U && cr.rect.extent.height > 0U) vk_rects.push_back(cr);
-        }
+        VkClearRect cr{};
+        cr.rect = {{static_cast<std::int32_t>(state.viewport.x), static_cast<std::int32_t>(state.viewport.y)},
+                   {std::min(vpw, tw - std::min(state.viewport.x, tw)),
+                    std::min(vph, th - std::min(state.viewport.y, th))}};
+        cr.baseArrayLayer = 0U;
+        cr.layerCount = 1U;
+        if (cr.rect.extent.width > 0U && cr.rect.extent.height > 0U) vk_rects.push_back(cr);
     } else {
         for (const D3d9Rect& rc : rects) {
-            if (rscale < 1.0F) {
-                const ScaledRect sr = scale_rect(rc.left, rc.top, rc.right, rc.bottom, rscale, lim_w, lim_h);
-                if (sr.right > sr.left && sr.bottom > sr.top) {
-                    vk_rects.push_back({{{sr.left, sr.top},
-                                         {static_cast<std::uint32_t>(sr.right - sr.left),
-                                          static_cast<std::uint32_t>(sr.bottom - sr.top)}},
-                                        0U, 1U});
-                }
-            } else {
-                const std::int32_t l = std::clamp<std::int32_t>(rc.left, 0, static_cast<std::int32_t>(tw));
-                const std::int32_t t = std::clamp<std::int32_t>(rc.top, 0, static_cast<std::int32_t>(th));
-                const std::int32_t ri = std::clamp<std::int32_t>(rc.right, l, static_cast<std::int32_t>(tw));
-                const std::int32_t bt = std::clamp<std::int32_t>(rc.bottom, t, static_cast<std::int32_t>(th));
-                if (ri > l && bt > t) {
-                    vk_rects.push_back({{{l, t}, {static_cast<std::uint32_t>(ri - l), static_cast<std::uint32_t>(bt - t)}}, 0U, 1U});
-                }
+            const std::int32_t l = std::clamp<std::int32_t>(rc.left, 0, static_cast<std::int32_t>(tw));
+            const std::int32_t t = std::clamp<std::int32_t>(rc.top, 0, static_cast<std::int32_t>(th));
+            const std::int32_t ri = std::clamp<std::int32_t>(rc.right, l, static_cast<std::int32_t>(tw));
+            const std::int32_t bt = std::clamp<std::int32_t>(rc.bottom, t, static_cast<std::int32_t>(th));
+            if (ri > l && bt > t) {
+                vk_rects.push_back({{{l, t}, {static_cast<std::uint32_t>(ri - l), static_cast<std::uint32_t>(bt - t)}}, 0U, 1U});
             }
         }
     }
@@ -7158,6 +7082,7 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
     std::uint64_t vb_hash = 0U;
     if (!impl_->prepare_draw(state, prim_type, inst_count, &pip, &smp, &vs_off, &ps_off, &vb_hash)) return;
     const VkIndexType ib_type = is_u32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+    const bool skinned = impl_->last_shaders.vs != nullptr && impl_->last_shaders.vs->info.uses_rel_c;
 
     auto& pd = impl_->pending_draw;
     if (prim_type == 4U && inst_count == 1U) {
@@ -7172,7 +7097,7 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
         }
         impl_->flush_pending_draw();
         pd = Impl::PendingDraw{true, pip, smp, vs_off, ps_off, ib, ib_off, ib_type, vb_hash, base_vertex,
-                               start_index, index_count};
+                               start_index, index_count, skinned};
         return;
     }
 
@@ -7187,6 +7112,12 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
     }
     impl_->vk.cmd_draw_indexed(impl_->frame_cmd, index_count, inst_count, start_index, base_vertex, 0U);
     ++impl_->draw_stats.draws;
+    const std::uint64_t tris = triangle_count_for_prims(prim_type, prim_count, inst_count);
+    impl_->draw_stats.triangles += tris;
+    if (skinned) {
+        ++impl_->draw_stats.skinned_draws;
+        impl_->draw_stats.skinned_triangles += tris;
+    }
 }
 
 void VulkanD3d9Backend::draw_primitive(const D3d9DrawState& state, std::uint32_t prim_type,
@@ -7201,6 +7132,12 @@ void VulkanD3d9Backend::draw_primitive(const D3d9DrawState& state, std::uint32_t
     impl_->flush_pending_draw();
     impl_->vk.cmd_draw(impl_->frame_cmd, vert_count, inst_count, start_vertex, 0U);
     ++impl_->draw_stats.draws;
+    const std::uint64_t tris = triangle_count_for_prims(prim_type, prim_count, inst_count);
+    impl_->draw_stats.triangles += tris;
+    if (impl_->last_shaders.vs != nullptr && impl_->last_shaders.vs->info.uses_rel_c) {
+        ++impl_->draw_stats.skinned_draws;
+        impl_->draw_stats.skinned_triangles += tris;
+    }
 }
 
 bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
@@ -7249,10 +7186,7 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
 #endif
             if (!handled_present && impl_->frame_recording) {
                 impl_->flush_pending_draw();
-                if (impl_->render_pass_active) {
-                    impl_->vk.cmd_end_render_pass(impl_->frame_cmd);
-                    impl_->render_pass_active = false;
-                }
+                impl_->end_render_pass_locked();
                 VkImage src_img = impl_->bb_img;
                 VkImageLayout src_layout = impl_->bb_layout;
                 impl_->run_postfx_passes_locked(src_img, src_layout);
@@ -7410,30 +7344,12 @@ void VulkanD3d9Backend::set_thermal_status(ThermalStatus status) noexcept {
     impl_->thermal_status = status;
 }
 
-float VulkanD3d9Backend::current_render_scale() const noexcept {
-    return impl_->active_scale.load(std::memory_order_relaxed);
-}
-
-void VulkanD3d9Backend::set_graphics_options(float render_scale, bool auto_resolution, float sharpness,
-                                             bool fxaa, float target_fps) noexcept {
+void VulkanD3d9Backend::set_graphics_options(float sharpness, bool fxaa, float target_fps) noexcept {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
-    // Render scale and dynamic resolution are gone (see `active_scale` at init): the frame is
-    // always drawn at full resolution, whatever an older saved setting asks for.
-    (void)render_scale;
-    (void)auto_resolution;
     const float clamped_fps = (target_fps > 0.0F) ? std::clamp(target_fps, 15.0F, 240.0F) : 60.0F;
-    impl_->config.render_scale = 1.0F;
-    impl_->config.auto_resolution = false;
     impl_->config.sharpness = std::max(0.0F, sharpness);
     impl_->config.fxaa = fxaa;
     impl_->config.target_fps = clamped_fps;
-
-    DynResConfig dcfg{};
-    dcfg.min_scale = std::clamp(impl_->config.min_render_scale, 0.5F, 1.0F);
-    dcfg.max_scale = 1.0F;
-    dcfg.target_frame_ms = 1000.0 / static_cast<double>(clamped_fps);
-    impl_->dyn_res = DynamicResolution(dcfg);
-    impl_->active_scale.store(1.0F, std::memory_order_relaxed);
     impl_->update_render_report();
 }
 
@@ -7443,7 +7359,6 @@ VulkanD3d9Backend::FrameTimings VulkanD3d9Backend::last_frame_timings() const no
     ft.frame_ms = impl_->reported_frame_ms;
     ft.cpu_ms = impl_->reported_cpu_ms;
     ft.gpu_ms = impl_->reported_gpu_ms;
-    ft.render_scale = impl_->active_scale.load(std::memory_order_relaxed);
     ft.thermal = impl_->thermal_status;
     ft.present_ms = impl_->reported_present_ms;
     ft.fence_wait_ms = impl_->reported_fence_ms;
@@ -7467,7 +7382,7 @@ VulkanD3d9Backend::DrawStats VulkanD3d9Backend::draw_stats() const noexcept {
 }
 
 std::string VulkanD3d9Backend::take_gpu_pass_summary() {
-    std::vector<std::pair<std::uint32_t, std::pair<double, std::uint32_t>>> rows;
+    std::vector<std::pair<std::uint32_t, Impl::PassGpuStats>> rows;
     std::uint32_t frames = 0U;
     {
         const std::lock_guard<std::mutex> lock(impl_->api_mutex);
@@ -7477,7 +7392,9 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
         impl_->pass_frames = 0U;
     }
     if (frames == 0U) return {};
-    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        return (a.second.work_ms + a.second.gap_ms) > (b.second.work_ms + b.second.gap_ms);
+    });
     auto fixed = [](double v, int places) {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%.*f", places, v);
@@ -7488,17 +7405,23 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
         const std::uint32_t key = rows[i].first;
         const std::uint32_t w = (key >> 14U) & 0x3FFFU;
         const std::uint32_t hgt = key & 0x3FFFU;
+        const auto kind = static_cast<PassKind>(key >> 28U);
         std::string name;
-        switch (static_cast<PassKind>(key >> 28U)) {
+        switch (kind) {
         case PassKind::Start: name = "start"; break;
         case PassKind::Screen: name = "screen"; break;
         case PassKind::Target: name = "rt" + std::to_string(w) + "x" + std::to_string(hgt); break;
         case PassKind::PostFx: name = "postfx"; break;
         case PassKind::Overlay: name = "overlay"; break;
         }
-        const double per_frame = rows[i].second.first / static_cast<double>(frames);
-        const double passes = static_cast<double>(rows[i].second.second) / static_cast<double>(frames);
-        line += " " + name + " " + fixed(per_frame, 2) + "ms x" + fixed(passes, 1);
+        const double work_pf = rows[i].second.work_ms / static_cast<double>(frames);
+        const double gap_pf = rows[i].second.gap_ms / static_cast<double>(frames);
+        const double passes = static_cast<double>(rows[i].second.count) / static_cast<double>(frames);
+        if (kind == PassKind::Start) {
+            line += " " + name + " " + fixed(work_pf, 2) + "ms x" + fixed(passes, 1);
+        } else {
+            line += " " + name + " " + fixed(work_pf, 2) + "+" + fixed(gap_pf, 2) + "ms x" + fixed(passes, 1);
+        }
     }
     return line;
 }

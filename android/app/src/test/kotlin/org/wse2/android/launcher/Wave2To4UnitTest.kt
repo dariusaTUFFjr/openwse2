@@ -212,10 +212,23 @@ class Wave2To4UnitTest {
         assertEquals(layoutJson, ModuleProfileStore.loadTouchLayoutJson(filesDir, "Prophesy of Pendor"))
         assertNull(ModuleProfileStore.loadTouchLayoutJson(filesDir, "Native"))
 
-        val pic = ModulePicturePrefs(resolutionIndex = 2, sharpen = false, fxaa = true, targetFps = 90)
+        val pic = ModulePicturePrefs(sharpen = false, fxaa = true, targetFps = 90)
         assertTrue(ModuleProfileStore.savePicturePrefs(filesDir, "Prophesy of Pendor", pic))
         val loadedPic = ModuleProfileStore.loadPicturePrefs(filesDir, "Prophesy of Pendor")
         assertEquals(pic, loadedPic)
+
+        // Legacy saved picture_prefs.json carrying removed `resolutionIndex` still loads cleanly.
+        val legacyFile = File(UserStorage.moduleProfileDir(filesDir, "LegacyMod"), "picture_prefs.json")
+        legacyFile.parentFile?.mkdirs()
+        legacyFile.writeText("""{"resolutionIndex":3,"sharpen":false,"fxaa":true,"targetFps":90}""")
+        assertEquals(pic, ModuleProfileStore.loadPicturePrefs(filesDir, "LegacyMod"))
+
+        // Legacy performance.json with removed render_scale / dynamic_resolution_enabled still parses cleanly.
+        val legacyPerf = PerformanceUiState.fromJson(
+            """{"version":"1","frame_rate_cap":"90","render_scale":"0.75","dynamic_resolution_enabled":"true","min_resolution_scale":"0.65","max_texture_size":"1024"}"""
+        )
+        assertEquals(90, legacyPerf.frameRateCapHz)
+        assertEquals(1024, legacyPerf.maxTextureSize)
 
         val ctrl = ModuleControlsPrefs(touchOpacity = 0.8f, buttonScale = 1.2f, gyroEnabled = true, hapticStrength = 85)
         assertTrue(ModuleProfileStore.saveControlsPrefs(filesDir, "Prophesy of Pendor", ctrl))

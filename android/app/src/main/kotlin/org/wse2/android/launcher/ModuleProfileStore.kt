@@ -18,23 +18,10 @@ data class ModuleControlsPrefs(
 )
 
 data class ModulePicturePrefs(
-    val resolutionIndex: Int = 0, // 0=Auto, 1=100%, 2=85%, 3=75%, 4=67%, 5=50%
     val sharpen: Boolean = true,
     val fxaa: Boolean = false,
     val targetFps: Int = 60
 ) {
-    val autoResolution: Boolean get() = resolutionIndex == 0
-
-    val fixedRenderScale: Float
-        get() = when (resolutionIndex) {
-            1 -> 1.0f
-            2 -> 0.85f
-            3 -> 0.75f
-            4 -> 0.67f
-            5 -> 0.50f
-            else -> 1.0f
-        }
-
     val sharpnessValue: Float get() = if (sharpen) 0.2f else 0.0f
 }
 
@@ -135,7 +122,6 @@ object ModuleProfileStore {
         return try {
             val obj = JSONObject(raw)
             ModulePicturePrefs(
-                resolutionIndex = obj.optInt("resolutionIndex", fallback.resolutionIndex).coerceIn(0, 5),
                 sharpen = obj.optBoolean("sharpen", fallback.sharpen),
                 fxaa = obj.optBoolean("fxaa", fallback.fxaa),
                 targetFps = obj.optInt("targetFps", fallback.targetFps).coerceIn(30, 120)
@@ -147,7 +133,6 @@ object ModuleProfileStore {
 
     fun savePicturePrefs(filesDir: File, moduleName: String, prefs: ModulePicturePrefs): Boolean {
         val obj = JSONObject()
-            .put("resolutionIndex", prefs.resolutionIndex.coerceIn(0, 5))
             .put("sharpen", prefs.sharpen)
             .put("fxaa", prefs.fxaa)
             .put("targetFps", prefs.targetFps.coerceIn(30, 120))

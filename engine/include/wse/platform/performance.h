@@ -396,7 +396,6 @@ struct PerformanceSettings {
     QualityPreset quality_preset = QualityPreset::Custom;
     FrameRateCap frame_rate_cap = FrameRateCap::Fps60;
     PresentModePreference present_mode = PresentModePreference::Fifo;
-    float render_scale = 1.0f;
     // Maximum texture dimension cap; 0 means no cap.
     std::uint32_t max_texture_size = 0U;
     // UI aspect and scale are stored for P11 and not used by the runtime yet.
@@ -404,9 +403,7 @@ struct PerformanceSettings {
     float ui_scale = 1.0f;
     std::string language = "en";
     bool thermal_throttling_enabled = true;
-    bool dynamic_resolution_enabled = true;
     bool lod_bias_scaling_enabled = true;
-    float min_resolution_scale = 0.65f;
     float max_lod_bias = 1.5f;
     // Launcher toggles stored here too, so `config/performance.json` is the one saved copy
     // (the launcher reads and writes it through JNI; `STATUS.md` §5 P8 review item 4). They
@@ -450,7 +447,6 @@ inline void sanitize_performance_settings(PerformanceSettings& s) noexcept {
         static_cast<std::uint8_t>(PresentModePreference::FifoRelaxed)) {
         s.present_mode = def.present_mode;
     }
-    s.render_scale = std::clamp(finite_or(s.render_scale, def.render_scale), 0.50f, 1.0f);
     if (s.max_texture_size != 0U) {
         const std::uint32_t clamped = std::clamp(s.max_texture_size, 256U, 4096U);
         std::uint32_t pow2 = 256U;
@@ -467,8 +463,6 @@ inline void sanitize_performance_settings(PerformanceSettings& s) noexcept {
     if (!perf_detail::is_valid_language_tag(s.language)) {
         s.language = def.language;
     }
-    s.min_resolution_scale =
-        std::clamp(finite_or(s.min_resolution_scale, def.min_resolution_scale), 0.50f, 1.0f);
     s.max_lod_bias = std::clamp(finite_or(s.max_lod_bias, def.max_lod_bias), 0.0f, 3.0f);
 }
 
@@ -479,19 +473,16 @@ inline void apply_quality_preset(PerformanceSettings& s, QualityPreset preset) n
     case QualityPreset::Low:
         s.quality_preset = QualityPreset::Low;
         s.frame_rate_cap = FrameRateCap::Fps30;
-        s.render_scale = 0.75f;
         s.max_texture_size = 512U;
         break;
     case QualityPreset::Medium:
         s.quality_preset = QualityPreset::Medium;
         s.frame_rate_cap = FrameRateCap::Fps30;
-        s.render_scale = 0.85f;
         s.max_texture_size = 1024U;
         break;
     case QualityPreset::High:
         s.quality_preset = QualityPreset::High;
         s.frame_rate_cap = FrameRateCap::Fps60;
-        s.render_scale = 1.0f;
         s.max_texture_size = 2048U;
         break;
     case QualityPreset::Custom:
@@ -636,7 +627,6 @@ inline std::string fmt_float(float v) {
     }
     for (const auto& [key, field] : {
              std::pair{"thermal_throttling_enabled", &s.thermal_throttling_enabled},
-             std::pair{"dynamic_resolution_enabled", &s.dynamic_resolution_enabled},
              std::pair{"lod_bias_scaling_enabled", &s.lod_bias_scaling_enabled},
              std::pair{"gyro_aim_enabled", &s.gyro_aim_enabled},
              std::pair{"pinch_zoom_enabled", &s.pinch_zoom_enabled},
@@ -649,9 +639,7 @@ inline std::string fmt_float(float v) {
         }
     }
     for (const auto& [key, field] : {
-             std::pair{"render_scale", &s.render_scale},
              std::pair{"ui_scale", &s.ui_scale},
-             std::pair{"min_resolution_scale", &s.min_resolution_scale},
              std::pair{"max_lod_bias", &s.max_lod_bias},
          }) {
         if (auto it = raw.find(key); it != raw.end() && !parse_float_exact(it->second, *field)) {
@@ -681,15 +669,12 @@ inline std::string fmt_float(float v) {
     entries["quality_preset"] = std::string(quality_preset_key(s.quality_preset));
     entries["frame_rate_cap"] = std::string(frame_rate_cap_key(s.frame_rate_cap));
     entries["present_mode"] = std::string(present_mode_name(s.present_mode));
-    entries["render_scale"] = perf_detail::fmt_float(s.render_scale);
     entries["max_texture_size"] = std::to_string(s.max_texture_size);
     entries["ui_aspect"] = std::string(ui_aspect_mode_key(s.ui_aspect));
     entries["ui_scale"] = perf_detail::fmt_float(s.ui_scale);
     entries["language"] = s.language;
     entries["thermal_throttling_enabled"] = s.thermal_throttling_enabled ? "true" : "false";
-    entries["dynamic_resolution_enabled"] = s.dynamic_resolution_enabled ? "true" : "false";
     entries["lod_bias_scaling_enabled"] = s.lod_bias_scaling_enabled ? "true" : "false";
-    entries["min_resolution_scale"] = perf_detail::fmt_float(s.min_resolution_scale);
     entries["max_lod_bias"] = perf_detail::fmt_float(s.max_lod_bias);
     entries["gyro_aim_enabled"] = s.gyro_aim_enabled ? "true" : "false";
     entries["pinch_zoom_enabled"] = s.pinch_zoom_enabled ? "true" : "false";
@@ -770,13 +755,11 @@ inline std::string fmt_float(float v) {
     return true;
 }
 
-// Fields the launcher edits; the rest of `config/performance.json` (resolution floor, LOD
-// bias ceiling) is kept as stored.
+// Fields the launcher edits; the rest of `config/performance.json` (LOD bias ceiling) is kept as stored.
 struct LauncherPerformanceChoices {
     FrameRateCap frame_rate_cap = FrameRateCap::Fps60;
     PresentModePreference present_mode = PresentModePreference::Fifo;
     bool thermal_throttling_enabled = true;
-    bool dynamic_resolution_enabled = true;
     bool lod_bias_scaling_enabled = true;
     bool gyro_aim_enabled = false;
     bool pinch_zoom_enabled = true;
@@ -786,7 +769,6 @@ inline void apply_launcher_choices(PerformanceSettings& s, const LauncherPerform
     s.frame_rate_cap = c.frame_rate_cap;
     s.present_mode = c.present_mode;
     s.thermal_throttling_enabled = c.thermal_throttling_enabled;
-    s.dynamic_resolution_enabled = c.dynamic_resolution_enabled;
     s.lod_bias_scaling_enabled = c.lod_bias_scaling_enabled;
     s.gyro_aim_enabled = c.gyro_aim_enabled;
     s.pinch_zoom_enabled = c.pinch_zoom_enabled;
@@ -860,37 +842,14 @@ struct PerformanceAdaptation {
     ThermalStatus thermal_status = ThermalStatus::None;
     float thermal_headroom = 0.0f;
     bool thermal_headroom_valid = false;
-    float resolution_scale = 1.0f;
     float lod_bias = 0.0f;
     std::int32_t requested_fps_cap = 60;
     std::int32_t effective_fps_cap = 60;
     PresentModePreference active_present_mode = PresentModePreference::Fifo;
 };
 
-struct ScaledExtent {
-    std::uint32_t width = 1U;
-    std::uint32_t height = 1U;
-};
-
-[[nodiscard]] inline ScaledExtent scale_render_extent(std::uint32_t width,
-                                                      std::uint32_t height,
-                                                      float resolution_scale,
-                                                      std::uint32_t min_dim = 64U) noexcept {
-    const std::uint32_t safe_w = std::max(1U, width);
-    const std::uint32_t safe_h = std::max(1U, height);
-    const float s = std::isfinite(resolution_scale) ? std::clamp(resolution_scale, 0.25f, 1.0f) : 1.0f;
-    const auto scale_axis = [s, min_dim](std::uint32_t axis) noexcept -> std::uint32_t {
-        if (axis <= min_dim) {
-            return axis;
-        }
-        const auto scaled = static_cast<std::uint32_t>(std::lround(static_cast<double>(axis) * s));
-        return std::clamp(scaled, min_dim, axis);
-    };
-    return ScaledExtent{scale_axis(safe_w), scale_axis(safe_h)};
-}
-
 // Translates OS thermal status & headroom readings into hysteretic performance budgets
-// (resolution scale, LOD bias, effective FPS cap step-down, and Vulkan present mode).
+// (LOD bias, effective FPS cap step-down, and Vulkan present mode).
 class ThermalPerformanceController {
 public:
     static constexpr float kElevatedEnterHeadroom = 0.65f;
@@ -966,22 +925,18 @@ public:
 
         if (settings_.thermal_throttling_enabled && tier_ != ThermalTier::Nominal) {
             std::int32_t tier_fps_limit = requested;
-            float tier_scale = 1.0f;
             float tier_lod = 0.0f;
             switch (tier_) {
             case ThermalTier::Elevated:
                 tier_fps_limit = 90;
-                tier_scale = 0.90f;
                 tier_lod = 0.35f;
                 break;
             case ThermalTier::Throttled:
                 tier_fps_limit = 60;
-                tier_scale = 0.80f;
                 tier_lod = 0.75f;
                 break;
             case ThermalTier::Critical:
                 tier_fps_limit = 30;
-                tier_scale = settings_.min_resolution_scale;
                 tier_lod = settings_.max_lod_bias;
                 break;
             case ThermalTier::Nominal:
@@ -990,9 +945,6 @@ public:
             }
             out.effective_fps_cap =
                 (requested == 0) ? tier_fps_limit : std::min(requested, tier_fps_limit);
-            if (settings_.dynamic_resolution_enabled) {
-                out.resolution_scale = std::clamp(tier_scale, settings_.min_resolution_scale, 1.0f);
-            }
             if (settings_.lod_bias_scaling_enabled) {
                 out.lod_bias = std::clamp(tier_lod, 0.0f, settings_.max_lod_bias);
             }

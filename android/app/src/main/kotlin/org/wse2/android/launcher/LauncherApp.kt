@@ -90,7 +90,6 @@ fun LauncherApp(
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val driverState by viewModel.driverState.collectAsStateWithLifecycle()
     val showFpsOverlay by viewModel.showFpsOverlay.collectAsStateWithLifecycle()
-    val pictureResolutionIndex by viewModel.pictureResolutionIndex.collectAsStateWithLifecycle()
     val pictureSharpen by viewModel.pictureSharpen.collectAsStateWithLifecycle()
     val pictureFxaa by viewModel.pictureFxaa.collectAsStateWithLifecycle()
     val customDriverSharedBuffers by viewModel.customDriverSharedBuffers.collectAsStateWithLifecycle()
@@ -173,10 +172,8 @@ fun LauncherApp(
         onQualityPresetChange = viewModel::setQualityPreset,
         onFrameRateCapChange = viewModel::setFrameRateCap,
         onPresentModeChange = viewModel::setPresentMode,
-        onRenderScaleChange = viewModel::setRenderScalePercent,
         onMaxTextureSizeChange = viewModel::setMaxTextureSize,
         onThermalThrottlingChange = viewModel::setThermalThrottling,
-        onDynamicResolutionChange = viewModel::setDynamicResolution,
         onLodBiasScalingChange = viewModel::setLodBiasScaling,
         onUiAspectChange = viewModel::setUiAspect,
         onUiScaleChange = viewModel::setUiScalePercent,
@@ -216,10 +213,8 @@ fun LauncherApp(
         crashReportText = crashReportText,
         onClearCrashReport = viewModel::clearCrashReport,
         onDismissR4Report = viewModel::dismissR4Report,
-        pictureResolutionIndex = pictureResolutionIndex,
         pictureSharpen = pictureSharpen,
         pictureFxaa = pictureFxaa,
-        onPictureResolutionChange = viewModel::setPictureResolution,
         onPictureSharpenChange = viewModel::setPictureSharpen,
         onPictureFxaaChange = viewModel::setPictureFxaa
     )
@@ -343,10 +338,8 @@ fun LauncherAppContent(
     onQualityPresetChange: (String) -> Unit,
     onFrameRateCapChange: (Int) -> Unit,
     onPresentModeChange: (String) -> Unit,
-    onRenderScaleChange: (Int) -> Unit,
     onMaxTextureSizeChange: (Int) -> Unit,
     onThermalThrottlingChange: (Boolean) -> Unit,
-    onDynamicResolutionChange: (Boolean) -> Unit,
     onLodBiasScalingChange: (Boolean) -> Unit,
     onUiAspectChange: (String) -> Unit,
     onUiScaleChange: (Int) -> Unit,
@@ -386,10 +379,8 @@ fun LauncherAppContent(
     crashReportText: String? = null,
     onClearCrashReport: () -> Unit = {},
     onDismissR4Report: () -> Unit = {},
-    pictureResolutionIndex: Int = 0,
     pictureSharpen: Boolean = true,
     pictureFxaa: Boolean = false,
-    onPictureResolutionChange: (Int) -> Unit = {},
     onPictureSharpenChange: (Boolean) -> Unit = {},
     onPictureFxaaChange: (Boolean) -> Unit = {}
 ) {
@@ -423,7 +414,6 @@ fun LauncherAppContent(
         selectedModule = selectedModule,
         driverState = driverState,
         showFpsOverlay = showFpsOverlay,
-        pictureResolutionIndex = pictureResolutionIndex,
         pictureSharpen = pictureSharpen,
         pictureFxaa = pictureFxaa,
         customDriverSharedBuffers = customDriverSharedBuffers,
@@ -487,10 +477,8 @@ fun LauncherAppContent(
                 onQualityPresetChange = onQualityPresetChange,
                 onFrameRateCapChange = onFrameRateCapChange,
                 onPresentModeChange = onPresentModeChange,
-                onRenderScaleChange = onRenderScaleChange,
                 onMaxTextureSizeChange = onMaxTextureSizeChange,
                 onThermalThrottlingChange = onThermalThrottlingChange,
-                onDynamicResolutionChange = onDynamicResolutionChange,
                 onLodBiasScalingChange = onLodBiasScalingChange,
                 onUiAspectChange = onUiAspectChange,
                 onUiScaleChange = onUiScaleChange,
@@ -501,10 +489,8 @@ fun LauncherAppContent(
                 onUpdateRglConfig = onUpdateRglConfig,
                 onResetRglConfig = onResetRglConfig,
                 selectedModule = modulesState.selectedModule,
-                pictureResolutionIndex = pictureResolutionIndex,
                 pictureSharpen = pictureSharpen,
                 pictureFxaa = pictureFxaa,
-                onPictureResolutionChange = onPictureResolutionChange,
                 onPictureSharpenChange = onPictureSharpenChange,
                 onPictureFxaaChange = onPictureFxaaChange
             )
@@ -537,7 +523,6 @@ fun LauncherAppContent(
                 onClearPgoProfile = onClearPgoProfile,
                 onClearCrashReport = onClearCrashReport,
                 onDismissR4Report = onDismissR4Report,
-                onPictureResolutionChange = onPictureResolutionChange,
                 onPictureSharpenChange = onPictureSharpenChange,
                 onPictureFxaaChange = onPictureFxaaChange
             )

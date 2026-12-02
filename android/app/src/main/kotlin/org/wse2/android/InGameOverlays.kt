@@ -330,7 +330,6 @@ internal class QuickOptionsOverlay(
     private val callbacks: Callbacks
 ) {
     interface Callbacks {
-        var pictureResIndex: Int
         var pictureTargetFps: Int
         var pictureSharpen: Boolean
         var pictureFxaa: Boolean

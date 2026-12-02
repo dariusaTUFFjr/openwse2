@@ -54,10 +54,8 @@ data class PerformanceUiState(
     val qualityPresetKey: String,
     val frameRateCapHz: Int,
     val presentModeKey: String,
-    val renderScalePercent: Int,
     val maxTextureSize: Int,
     val thermalThrottlingEnabled: Boolean,
-    val dynamicResolutionEnabled: Boolean,
     val lodBiasScalingEnabled: Boolean,
     val uiAspectKey: String,
     val uiScalePercent: Int,
@@ -81,14 +79,6 @@ data class PerformanceUiState(
                 .lowercase(Locale.US)
                 .takeIf { it in VALID_PRESENT_MODES }
                 ?: "fifo"
-            val renderScalePct = parseSteppedPercent(
-                obj = obj,
-                key = "render_scale",
-                defaultScale = 1.0,
-                minPct = 50,
-                maxPct = 100,
-                stepPct = 5
-            )
             val maxTex = parseIntSetting(obj, "max_texture_size", 0).coerceAtLeast(0)
             val uiAspect = optStringClean(obj, "ui_aspect", "4:3")
                 .lowercase(Locale.US)
@@ -108,10 +98,8 @@ data class PerformanceUiState(
                 qualityPresetKey = preset,
                 frameRateCapHz = capHz,
                 presentModeKey = presentMode,
-                renderScalePercent = renderScalePct,
                 maxTextureSize = maxTex,
                 thermalThrottlingEnabled = parseBoolSetting(obj, "thermal_throttling_enabled", true),
-                dynamicResolutionEnabled = parseBoolSetting(obj, "dynamic_resolution_enabled", true),
                 lodBiasScalingEnabled = parseBoolSetting(obj, "lod_bias_scaling_enabled", true),
                 uiAspectKey = uiAspect,
                 uiScalePercent = uiScalePct,
@@ -227,8 +215,6 @@ object LauncherDefaults {
     val UI_ASPECT_LABELS = listOf("4:3", "16:9", "Stretch")
     val UI_ASPECT_KEYS = listOf("4:3", "16:9", "stretch")
 
-    const val RENDER_SCALE_MIN = 50
-    const val RENDER_SCALE_MAX = 100
     const val UI_SCALE_MIN = 75
     const val UI_SCALE_MAX = 200
     const val SCALE_STEP = 5
@@ -351,7 +337,6 @@ data class AdvancedUiState(
     val selectedModule: ModuleChoice? = null,
     val driverState: DriverUiState = DriverUiState(),
     val showFpsOverlay: Boolean = false,
-    val pictureResolutionIndex: Int = 0,
     val pictureSharpen: Boolean = true,
     val pictureFxaa: Boolean = false,
     val customDriverSharedBuffers: Boolean = false,
@@ -399,8 +384,6 @@ sealed interface LauncherEvent {
         val nativeLibDir: String,
         val shaderCacheDir: String,
         val maxTextureSize: Int,
-        val renderScale: Float,
-        val autoResolution: Boolean,
         val sharpness: Float,
         val fxaa: Boolean,
         val customDriverSharedBuffers: Boolean = false,

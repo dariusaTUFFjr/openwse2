@@ -925,10 +925,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
 extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_nativeRunVulkan(
     JNIEnv* env, jclass, jobject bridge, jstring jcopy_dir, jstring jwork_dir, jstring jmodule, jint jobs,
     jlong frames, jobject jsurface, jstring jdriver_mode, jstring jcustom_icd_path, jstring jnative_lib_dir,
-    jstring jshader_cache_dir, jint max_texture_size, jfloat render_scale, jboolean auto_resolution,
-    jfloat sharpness, jboolean fxaa, jfloat target_fps, jboolean custom_driver_shared_buffers,
-    jboolean strict_tso, jstring jprofile_in, jstring jprofile_out, jstring jcrash_report_path,
-    jobject jhud_listener) {
+    jstring jshader_cache_dir, jint max_texture_size, jfloat sharpness, jboolean fxaa, jfloat target_fps,
+    jboolean custom_driver_shared_buffers, jboolean strict_tso, jstring jprofile_in, jstring jprofile_out,
+    jstring jcrash_report_path, jobject jhud_listener) {
     g_strict_tso = (strict_tso == JNI_TRUE);
     g_profile_in = jstring_to_utf8(env, jprofile_in);
     g_profile_out = jstring_to_utf8(env, jprofile_out);
@@ -1071,10 +1070,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     cfg.max_texture_size = static_cast<std::uint32_t>(std::max<jint>(0, max_texture_size));
     cfg.native_window = init_win;
     cfg.custom_driver_shared_buffers = (custom_driver_shared_buffers == JNI_TRUE);
-    cfg.render_scale = std::clamp(static_cast<float>(render_scale), 0.5F, 1.0F);
-    cfg.auto_resolution = (auto_resolution == JNI_TRUE);
     const float resolved_target_fps = std::clamp(static_cast<float>(target_fps), 30.0F, 120.0F);
-    cfg.min_render_scale = 0.5F;
     cfg.target_fps = resolved_target_fps;
     cfg.sharpness = std::max(0.0F, static_cast<float>(sharpness));
     cfg.fxaa = (fxaa == JNI_TRUE);
@@ -1165,7 +1161,6 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 line += " shaders=" + std::to_string(bk->compiled_shader_count()) + "/" +
                         std::to_string(bk->failed_shader_count()) +
                         " pipelines=" + std::to_string(bk->cached_pipeline_count()) +
-                        " scale=" + format_fixed2(ft.render_scale) +
                         " cpu_ms=" + format_fixed1(ft.cpu_ms);
                 // Work per frame since the previous line: draws, game render passes (each loads and
                 // stores its targets on a tile-based GPU), and D3D9 COM calls through the shim.
@@ -1177,6 +1172,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 // The game's own code on the presenting thread is about rt_cpu_ms - d3d_ms.
                 {
                     static std::uint64_t last_frame = 0, last_draws = 0, last_passes = 0, last_com = 0;
+                    static std::uint64_t last_tris = 0, last_sk_draws = 0, last_sk_tris = 0;
+                    static std::uint64_t last_ubo_vs = 0, last_pip_binds = 0, last_vb_binds = 0;
                     static std::uint64_t last_shim_ns = 0, last_draw_ns = 0;
                     static double last_proc_ms = -1.0;
                     const auto ds = bk->draw_stats();
@@ -1191,7 +1188,13 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                         const std::uint64_t nf = frame - last_frame;
                         line += " draws_pf=" + std::to_string((ds.draws - last_draws) / nf) +
                                 " passes_pf=" + std::to_string((ds.render_passes - last_passes) / nf) +
-                                " com_pf=" + std::to_string((com - last_com) / nf);
+                                " com_pf=" + std::to_string((com - last_com) / nf) +
+                                " tris_pf=" + std::to_string((ds.triangles - last_tris) / nf) +
+                                " sk_draws_pf=" + std::to_string((ds.skinned_draws - last_sk_draws) / nf) +
+                                " sk_tris_pf=" + std::to_string((ds.skinned_triangles - last_sk_tris) / nf) +
+                                " ubo_vs_pf=" + std::to_string((ds.ubo_uploads_vs - last_ubo_vs) / nf) +
+                                " pip_pf=" + std::to_string((ds.pipeline_binds - last_pip_binds) / nf) +
+                                " vb_pf=" + std::to_string((ds.vb_binds - last_vb_binds) / nf);
                         if (ft.thread_cpu_ms >= 0.0) line += " rt_cpu_ms=" + format_fixed1(ft.thread_cpu_ms);
                         line += " d3d_ms=" + format_fixed1(static_cast<double>(shim_ns - last_shim_ns) / 1e6 / static_cast<double>(nf)) +
                                 " vk_ms=" + format_fixed1(static_cast<double>(ds.draw_ns - last_draw_ns) / 1e6 / static_cast<double>(nf));
@@ -1203,6 +1206,12 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     last_draws = ds.draws;
                     last_passes = ds.render_passes;
                     last_com = com;
+                    last_tris = ds.triangles;
+                    last_sk_draws = ds.skinned_draws;
+                    last_sk_tris = ds.skinned_triangles;
+                    last_ubo_vs = ds.ubo_uploads_vs;
+                    last_pip_binds = ds.pipeline_binds;
+                    last_vb_binds = ds.vb_binds;
                     last_shim_ns = shim_ns;
                     last_draw_ns = ds.draw_ns;
                     last_proc_ms = proc_ms;
@@ -1290,9 +1299,6 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 // say how many reach the screen when that differs from the game's frame rate.
                 if (ft.shown_fps >= 0.0 && ft.shown_fps < inst_fps - 1.0) {
                     pill += " · shown " + format_fixed1(ft.shown_fps);
-                }
-                if (ft.render_scale < 0.995F) {
-                    pill += " · " + std::to_string(static_cast<int>(std::lround(ft.render_scale * 100.0F))) + "%";
                 }
                 if (ft.thermal != wse::platform::ThermalStatus::None) {
                     pill += " · " + std::string(wse::platform::thermal_status_name(ft.thermal));
@@ -1674,8 +1680,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_wse2_android_launcher_R4Native_na
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetGraphicsConfig(
-    JNIEnv*, jclass, jfloat render_scale, jboolean auto_resolution, jfloat sharpness, jboolean fxaa,
-    jfloat target_fps) {
+    JNIEnv*, jclass, jfloat sharpness, jboolean fxaa, jfloat target_fps) {
     std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
@@ -1686,8 +1691,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
         }
     }
     if (bk) {
-        bk->set_graphics_options(static_cast<float>(render_scale), auto_resolution == JNI_TRUE,
-                                 static_cast<float>(sharpness), fxaa == JNI_TRUE, static_cast<float>(target_fps));
+        bk->set_graphics_options(static_cast<float>(sharpness), fxaa == JNI_TRUE, static_cast<float>(target_fps));
     }
 }
 

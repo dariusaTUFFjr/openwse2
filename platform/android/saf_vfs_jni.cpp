@@ -732,7 +732,6 @@ Java_org_wse2_android_WseSafBridge_nativeSavePerformanceSettings(JNIEnv* env,
                                                                  jint frame_rate_cap_hz,
                                                                  jstring present_mode,
                                                                  jboolean thermal_throttling_enabled,
-                                                                 jboolean dynamic_resolution_enabled,
                                                                  jboolean lod_bias_scaling_enabled,
                                                                  jboolean gyro_aim_enabled,
                                                                  jboolean pinch_zoom_enabled) {
@@ -745,7 +744,6 @@ Java_org_wse2_android_WseSafBridge_nativeSavePerformanceSettings(JNIEnv* env,
         c.present_mode = wse::platform::PresentModePreference::Fifo;
     }
     c.thermal_throttling_enabled = (thermal_throttling_enabled == JNI_TRUE);
-    c.dynamic_resolution_enabled = (dynamic_resolution_enabled == JNI_TRUE);
     c.lod_bias_scaling_enabled = (lod_bias_scaling_enabled == JNI_TRUE);
     c.gyro_aim_enabled = (gyro_aim_enabled == JNI_TRUE);
     c.pinch_zoom_enabled = (pinch_zoom_enabled == JNI_TRUE);

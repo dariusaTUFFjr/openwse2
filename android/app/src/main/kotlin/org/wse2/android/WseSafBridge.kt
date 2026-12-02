@@ -221,7 +221,6 @@ class WseSafBridge(
             frameRateCapHz: Int,
             presentMode: String,
             thermalThrottlingEnabled: Boolean,
-            dynamicResolutionEnabled: Boolean,
             lodBiasScalingEnabled: Boolean,
             gyroAimEnabled: Boolean,
             pinchZoomEnabled: Boolean

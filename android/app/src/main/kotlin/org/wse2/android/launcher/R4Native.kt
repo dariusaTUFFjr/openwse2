@@ -57,8 +57,6 @@ object R4Native {
         nativeLibDir: String,
         shaderCacheDir: String,
         maxTextureSize: Int,
-        renderScale: Float,
-        autoResolution: Boolean,
         sharpness: Float,
         fxaa: Boolean,
         targetFps: Float,
@@ -166,8 +164,6 @@ object R4Native {
 
     @JvmStatic
     external fun nativeSetGraphicsConfig(
-        renderScale: Float,
-        autoResolution: Boolean,
         sharpness: Float,
         fxaa: Boolean,
         targetFps: Float

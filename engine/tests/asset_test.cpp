@@ -30,7 +30,6 @@
 #include "wse/asset/texture_cache.h"
 #include "wse/game/module_loader_common.h"
 #include "wse/io/binary_stream.h"
-#include "wse/platform/dynres.h"
 #include "wse/platform/postfx_shaders.h"
 #include "wse/platform/vfs.h"
 #include "wse/recomp/d3d9_shader.h"
@@ -2563,7 +2562,7 @@ void test_d3d9_shader_translation() {
     }
 }
 
-void test_r5b_postfx_and_dynres() {
+void test_r5b_postfx() {
     using namespace wse::asset;
     using namespace wse::platform;
 
@@ -2578,9 +2577,8 @@ void test_r5b_postfx_and_dynres() {
             SpirvStage stage;
             std::string_view src;
         };
-        const std::array<ShaderCase, 5> cases = {{
+        const std::array<ShaderCase, 4> cases = {{
             {"kPostVertex", "post_vs.spv", SpirvStage::Vertex, kPostVertex},
-            {"kFsrEasu", "post_fsr_easu.spv", SpirvStage::Fragment, kFsrEasu},
             {"kFsrRcas", "post_fsr_rcas.spv", SpirvStage::Fragment, kFsrRcas},
             {"kCas", "post_cas.spv", SpirvStage::Fragment, kCas},
             {"kFxaa", "post_fxaa.spv", SpirvStage::Fragment, kFxaa},
@@ -2617,56 +2615,9 @@ void test_r5b_postfx_and_dynres() {
         }
     }
 
-    // 2. Hand-computed FSR1 `easu_constants` and `rcas_constants` verification.
+    // 2. Hand-computed FSR1 `rcas_constants` verification.
     {
         auto near_f = [](float a, float b) { return std::fabs(a - b) <= 1e-6F; };
-
-        // 1280x720 -> 1920x1080 (derived from FsrEasuCon):
-        //   scale = 1280/1920 = 2/3, 720/1080 = 2/3
-        //   con0 = (2/3, 2/3, 0.5*(2/3)-0.5 = -1/6, -1/6)
-        //   con1 = (1/1280, 1/720, 1/1280, -1/720)
-        //   con2 = (-1/1280, 2/720, 1/1280, 2/720)
-        //   con3 = (0, 4/720, 0, 0)
-        const EasuConstants ups =
-            easu_constants(1280.0F, 720.0F, 1280.0F, 720.0F, 1920.0F, 1080.0F);
-        expect(near_f(ups.con[0], 0.6666667F) && near_f(ups.con[1], 0.6666667F) &&
-                   near_f(ups.con[2], -0.16666667F) && near_f(ups.con[3], -0.16666667F) &&
-                   near_f(ups.con[4], 0.00078125F) && near_f(ups.con[5], 0.0013888889F) &&
-                   near_f(ups.con[6], 0.00078125F) && near_f(ups.con[7], -0.0013888889F) &&
-                   near_f(ups.con[8], -0.00078125F) && near_f(ups.con[9], 0.0027777778F) &&
-                   near_f(ups.con[10], 0.00078125F) && near_f(ups.con[11], 0.0027777778F) &&
-                   ups.con[12] == 0.0F && near_f(ups.con[13], 0.0055555556F) &&
-                   ups.con[14] == 0.0F && ups.con[15] == 0.0F,
-               "easu_constants 1280x720 -> 1920x1080 match hand-computed FsrEasuCon");
-
-        // 1:1 1920x1080 -> 1920x1080:
-        //   con0 = (1, 1, 0, 0)
-        //   con1 = (1/1920, 1/1080, 1/1920, -1/1080)
-        //   con2 = (-1/1920, 2/1080, 1/1920, 2/1080)
-        //   con3 = (0, 4/1080, 0, 0)
-        const EasuConstants one_to_one =
-            easu_constants(1920.0F, 1080.0F, 1920.0F, 1080.0F, 1920.0F, 1080.0F);
-        expect(near_f(one_to_one.con[0], 1.0F) && near_f(one_to_one.con[1], 1.0F) &&
-                   near_f(one_to_one.con[2], 0.0F) && near_f(one_to_one.con[3], 0.0F) &&
-                   near_f(one_to_one.con[4], 0.0005208333F) &&
-                   near_f(one_to_one.con[5], 0.0009259259F) &&
-                   near_f(one_to_one.con[6], 0.0005208333F) &&
-                   near_f(one_to_one.con[7], -0.0009259259F) &&
-                   near_f(one_to_one.con[8], -0.0005208333F) &&
-                   near_f(one_to_one.con[9], 0.0018518519F) &&
-                   near_f(one_to_one.con[10], 0.0005208333F) &&
-                   near_f(one_to_one.con[11], 0.0018518519F) &&
-                   one_to_one.con[12] == 0.0F && near_f(one_to_one.con[13], 0.0037037037F) &&
-                   one_to_one.con[14] == 0.0F && one_to_one.con[15] == 0.0F,
-               "easu_constants 1:1 1920x1080 match hand-computed FsrEasuCon");
-
-        // Dynamic-resolution sub-viewport inside full texture:
-        //   in_size = 1920x1080, in_viewport = 1280x720, out_size = 1920x1080
-        const EasuConstants subview =
-            easu_constants(1920.0F, 1080.0F, 1280.0F, 720.0F, 1920.0F, 1080.0F);
-        expect(near_f(subview.con[0], 0.6666667F) && near_f(subview.con[2], -0.16666667F) &&
-                   near_f(subview.con[4], 0.0005208333F) && near_f(subview.con[5], 0.0009259259F),
-               "easu_constants separates input viewport scale from full input texture size");
 
         // FsrRcasCon:
         //   0 stops -> exp2(0)=1.0, fp16(1.0)=0x3C00 -> con[1]=bit_cast<float>(0x3C003C00)
@@ -2754,150 +2705,6 @@ void test_r5b_postfx_and_dynres() {
         const FxaaDecision d_vert = eval_patch(vert, thresh, thresh_min);
         expect(d_vert.active && !d_vert.is_horiz,
                "fxaa activates on sharp vertical edge and classifies isHoriz=false");
-    }
-
-    // 4. DynamicResolution controller and render_size tests.
-    {
-        auto near_s = [](float a, float b) { return std::fabs(a - b) <= 1e-4F; };
-
-        // Steady load under budget stays at max_scale (1.0).
-        {
-            DynamicResolution dr;
-            expect(near_s(dr.scale(), 1.0F), "dynres starts at max_scale");
-            for (int i = 0; i < 200; ++i) {
-                (void)dr.update(20.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 1.0F), "dynres steady under-budget load stays at max_scale");
-        }
-
-        // Sustained overload steps down one step every frames_to_decide until min_scale, then clamps.
-        {
-            DynamicResolution dr;
-            for (int i = 0; i < 29; ++i) {
-                (void)dr.update(35.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 1.0F), "dynres waits frames_to_decide before first step down");
-            (void)dr.update(35.0, ThermalStatus::None);
-            expect(near_s(dr.scale(), 0.95F), "dynres steps down 1 step at frame 30");
-            (void)dr.update(35.0, ThermalStatus::None);
-            expect(near_s(dr.scale(), 0.95F), "dynres resets window after stepping down");
-            for (int i = 1; i < 30; ++i) {
-                (void)dr.update(35.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 0.90F), "dynres steps down 2nd step at frame 60");
-            for (int i = 0; i < 300; ++i) {
-                (void)dr.update(35.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 0.50F), "dynres clamps at min_scale under sustained overload");
-        }
-
-        // Recovery requires 2x frames_to_decide frames well below budget per step.
-        {
-            DynamicResolution dr;
-            for (int i = 0; i < 30; ++i) {
-                (void)dr.update(35.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 0.95F), "dynres drops to 0.95 before recovery test");
-            for (int i = 0; i < 59; ++i) {
-                (void)dr.update(15.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 0.95F),
-                   "dynres does not recover before 2 * frames_to_decide frames");
-            (void)dr.update(15.0, ThermalStatus::None);
-            expect(near_s(dr.scale(), 1.0F),
-                   "dynres steps up 1 step at 2 * frames_to_decide frames well below budget");
-        }
-
-        // No oscillation on load exactly at the threshold (33.3 * 0.85 = 28.305 ms)
-        // or inside the deadband.
-        {
-            DynamicResolution dr;
-            const double threshold_ms = 33.3 * 0.85;
-            bool changed = false;
-            for (int i = 0; i < 300; ++i) {
-                const float s = dr.update(threshold_ms, ThermalStatus::None);
-                if (!near_s(s, 1.0F)) {
-                    changed = true;
-                }
-            }
-            expect(!changed, "dynres does not step down at exact threshold load");
-
-            // Step down to 0.85, then run at exact threshold: stays at 0.85 without oscillating.
-            for (int i = 0; i < 90; ++i) {
-                (void)dr.update(35.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 0.85F), "dynres stepped to 0.85 for deadband test");
-            bool oscillated = false;
-            for (int i = 0; i < 300; ++i) {
-                const float s = dr.update(threshold_ms, ThermalStatus::None);
-                if (!near_s(s, 0.85F)) {
-                    oscillated = true;
-                }
-            }
-            expect(!oscillated, "dynres does not oscillate when load sits at threshold");
-        }
-
-        // Thermal caps: none/light=1.0, moderate=0.85, severe=0.75, critical/emergency/shutdown=min_scale,
-        // and lifting thermal back to none/light allows recovery; reset() returns to max_scale.
-        {
-            DynamicResolution dr;
-            expect(near_s(dr.update(15.0, ThermalStatus::Light), 1.0F),
-                   "dynres thermal light allows max_scale");
-            expect(near_s(dr.update(15.0, ThermalStatus::Moderate), 0.85F),
-                   "dynres thermal moderate caps at 0.85");
-            expect(near_s(dr.update(15.0, ThermalStatus::Severe), 0.75F),
-                   "dynres thermal severe caps at 0.75");
-            expect(near_s(dr.update(15.0, ThermalStatus::Critical), 0.50F),
-                   "dynres thermal critical caps at min_scale");
-            expect(near_s(dr.update(15.0, ThermalStatus::Emergency), 0.50F),
-                   "dynres thermal emergency caps at min_scale");
-            expect(near_s(dr.update(15.0, ThermalStatus::Shutdown), 0.50F),
-                   "dynres thermal shutdown caps at min_scale");
-
-            // Lifting cap to none allows recovery over 2 * frames_to_decide per 0.05 step.
-            for (int i = 0; i < 600; ++i) {
-                (void)dr.update(15.0, ThermalStatus::None);
-            }
-            expect(near_s(dr.scale(), 1.0F),
-                   "dynres lifting thermal to none allows recovery back to max_scale");
-
-            (void)dr.update(15.0, ThermalStatus::Critical);
-            expect(near_s(dr.scale(), 0.50F), "dynres drops to 0.50 on critical before reset");
-            dr.reset();
-            expect(near_s(dr.scale(), 1.0F), "dynres reset restores max_scale");
-        }
-
-        // render_size multiple-of-8 rounding and clamping.
-        {
-            const auto s75 = DynamicResolution::render_size(1920U, 1080U, 0.75F);
-            const auto s100 = DynamicResolution::render_size(1920U, 1080U, 1.0F);
-            const auto s50 = DynamicResolution::render_size(1920U, 1080U, 0.5F);
-            const auto s0 = DynamicResolution::render_size(1920U, 1080U, 0.0F);
-            const auto s_over = DynamicResolution::render_size(1920U, 1080U, 1.5F);
-            const auto s_odd = DynamicResolution::render_size(1366U, 768U, 1.0F);
-            const auto s_tiny = DynamicResolution::render_size(16U, 16U, 0.1F);
-            const auto s_sub8 = DynamicResolution::render_size(4U, 4U, 0.5F);
-            const auto s_zero = DynamicResolution::render_size(0U, 0U, 1.0F);
-
-            expect(s75.first == 1440U && s75.second == 808U,
-                   "render_size(1920x1080, 0.75) rounds to 1440x808");
-            expect(s100.first == 1920U && s100.second == 1080U,
-                   "render_size(1920x1080, 1.0) keeps 1920x1080");
-            expect(s50.first == 960U && s50.second == 544U,
-                   "render_size(1920x1080, 0.5) rounds 540 to 544");
-            expect(s0.first == 8U && s0.second == 8U,
-                   "render_size clamps minimum to 8x8");
-            expect(s_over.first == 1920U && s_over.second == 1080U,
-                   "render_size clamps scale > 1.0 to output size");
-            expect(s_odd.first == 1366U && s_odd.second == 768U,
-                   "render_size never exceeds non-multiple-of-8 output width");
-            expect(s_tiny.first == 8U && s_tiny.second == 8U,
-                   "render_size clamps small positive scale to at least 8");
-            expect(s_sub8.first == 4U && s_sub8.second == 4U,
-                   "render_size clamps sub-8 output to output size");
-            expect(s_zero.first == 0U && s_zero.second == 0U,
-                   "render_size preserves zero output dimensions");
-        }
     }
 }
 
@@ -3486,7 +3293,7 @@ int run_asset_suite(const char* fixture_path) {
     test_p5_shader_review_regressions();
     test_p5_lowering_review_regressions();
     test_d3d9_shader_translation();
-    test_r5b_postfx_and_dynres();
+    test_r5b_postfx();
     test_etc2_transcode_and_texture_cache();
 
     if (failures == 0) {

@@ -2582,18 +2582,17 @@ void test_p10_launcher_settings() {
 
     {
         const PerformanceSettings def{};
-        expect(def.quality_preset == QualityPreset::Custom && def.render_scale == 1.0f &&
+        expect(def.quality_preset == QualityPreset::Custom &&
                    def.max_texture_size == 0U && def.ui_aspect == UiAspectMode::Ratio4x3 &&
                    def.ui_scale == 1.0f && def.language == "en",
                "P10.4 new settings defaults");
 
         PerformanceSettings s{};
-        s.render_scale = 0.1f;
         s.ui_scale = 9.0f;
         s.max_texture_size = 3000U;
         s.language = "../etc";
         sanitize_performance_settings(s);
-        expect(s.render_scale == 0.5f && s.ui_scale == 2.0f && s.max_texture_size == 2048U &&
+        expect(s.ui_scale == 2.0f && s.max_texture_size == 2048U &&
                    s.language == "en",
                "P10.4 sanitize clamps scales, rounds the texture cap down to a power of two, "
                "and rejects a bad language");
@@ -2614,7 +2613,6 @@ void test_p10_launcher_settings() {
     {
         PerformanceSettings s{};
         s.quality_preset = QualityPreset::High;
-        s.render_scale = 0.8f;
         s.max_texture_size = 1024U;
         s.ui_aspect = UiAspectMode::Stretch;
         s.ui_scale = 1.25f;
@@ -2631,6 +2629,15 @@ void test_p10_launcher_settings() {
                    old.frame_rate_cap == FrameRateCap::Fps90 &&
                    old.quality_preset == QualityPreset::Custom && old.language == "en",
                "P10.4 a file from before P10 loads with the new defaults");
+        PerformanceSettings legacy{};
+        expect(deserialize_performance_settings_json(
+                   "{\"version\":1,\"frame_rate_cap\":\"90\",\"render_scale\":\"0.75\","
+                   "\"dynamic_resolution_enabled\":\"true\",\"min_resolution_scale\":\"0.65\","
+                   "\"max_texture_size\":\"1024\"}",
+                   legacy, &err) &&
+                   legacy.frame_rate_cap == FrameRateCap::Fps90 &&
+                   legacy.max_texture_size == 1024U,
+               "P10.4 a saved file with removed render-scale keys still loads cleanly");
         expect(!deserialize_performance_settings_json("{\"ui_aspect\":\"wide\"}", old, &err),
                "P10.4 an invalid ui_aspect is an error");
     }
@@ -2639,16 +2646,16 @@ void test_p10_launcher_settings() {
         PerformanceSettings s{};
         apply_quality_preset(s, QualityPreset::Low);
         expect(s.quality_preset == QualityPreset::Low && s.frame_rate_cap == FrameRateCap::Fps30 &&
-                   s.render_scale == 0.75f && s.max_texture_size == 512U,
+                   s.max_texture_size == 512U,
                "P10.4 low preset");
         apply_quality_preset(s, QualityPreset::Medium);
         expect(s.quality_preset == QualityPreset::Medium &&
-                   s.frame_rate_cap == FrameRateCap::Fps30 && s.render_scale == 0.85f &&
+                   s.frame_rate_cap == FrameRateCap::Fps30 &&
                    s.max_texture_size == 1024U,
                "P10.4 medium preset");
         apply_quality_preset(s, QualityPreset::High);
         expect(s.quality_preset == QualityPreset::High &&
-                   s.frame_rate_cap == FrameRateCap::Fps60 && s.render_scale == 1.0f &&
+                   s.frame_rate_cap == FrameRateCap::Fps60 &&
                    s.max_texture_size == 2048U,
                "P10.4 high preset");
         s.ui_scale = 1.5f;
@@ -2699,7 +2706,7 @@ void test_p10_launcher_settings() {
         PerformanceSettings loaded{};
         expect(load_performance_settings(vfs, loaded, &err) && loaded == merged,
                "P10.4 the partial save is on disk");
-        expect(!save_launcher_settings_json(vfs, "{\"render_scale\":\"fast\"}", nullptr, &err) &&
+        expect(!save_launcher_settings_json(vfs, "{\"ui_scale\":\"fast\"}", nullptr, &err) &&
                    load_performance_settings(vfs, loaded, &err) && loaded == merged,
                "P10.4 an invalid value saves nothing");
         expect(save_launcher_settings_json(vfs, "{\"quality_preset\":\"low\"}", &merged, &err) &&
@@ -2748,9 +2755,7 @@ void test_p8_performance_and_frame_pacing() {
         s.frame_rate_cap = FrameRateCap::Fps90;
         s.present_mode = PresentModePreference::Mailbox;
         s.thermal_throttling_enabled = true;
-        s.dynamic_resolution_enabled = false;
         s.lod_bias_scaling_enabled = true;
-        s.min_resolution_scale = 0.72f;
         s.max_lod_bias = 1.25f;
         std::string err;
         PerformanceSettings loaded{};
@@ -2765,10 +2770,10 @@ void test_p8_performance_and_frame_pacing() {
                "malformed version or invalid frame rate cap rejected");
 
         PerformanceSettings dirty{};
-        dirty.min_resolution_scale = std::numeric_limits<float>::quiet_NaN();
+        dirty.ui_scale = std::numeric_limits<float>::quiet_NaN();
         dirty.max_lod_bias = 99.0f;
         sanitize_performance_settings(dirty);
-        expect(std::fabs(dirty.min_resolution_scale - 0.65f) < 1e-5f &&
+        expect(std::fabs(dirty.ui_scale - 1.0f) < 1e-5f &&
                    std::fabs(dirty.max_lod_bias - 3.0f) < 1e-5f,
                "sanitize_performance_settings replaces NaN and clamps bounds");
     }
@@ -2784,14 +2789,12 @@ void test_p8_performance_and_frame_pacing() {
                "a missing performance.json loads the defaults and reports it absent");
 
         PerformanceSettings tuned{};
-        tuned.min_resolution_scale = 0.8f;
         tuned.max_lod_bias = 0.5f;
         expect(save_performance_settings(vfs, tuned, &err), "seed performance.json");
         LauncherPerformanceChoices c{};
         c.frame_rate_cap = FrameRateCap::Fps120;
         c.present_mode = PresentModePreference::Mailbox;
         c.thermal_throttling_enabled = false;
-        c.dynamic_resolution_enabled = false;
         c.lod_bias_scaling_enabled = false;
         c.gyro_aim_enabled = true;
         c.pinch_zoom_enabled = false;
@@ -2801,13 +2804,12 @@ void test_p8_performance_and_frame_pacing() {
                    load_performance_settings_or_default(vfs, back, &present) && present &&
                    back == merged && back.frame_rate_cap == FrameRateCap::Fps120 &&
                    back.present_mode == PresentModePreference::Mailbox &&
-                   !back.thermal_throttling_enabled && !back.dynamic_resolution_enabled &&
+                   !back.thermal_throttling_enabled &&
                    !back.lod_bias_scaling_enabled && back.gyro_aim_enabled &&
                    !back.pinch_zoom_enabled,
                "launcher choices are written into performance.json and read back");
-        expect(std::fabs(back.min_resolution_scale - 0.8f) < 1e-5f &&
-                   std::fabs(back.max_lod_bias - 0.5f) < 1e-5f,
-               "launcher choices keep the JSON-only resolution floor and LOD ceiling");
+        expect(std::fabs(back.max_lod_bias - 0.5f) < 1e-5f,
+               "launcher choices keep the JSON-only LOD ceiling");
 
         PerformanceSettings old{};
         expect(deserialize_performance_settings_json(
@@ -2833,38 +2835,35 @@ void test_p8_performance_and_frame_pacing() {
                "saving launcher choices replaces a corrupt performance.json");
     }
 
-    // 3. ThermalPerformanceController: headroom + status + hysteresis + toggles + resolution extent.
+    // 3. ThermalPerformanceController: headroom + status + hysteresis + toggles.
     {
         ThermalPerformanceController ctrl;
         PerformanceSettings s{};
         s.frame_rate_cap = FrameRateCap::Fps120;
         s.present_mode = PresentModePreference::Mailbox;
-        s.min_resolution_scale = 0.65f;
         s.max_lod_bias = 1.5f;
         ctrl.set_settings(s);
         ctrl.set_present_capabilities(true, true, true);
 
         ctrl.update_thermal(0, 0.25f);
         auto a = ctrl.evaluate();
-        expect(a.tier == ThermalTier::Nominal && std::fabs(a.resolution_scale - 1.0f) < 1e-5f &&
+        expect(a.tier == ThermalTier::Nominal &&
                    std::fabs(a.lod_bias) < 1e-5f && a.effective_fps_cap == 120,
-               "nominal thermal leaves 120 Hz, 1.0 scale, 0 LOD bias");
+               "nominal thermal leaves 120 Hz, 0 LOD bias");
 
         // Escalate -> Elevated (headroom 0.68 >= 0.65).
         ctrl.update_thermal(0, 0.68f);
         a = ctrl.evaluate();
         expect(a.tier == ThermalTier::Elevated && a.effective_fps_cap == 90 &&
-                   std::fabs(a.resolution_scale - 0.90f) < 1e-5f &&
                    std::fabs(a.lod_bias - 0.35f) < 1e-5f,
-               "elevated thermal headroom scales down resolution, LOD bias, and 90 Hz cap");
+               "elevated thermal headroom scales LOD bias and 90 Hz cap");
 
         // Escalate -> Critical (headroom 0.96 >= 0.95) and test downward hysteresis.
         ctrl.update_thermal(0, 0.96f);
         a = ctrl.evaluate();
         expect(a.tier == ThermalTier::Critical && a.effective_fps_cap == 30 &&
-                   std::fabs(a.resolution_scale - 0.65f) < 1e-5f &&
                    std::fabs(a.lod_bias - 1.5f) < 1e-5f,
-               "critical headroom drops to min resolution scale, max LOD bias, and 30 Hz fallback");
+               "critical headroom drops to max LOD bias and 30 Hz fallback");
 
         // Dropping to 0.90 must hold Critical (above exit bound 0.87).
         ctrl.update_thermal(0, 0.90f);
@@ -2883,19 +2882,15 @@ void test_p8_performance_and_frame_pacing() {
                "NaN headroom degrades safely while ThermalStatus still drives scaling");
 
         // Toggles override scaling individually.
-        s.dynamic_resolution_enabled = false;
+        s.lod_bias_scaling_enabled = false;
         ctrl.set_settings(s);
-        expect(std::fabs(ctrl.evaluate().resolution_scale - 1.0f) < 1e-5f &&
-                   ctrl.evaluate().lod_bias > 1.0f,
-               "dynamic_resolution_enabled=false keeps 1.0x while keeping LOD/FPS scaling");
+        expect(std::fabs(ctrl.evaluate().lod_bias) < 1e-5f &&
+                   ctrl.evaluate().effective_fps_cap == 30,
+               "lod_bias_scaling_enabled=false keeps 0 LOD bias while keeping FPS cap");
         s.thermal_throttling_enabled = false;
         ctrl.set_settings(s);
         expect(ctrl.tier() == ThermalTier::Nominal && ctrl.evaluate().effective_fps_cap == 120,
                "thermal_throttling_enabled=false disables all thermal throttling");
-
-        const ScaledExtent ext = scale_render_extent(1920U, 1080U, 0.80f);
-        expect(ext.width == 1536U && ext.height == 864U,
-               "scale_render_extent computes expected scaled pixel dimensions");
     }
 
     // 4. Deterministic FramePacer pacing across 60 / 90 / 120 Hz + Uncapped + hitch reset.
@@ -3295,35 +3290,25 @@ void test_r5a_vulkan_d3d9_backend() {
         std::filesystem::remove_all(tex_cache, ec);
     }
 
-    // 1a-fsr. R5b FSR upscaling, sharpening, FXAA, scale_rect helper, and dynamic resolution on Mock ICD.
+    // 1a-fsr. R5b RCAS sharpening and FXAA on Mock ICD.
     {
-        const auto ext = wse::platform::scaled_render_extent(2412U, 1080U, 0.5F);
-        expect(ext.first == 1206U && ext.second == 540U, "R5b scaled_render_extent: 2412x1080 * 0.5 == 1206x540");
-        const auto sr = wse::platform::scale_rect(100, 50, 1920, 1080, 0.5F, 960U, 540U);
-        expect(sr.left == 50 && sr.top == 25 && sr.right == 960 && sr.bottom == 540,
-               "R5b scale_rect: scales and clamps rect inside scaled extent");
-
         auto loader = std::make_shared<VulkanDriverLoader>();
         VulkanMockConfig mc{};
         mc.mode = DriverMode::panvk;
-        mc.device_name = "Mock PanVK R5b FSR";
+        mc.device_name = "Mock PanVK R5b PostFx";
         VulkanDriverProbeResult probe{};
         expect(loader->load_mock_icd(mc) && loader->probe_and_create_device(probe) && probe.ok,
-               "R5b FSR: open Mock PanVK ICD");
+               "R5b PostFx: open Mock PanVK ICD");
 
         {
             VulkanD3d9Config cfg{};
-            cfg.render_scale = 0.5F;
             cfg.sharpness = 0.2F;
             VulkanD3d9Backend bk(loader, cfg);
-            // Render scale is gone (2026-12-02: on a Mali-G68 the upscale cost more GPU time than
-            // the smaller scene saved): a 0.5 request still draws at full size, sharpening only.
-            expect(bk.init(64, 64, 21, 75), "R5b FSR: init with render_scale=0.5 sharpness=0.2");
-            expect(std::fabs(bk.current_render_scale() - 1.0F) < 1e-4F,
-                   "R5b FSR: a render_scale request stays at full resolution (1.0)");
+            expect(bk.init(64, 64, 21, 75), "R5b RCAS: init with sharpness=0.2");
             const std::string sum = bk.report().format_summary();
-            expect(sum.find("easu") == std::string::npos && sum.find("post_shaders=ok") != std::string::npos,
-                   "R5b FSR: no EASU upscale pass; post shaders ok");
+            expect(sum.find("passes=rcas") != std::string::npos &&
+                       sum.find("post_shaders=ok") != std::string::npos,
+                   "R5b RCAS: report shows passes=rcas and post_shaders=ok");
 
             D3d9DrawState st{};
             st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
@@ -3333,26 +3318,7 @@ void test_r5a_vulkan_d3d9_backend() {
             std::uint32_t rw = 0, rh = 0;
             expect(bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
                        rgba.size() == 64U * 64U * 4U && bk.failed_shader_count() == 0U,
-                   "R5b FSR: clear + draw + present returns full 64x64 readback with 0 failed shaders");
-        }
-
-        {
-            VulkanD3d9Config cfg{};
-            cfg.auto_resolution = true;
-            cfg.target_fps = 60.0F;
-            cfg.min_render_scale = 0.5F;
-            VulkanD3d9Backend bk(loader, cfg);
-            expect(bk.init(64, 64, 21, 75), "R5b DynRes: init with auto_resolution=true");
-            for (int i = 0; i < 32; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(22));
-                expect(bk.present(), "R5b DynRes: present succeeds");
-            }
-            expect(std::fabs(bk.current_render_scale() - 1.0F) < 1e-4F,
-                   "R5b DynRes: slow frames no longer lower the resolution");
-            bk.set_thermal_status(ThermalStatus::Severe);
-            expect(bk.present(), "R5b DynRes: present after thermal Severe");
-            expect(std::fabs(bk.current_render_scale() - 1.0F) < 1e-4F,
-                   "R5b DynRes: thermal Severe keeps full resolution");
+                   "R5b RCAS: clear + draw + present returns full 64x64 readback with 0 failed shaders");
         }
 
         {
@@ -3681,20 +3647,18 @@ void test_r5a_vulkan_d3d9_backend() {
             }
         }
 
-        // FXAA at a reduced render scale reads only the rendered region (top-left 32x32 of the
-        // 64x64 back buffer at 50%), so after EASU the quad covers the same pixels as at 100%.
+        // FXAA full-res pass, plus Batch 1 checks: DrawStats geometry counters and work+gap GPU pass summary.
         {
             auto loader = std::make_shared<VulkanDriverLoader>();
             std::string err;
             VulkanDriverProbeResult probe{};
             if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
-                expect(false, "FXAA at 50% (system): open real Vulkan device");
+                expect(false, "FXAA full-res (system): open real Vulkan device");
             } else {
                 VulkanD3d9Config cfg{};
                 cfg.fxaa = true;
-                cfg.render_scale = 0.5F;
                 VulkanD3d9Backend bk(loader, cfg);
-                expect(bk.init(64, 64, 22, 75, &err), "FXAA at 50% (system): init");
+                expect(bk.init(64, 64, 22, 75, &err), "FXAA full-res (system): init");
                 bk.create_shader(1, false, vs_bytes);
                 bk.create_shader(2, true, ps_bytes);
                 bk.create_vertex_decl(3, decl);
@@ -3720,23 +3684,38 @@ void test_r5a_vulkan_d3d9_backend() {
                 std::vector<std::uint8_t> rgba;
                 std::uint32_t rw = 0, rh = 0;
                 bool ok = true;
-                for (int frame = 0; frame < 2 && ok; ++frame) {  // the second frame: no first-frame leftovers
+                for (int frame = 0; frame < 4 && ok; ++frame) {  // 4 frames: wraps ring so GPU timestamps read back
                     bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
                     bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
                     ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
                 }
-                // The quad spans pixels 8..56 at full size. With the region bug it came out half
-                // size in the top-left (4..28), so (48, 40) showed the clear colour.
                 auto near = [](int a, int b, int t) { return a - b <= t && b - a <= t; };
                 const std::size_t in = (40U * 64U + 48U) * 4U;
                 const std::size_t out = (60U * 64U + 60U) * 4U;
                 const bool px = ok && near(rgba[in], 220, 12) && near(rgba[in + 1], 50, 12) && near(rgba[in + 2], 20, 12) &&
                                 near(rgba[out], 16, 12) && near(rgba[out + 1], 32, 12) && near(rgba[out + 2], 64, 12);
                 if (!px && ok) {
-                    std::printf("  FXAA 50%% pixels: in %d,%d,%d out %d,%d,%d\n", rgba[in], rgba[in + 1], rgba[in + 2],
+                    std::printf("  FXAA full-res pixels: in %d,%d,%d out %d,%d,%d\n", rgba[in], rgba[in + 1], rgba[in + 2],
                                 rgba[out], rgba[out + 1], rgba[out + 2]);
                 }
-                expect(px, "FXAA at 50% (system): only the rendered region is anti-aliased and upscaled");
+                expect(px, "FXAA full-res (system): full-resolution quad is anti-aliased cleanly");
+
+                const auto ds = bk.draw_stats();
+                expect(ds.draws == 4U && ds.triangles == 8U && ds.skinned_draws == 0U &&
+                           ds.skinned_triangles == 0U && ds.pipeline_binds >= 4U && ds.vb_binds >= 4U,
+                       "DrawStats (system): triangles, skinned, pipeline_binds, vb_binds tracked");
+
+                const std::string gp = bk.take_gpu_pass_summary();
+                if (!gp.empty()) {
+                    const bool gp_ok = gp.rfind("gpu passes: frames=", 0) == 0 &&
+                                       gp.find("screen ") != std::string::npos &&
+                                       gp.find("postfx ") != std::string::npos &&
+                                       gp.find('+') != std::string::npos;
+                    if (!gp_ok) std::printf("  gpu pass summary: %s\n", gp.c_str());
+                    expect(gp_ok, "GPU pass summary (system): reports screen + postfx in work+gap ms format");
+                    expect(bk.take_gpu_pass_summary().empty(),
+                           "GPU pass summary (system): clears accumulators after take");
+                }
             }
         }
     }

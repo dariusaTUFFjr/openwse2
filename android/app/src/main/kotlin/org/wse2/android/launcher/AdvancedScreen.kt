@@ -74,7 +74,6 @@ fun AdvancedScreen(
     onClearPgoProfile: () -> Unit = {},
     onClearCrashReport: () -> Unit = {},
     onDismissR4Report: () -> Unit = {},
-    onPictureResolutionChange: (Int) -> Unit = {},
     onPictureSharpenChange: (Boolean) -> Unit = {},
     onPictureFxaaChange: (Boolean) -> Unit = {}
 ) {

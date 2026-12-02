@@ -23,45 +23,6 @@
 
 namespace wse::platform {
 
-struct ScaledRect {
-    std::int32_t left = 0;
-    std::int32_t top = 0;
-    std::int32_t right = 0;
-    std::int32_t bottom = 0;
-};
-
-// Rounded like `scale_rect`, so a full-size viewport fills exactly the region the upscaler reads.
-[[nodiscard]] inline std::pair<std::uint32_t, std::uint32_t> scaled_render_extent(
-    std::uint32_t width, std::uint32_t height, float scale) noexcept {
-    if (width == 0U || height == 0U) return {width, height};
-    const float s = std::isfinite(scale) ? std::clamp(scale, 0.5F, 1.0F) : 1.0F;
-    if (s >= 1.0F) return {width, height};
-    const auto sw = static_cast<std::uint32_t>(
-        std::clamp<std::int64_t>(std::llround(static_cast<double>(width) * s),
-                                 1LL, static_cast<std::int64_t>(width)));
-    const auto sh = static_cast<std::uint32_t>(
-        std::clamp<std::int64_t>(std::llround(static_cast<double>(height) * s),
-                                 1LL, static_cast<std::int64_t>(height)));
-    return {sw, sh};
-}
-
-[[nodiscard]] inline ScaledRect scale_rect(std::int32_t left, std::int32_t top,
-                                           std::int32_t right, std::int32_t bottom,
-                                           float scale,
-                                           std::uint32_t max_w, std::uint32_t max_h) noexcept {
-    const float s = std::isfinite(scale) ? std::clamp(scale, 0.5F, 1.0F) : 1.0F;
-    const auto mw = static_cast<std::int32_t>(max_w);
-    const auto mh = static_cast<std::int32_t>(max_h);
-    auto sc = [s](std::int32_t v) noexcept -> std::int32_t {
-        return static_cast<std::int32_t>(std::llround(static_cast<double>(v) * s));
-    };
-    const std::int32_t l = std::clamp(sc(left), 0, mw);
-    const std::int32_t t = std::clamp(sc(top), 0, mh);
-    const std::int32_t r = std::clamp(sc(right), l, mw);
-    const std::int32_t b = std::clamp(sc(bottom), t, mh);
-    return {l, t, r, b};
-}
-
 struct VulkanD3d9Config {
     std::string pipeline_cache_path{};     // optional on-disk VkPipelineCache file
     std::uint32_t max_texture_size = 0U;   // optional P10.7 mip-cap for RGBA8 fallback (0 = uncapped)
@@ -80,12 +41,6 @@ struct VulkanD3d9Config {
     // Free the backend's CPU copy of a static vertex/index buffer once its Vulkan buffer holds the
     // bytes (`docs/PERF_AND_MEMORY_PLAN.md` P1); later updates are staged from the new bytes.
     bool free_static_buffer_copies = true;
-    // The CPU-copy path reads back the frame at the size it was rendered and lets the compositor
-    // scale it to the window, instead of upscaling (EASU) to the full back buffer on the GPU and
-    // copying all of it: at 50% a quarter of the bytes and no full-size passes. PanVK on the
-    // reference phone was GPU-bound there (2026-11-29). Not with FXAA or the menu zoom on (both
-    // sample the whole image); the touch overlay is drawn into the region.
-    bool cpu_copy_render_size = true;
     // Optional callback invoked once per presented frame (outside internal locks).
     std::function<void(std::uint64_t frame, double inst_fps, double avg_fps,
                        std::string_view presentation_path)>
@@ -98,10 +53,7 @@ struct VulkanD3d9Config {
     bool prefer_etc2 = true;               // transcode DDS to ETC2 when BC is not used and ETC2 is supported
     bool simulate_etc2 = false;            // PC check: transcode to ETC2, decode back to RGBA8 and upload RGBA8
     unsigned etc2_threads = 0U;            // 0 = min(4, hardware_concurrency)
-    // R5b FSR upscaling, sharpening, FXAA, and dynamic resolution.
-    float render_scale = 1.0F;       // fixed scale in [0.5, 1.0] when auto_resolution is false
-    bool auto_resolution = false;
-    float min_render_scale = 0.5F;
+    // R5b sharpening (RCAS) and FXAA.
     float target_fps = 60.0F;
     float sharpness = 0.0F;          // 0 = off; RCAS strength in FSR stops (e.g. 0.2)
     bool fxaa = false;
@@ -171,19 +123,15 @@ public:
     // Thread-safe Android ANativeWindow* attachment (pass nullptr on surfaceDestroyed).
     // Safe no-op on non-Android platforms.
     void set_native_window(void* native_window) noexcept;
-    // Updates the thermal status used by DynamicResolution (default ThermalStatus::None).
+    // Updates the thermal status reported in `FrameTimings::thermal` (default ThermalStatus::None).
     void set_thermal_status(ThermalStatus status) noexcept;
-    // Active render scale in [0.5, 1.0] for the current/next frame.
-    [[nodiscard]] float current_render_scale() const noexcept;
     // P14.2 live in-game quick-settings drawer update (thread-safe, applies on next frame).
-    void set_graphics_options(float render_scale, bool auto_resolution, float sharpness,
-                              bool fxaa, float target_fps) noexcept;
+    void set_graphics_options(float sharpness, bool fxaa, float target_fps) noexcept;
     // P14.4 per-frame CPU/GPU/thermal telemetry snapshot.
     struct FrameTimings {
         double frame_ms = 0.0;
         double cpu_ms = 0.0;
         double gpu_ms = -1.0;  // <0 when VkQueryPool timestamps are unavailable
-        float render_scale = 1.0F;
         ThermalStatus thermal = ThermalStatus::None;
         // Where `present()`'s own time goes, averaged over the last FPS window (~0.5 s). The frame
         // time is about `cpu_ms + present_ms`.
@@ -211,6 +159,11 @@ public:
     struct DrawStats {
         std::uint64_t draws = 0;
         std::uint64_t merged_draws = 0;
+        std::uint64_t triangles = 0;
+        std::uint64_t skinned_draws = 0;
+        std::uint64_t skinned_triangles = 0;
+        std::uint64_t pipeline_binds = 0;
+        std::uint64_t vb_binds = 0;
         std::uint64_t ubo_uploads_vs = 0;
         std::uint64_t ubo_uploads_ps = 0;
         std::uint64_t ubo_reused_vs = 0;
@@ -232,8 +185,9 @@ public:
         std::uint64_t textures_live = 0;    // texture objects alive (created and not destroyed)
     };
     [[nodiscard]] MemoryStats memory_stats() const noexcept;
-    // "gpu passes: frames=N screen 12.30ms x3.0 rt1024x1024 2.10ms x1.0 ...": GPU ms and passes per
-    // frame for each kind of render target since the last call (empty without timestamp queries).
+    // "gpu passes: frames=N screen 12.10+0.20ms x3.0 rt1024x1024 1.80+0.30ms x1.0 ...": GPU
+    // work+gap ms and passes per frame for each kind of render target since the last call (empty
+    // without timestamp queries).
     [[nodiscard]] std::string take_gpu_pass_summary();
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;

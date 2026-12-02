@@ -1690,7 +1690,7 @@ int main(int argc, char* argv[]) {
         draw_filled_rect(renderer, ox, body_bot, lw, footer_h, 24, 29, 38);
         SDL_SetRenderDrawColor(renderer, 185, 195, 210, 255);
         // Cap, measured rate and its 1% low (what the device actually delivers), and the
-        // thermal tier with its resolution scale; short enough for a 340-unit footer.
+        // thermal tier; short enough for a 340-unit footer.
         char footer_buf[96];
         char cap_buf[16];
         const auto tier_sv = wse::platform::thermal_tier_name(adaptation.tier);
@@ -1700,14 +1700,12 @@ int main(int argc, char* argv[]) {
             std::snprintf(cap_buf, sizeof(cap_buf), "uncap");
         }
         if (perf.frame_stats.sample_count() >= 10U) {
-            std::snprintf(footer_buf, sizeof(footer_buf), "%s %.1ffps 1%%:%.0f %.*s %.2fx",
+            std::snprintf(footer_buf, sizeof(footer_buf), "%s %.1ffps 1%%:%.0f %.*s",
                           cap_buf, perf.frame_stats.average_fps(), perf.frame_stats.low_1pct_fps(),
-                          static_cast<int>(tier_sv.size()), tier_sv.data(),
-                          static_cast<double>(adaptation.resolution_scale));
+                          static_cast<int>(tier_sv.size()), tier_sv.data());
         } else {
-            std::snprintf(footer_buf, sizeof(footer_buf), "Back: exit | %s %.*s %.2fx", cap_buf,
-                          static_cast<int>(tier_sv.size()), tier_sv.data(),
-                          static_cast<double>(adaptation.resolution_scale));
+            std::snprintf(footer_buf, sizeof(footer_buf), "Back: exit | %s %.*s", cap_buf,
+                          static_cast<int>(tier_sv.size()), tier_sv.data());
         }
         SDL_RenderDebugText(renderer, ox + pad, body_bot + 10.0f, footer_buf);
 
