@@ -3718,6 +3718,53 @@ void test_r5a_vulkan_d3d9_backend() {
                 }
             }
         }
+
+        // Overlay-before-postfx init order (system): overlay runs on frames 0-1 without postfx,
+        // then FXAA turns on mid-run for frames 2-3, verifying lazy `overlay_post_pip` creation
+        // and `post_present_rp` / `post_copy_pip` initialization on real Vulkan.
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "Overlay->FXAA transition (system): open real Vulkan device");
+            } else {
+                VulkanD3d9Config cfg{};
+                cfg.fxaa = false;
+                cfg.sharpness = 0.0F;
+                cfg.build_touch_overlay = [](wse::platform::GeometryFrame& out, std::uint32_t w, std::uint32_t h) {
+                    (void)w;
+                    (void)h;
+                    out.vertices.clear();
+                    out.indices.clear();
+                    // Solid green 16x16 square at top-left (0..16, 0..16).
+                    out.vertices.push_back({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F});
+                    out.vertices.push_back({16.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F});
+                    out.vertices.push_back({16.0F, 16.0F, 0.0F, 1.0F, 0.0F, 1.0F});
+                    out.vertices.push_back({0.0F, 16.0F, 0.0F, 1.0F, 0.0F, 1.0F});
+                    out.indices = {0, 1, 2, 0, 2, 3};
+                    return true;
+                };
+                VulkanD3d9Backend bk(loader, cfg);
+                expect(bk.init(64, 64, 22, 75, &err), "Overlay->FXAA transition (system): init");
+                D3d9DrawState st;
+                st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                std::vector<std::uint8_t> rgba;
+                std::uint32_t rw = 0, rh = 0;
+                bool ok = true;
+                for (int frame = 0; frame < 4 && ok; ++frame) {
+                    if (frame == 2) bk.set_graphics_options(0.0F, true, 0.0F);
+                    bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                    ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
+                }
+                auto near = [](int a, int b, int t) { return a - b <= t && b - a <= t; };
+                const std::size_t ov = (8U * 64U + 8U) * 4U;
+                const std::size_t bg = (48U * 64U + 48U) * 4U;
+                const bool px = ok && near(rgba[ov], 0, 12) && near(rgba[ov + 1], 255, 12) && near(rgba[ov + 2], 0, 12) &&
+                                near(rgba[bg], 16, 12) && near(rgba[bg + 1], 32, 12) && near(rgba[bg + 2], 64, 12);
+                expect(px, "Overlay->FXAA transition (system): touch overlay renders inside FXAA pass after late init");
+            }
+        }
     }
 }
 

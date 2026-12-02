@@ -33,6 +33,21 @@ void main() {
 }
 )glsl";
 
+// 1:1 passthrough copy shader for rendering the backbuffer (and optional touch
+// overlay) straight into the swapchain when no post-FX passes are active.
+inline constexpr std::string_view kPostCopy = R"glsl(#version 450
+
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 fragColor;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+
+void main() {
+    ivec2 mx = max(textureSize(src, 0) - ivec2(1), ivec2(0));
+    fragColor = texelFetch(src, clamp(ivec2(gl_FragCoord.xy), ivec2(0), mx), 0);
+}
+)glsl";
+
 // Ported from AMD FidelityFX Super Resolution 1.0 RCAS (`ffx-fsr/ffx_fsr1.h` +
 // `ffx-fsr/ffx_a.h`, GPUOpen-Effects/FidelityFX-FSR commit
 // `a21ffb8f6c13233ba336352bdff293894c706575`) to plain fp32 GLSL 450.

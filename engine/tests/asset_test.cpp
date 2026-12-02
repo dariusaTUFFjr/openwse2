@@ -2577,8 +2577,9 @@ void test_r5b_postfx() {
             SpirvStage stage;
             std::string_view src;
         };
-        const std::array<ShaderCase, 4> cases = {{
+        const std::array<ShaderCase, 5> cases = {{
             {"kPostVertex", "post_vs.spv", SpirvStage::Vertex, kPostVertex},
+            {"kPostCopy", "post_copy.spv", SpirvStage::Fragment, kPostCopy},
             {"kFsrRcas", "post_fsr_rcas.spv", SpirvStage::Fragment, kFsrRcas},
             {"kCas", "post_cas.spv", SpirvStage::Fragment, kCas},
             {"kFxaa", "post_fxaa.spv", SpirvStage::Fragment, kFxaa},
