@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
                      "usage: %s <capture> <install dir> <out dir> [--frames 250,1000,1250,3000] "
                      "[--ref <ref_dir>] [--save-diff] [--no-bc] [--max-tex <px>] "
                      "[--pipeline-cache <file>] [--driver system|mock|panvk|turnip] [--driver-path <path>] "
-                     "[--screen <w>x<h>] [--render-scale <s>] [--auto-res] [--sharpen <x>] [--fxaa]\n",
+                     "[--screen <w>x<h>] [--sharpen <x>] [--fxaa]\n",
                      argv[0]);
         return 2;
     }

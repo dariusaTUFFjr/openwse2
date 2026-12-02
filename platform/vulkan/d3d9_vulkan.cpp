@@ -1534,6 +1534,7 @@ struct VulkanD3d9Backend::Impl {
     };
     bool overlay_attempted = false;
     bool overlay_ok = false;
+    bool overlay_post_pip_attempted = false;
     bool post_zoom_attempted = false;
     VkShaderModule overlay_vs = VK_NULL_HANDLE;
     VkShaderModule overlay_fs = VK_NULL_HANDLE;
@@ -3370,6 +3371,7 @@ struct VulkanD3d9Backend::Impl {
         }
         overlay_attempted = false;
         overlay_ok = false;
+        overlay_post_pip_attempted = false;
         post_zoom_attempted = false;
         if (post_present_rp != VK_NULL_HANDLE) {
             vk.destroy_render_pass(h.device, post_present_rp, nullptr);
@@ -3468,21 +3470,60 @@ void main() {
 }
 )";
 
+        // Cleanup helper that only tears down postfx-owned objects, never destroying live
+        // overlay objects if `ensure_overlay_locked()` already initialized earlier in the run.
+        auto fail_postfx = [&](std::string status) -> bool {
+            for (VkPipeline* p : {&post_rcas_pip, &post_fxaa_pip, &post_copy_pip}) {
+                if (*p != VK_NULL_HANDLE) {
+                    vk.destroy_pipeline(h.device, *p, nullptr);
+                    *p = VK_NULL_HANDLE;
+                }
+            }
+            for (VkShaderModule* m : {&post_vs, &post_rcas_fs, &post_fxaa_fs, &post_copy_fs}) {
+                if (*m != VK_NULL_HANDLE) {
+                    vk.destroy_shader_module(h.device, *m, nullptr);
+                    *m = VK_NULL_HANDLE;
+                }
+            }
+            if (post_present_rp != VK_NULL_HANDLE) {
+                vk.destroy_render_pass(h.device, post_present_rp, nullptr);
+                post_present_rp = VK_NULL_HANDLE;
+            }
+            if (post_rp != VK_NULL_HANDLE) {
+                vk.destroy_render_pass(h.device, post_rp, nullptr);
+                post_rp = VK_NULL_HANDLE;
+            }
+            if (post_pipeline_layout != VK_NULL_HANDLE) {
+                vk.destroy_pipeline_layout(h.device, post_pipeline_layout, nullptr);
+                post_pipeline_layout = VK_NULL_HANDLE;
+            }
+            if (post_dsl != VK_NULL_HANDLE) {
+                vk.destroy_desc_set_layout(h.device, post_dsl, nullptr);
+                post_dsl = VK_NULL_HANDLE;
+            }
+            if (post_sampler != VK_NULL_HANDLE) {
+                vk.destroy_sampler(h.device, post_sampler, nullptr);
+                post_sampler = VK_NULL_HANDLE;
+            }
+            post_shaders_attempted = true;
+            post_shaders_ok = false;
+            post_shader_status = std::move(status);
+            return false;
+        };
+
         std::string err_msg;
         if (!compile_post_shader(kPostVertex, wse::asset::SpirvStage::Vertex, post_vs, err_msg) ||
             !compile_post_shader(kFsrRcas, wse::asset::SpirvStage::Fragment, post_rcas_fs, err_msg) ||
             !compile_post_shader(kFxaa, wse::asset::SpirvStage::Fragment, post_fxaa_fs, err_msg) ||
             !compile_post_shader(kPostCopy, wse::asset::SpirvStage::Fragment, post_copy_fs, err_msg) ||
-            !compile_post_shader(kOverlayVert, wse::asset::SpirvStage::Vertex, overlay_vs, err_msg) ||
-            !compile_post_shader(kOverlayFrag, wse::asset::SpirvStage::Fragment, overlay_fs, err_msg) ||
-            !compile_post_shader(kMenuZoomFrag, wse::asset::SpirvStage::Fragment, post_zoom_fs, err_msg)) {
-            post_shader_status = "failed(" + err_msg + ")";
+            (overlay_vs == VK_NULL_HANDLE &&
+             !compile_post_shader(kOverlayVert, wse::asset::SpirvStage::Vertex, overlay_vs, err_msg)) ||
+            (overlay_fs == VK_NULL_HANDLE &&
+             !compile_post_shader(kOverlayFrag, wse::asset::SpirvStage::Fragment, overlay_fs, err_msg)) ||
+            (post_zoom_fs == VK_NULL_HANDLE &&
+             !compile_post_shader(kMenuZoomFrag, wse::asset::SpirvStage::Fragment, post_zoom_fs, err_msg))) {
             report.missing_features.push_back("postfx_shaders: " + err_msg);
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(" + err_msg + ")";
-            return false;
+            return fail_postfx("failed(" + err_msg + ")");
         }
 
         if (!gpu_ready) {
@@ -3492,13 +3533,8 @@ void main() {
         }
 
         if (vk.cmd_push_constants == nullptr) {
-            post_shader_status = "failed(missing vkCmdPushConstants)";
             report.missing_features.push_back("postfx_shaders: missing vkCmdPushConstants");
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(missing vkCmdPushConstants)";
-            return false;
+            return fail_postfx("failed(missing vkCmdPushConstants)");
         }
 
         VkDescriptorSetLayoutBinding b{};
@@ -3511,12 +3547,7 @@ void main() {
         dsl_ci.bindingCount = 1U;
         dsl_ci.pBindings = &b;
         if (vk.create_desc_set_layout(h.device, &dsl_ci, nullptr, &post_dsl) != VK_SUCCESS) {
-            post_shader_status = "failed(post_dsl)";
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(post_dsl)";
-            return false;
+            return fail_postfx("failed(post_dsl)");
         }
 
         VkPushConstantRange pcr{};
@@ -3530,12 +3561,7 @@ void main() {
         pl_ci.pushConstantRangeCount = 1U;
         pl_ci.pPushConstantRanges = &pcr;
         if (vk.create_pipeline_layout(h.device, &pl_ci, nullptr, &post_pipeline_layout) != VK_SUCCESS) {
-            post_shader_status = "failed(post_pipeline_layout)";
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(post_pipeline_layout)";
-            return false;
+            return fail_postfx("failed(post_pipeline_layout)");
         }
 
         VkAttachmentDescription att{};
@@ -3552,27 +3578,38 @@ void main() {
         sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         sub.colorAttachmentCount = 1U;
         sub.pColorAttachments = &cref;
+        // External dependency guards against cross-frame WAR on reused `post_imgs[]` when a
+        // previous frame read the attachment in FRAGMENT_SHADER_BIT before this frame overwrites it.
+        VkSubpassDependency post_dep{};
+        post_dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+        post_dep.dstSubpass = 0U;
+        post_dep.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        post_dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        post_dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        post_dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         VkRenderPassCreateInfo rp_ci{};
         rp_ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
         rp_ci.attachmentCount = 1U;
         rp_ci.pAttachments = &att;
         rp_ci.subpassCount = 1U;
         rp_ci.pSubpasses = &sub;
+        rp_ci.dependencyCount = 1U;
+        rp_ci.pDependencies = &post_dep;
         if (vk.create_render_pass(h.device, &rp_ci, nullptr, &post_rp) != VK_SUCCESS) {
-            post_shader_status = "failed(post_rp)";
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(post_rp)";
-            return false;
+            return fail_postfx("failed(post_rp)");
         }
-        // Swapchain-present variant of `post_rp`: same single R8G8B8A8_UNORM attachment and 0
-        // subpass dependencies (compatible per Vulkan spec §8.2), ending in PRESENT_SRC_KHR so the
-        // last post/overlay pass writes directly into the swapchain image.
-        att.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        if (vk.create_render_pass(h.device, &rp_ci, nullptr, &post_present_rp) != VK_SUCCESS) {
-            post_present_rp = VK_NULL_HANDLE;
+        // Swapchain-present variant of `post_rp`: only created when VK_KHR_swapchain is enabled
+        // (PRESENT_SRC_KHR is a swapchain-extension layout). Same single R8G8B8A8_UNORM attachment
+        // -> compatible with `post_rp` pipelines per Vulkan spec §8.2 (dependencies do not affect
+        // compatibility).
+        if (h.probe.swapchain_extension_enabled) {
+            att.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            rp_ci.dependencyCount = 0U;
+            rp_ci.pDependencies = nullptr;
+            if (vk.create_render_pass(h.device, &rp_ci, nullptr, &post_present_rp) != VK_SUCCESS) {
+                post_present_rp = VK_NULL_HANDLE;
+            }
         }
 
         VkSamplerCreateInfo sci{};
@@ -3585,12 +3622,7 @@ void main() {
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.maxAnisotropy = 1.0F;
         if (vk.create_sampler(h.device, &sci, nullptr, &post_sampler) != VK_SUCCESS) {
-            post_shader_status = "failed(post_sampler)";
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(post_sampler)";
-            return false;
+            return fail_postfx("failed(post_sampler)");
         }
 
         auto make_pip = [&](VkShaderModule fs, VkPipeline& out_pip) -> bool {
@@ -3657,12 +3689,7 @@ void main() {
         if (!make_pip(post_rcas_fs, post_rcas_pip) ||
             !make_pip(post_fxaa_fs, post_fxaa_pip) ||
             !make_pip(post_copy_fs, post_copy_pip)) {
-            post_shader_status = "failed(post_pipeline)";
-            destroy_postfx_pipelines();
-            post_shaders_attempted = true;
-            post_shaders_ok = false;
-            post_shader_status = "failed(post_pipeline)";
-            return false;
+            return fail_postfx("failed(post_pipeline)");
         }
 
         post_shaders_ok = true;
@@ -3670,43 +3697,85 @@ void main() {
         return true;
     }
 
-    bool ensure_postfx_targets_locked() {
+    bool ensure_postfx_targets_locked(bool need_offscreen_imgs = true) {
         if (!gpu_ready || bb_img == VK_NULL_HANDLE || bb_view == VK_NULL_HANDLE) return false;
         if (!init_postfx_locked()) return false;
-        if (post_imgs[0].img != VK_NULL_HANDLE && post_imgs[1].img != VK_NULL_HANDLE &&
-            post_bb_ds != VK_NULL_HANDLE) {
+        if (post_bb_ds == VK_NULL_HANDLE) {
+            // Only manage `post_desc_pool` here — never destroy a live `overlay_bb_fb` that may
+            // still be in flight from an earlier overlay-only frame.
+            auto cleanup_post_desc_pool = [&]() noexcept {
+                post_bb_ds = VK_NULL_HANDLE;
+                post_imgs[0].ds = VK_NULL_HANDLE;
+                post_imgs[1].ds = VK_NULL_HANDLE;
+                if (post_desc_pool != VK_NULL_HANDLE) {
+                    vk.destroy_desc_pool(h.device, post_desc_pool, nullptr);
+                    post_desc_pool = VK_NULL_HANDLE;
+                }
+            };
+            cleanup_post_desc_pool();
+            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3U};
+            VkDescriptorPoolCreateInfo dpci{};
+            dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            dpci.maxSets = 3U;
+            dpci.poolSizeCount = 1U;
+            dpci.pPoolSizes = &ps;
+            if (vk.create_desc_pool(h.device, &dpci, nullptr, &post_desc_pool) != VK_SUCCESS) {
+                cleanup_post_desc_pool();
+                return false;
+            }
+            std::array<VkDescriptorSetLayout, 3> layouts{post_dsl, post_dsl, post_dsl};
+            std::array<VkDescriptorSet, 3> sets{};
+            VkDescriptorSetAllocateInfo dsai{};
+            dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            dsai.descriptorPool = post_desc_pool;
+            dsai.descriptorSetCount = 3U;
+            dsai.pSetLayouts = layouts.data();
+            if (vk.allocate_desc_sets(h.device, &dsai, sets.data()) != VK_SUCCESS) {
+                cleanup_post_desc_pool();
+                return false;
+            }
+            post_bb_ds = sets[0];
+            post_imgs[0].ds = sets[1];
+            post_imgs[1].ds = sets[2];
+            VkDescriptorImageInfo bb_dii{post_sampler, bb_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet w{};
+            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet = post_bb_ds;
+            w.dstBinding = 0U;
+            w.descriptorCount = 1U;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w.pImageInfo = &bb_dii;
+            vk.update_desc_sets(h.device, 1U, &w, 0U, nullptr);
+        }
+        if (!need_offscreen_imgs) return true;
+        if (post_imgs[0].img != VK_NULL_HANDLE && post_imgs[1].img != VK_NULL_HANDLE) {
             return true;
         }
-        destroy_postfx_targets();
 
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3U};
-        VkDescriptorPoolCreateInfo dpci{};
-        dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets = 3U;
-        dpci.poolSizeCount = 1U;
-        dpci.pPoolSizes = &ps;
-        if (vk.create_desc_pool(h.device, &dpci, nullptr, &post_desc_pool) != VK_SUCCESS) {
-            destroy_postfx_targets();
-            return false;
-        }
-
-        std::array<VkDescriptorSetLayout, 3> layouts{post_dsl, post_dsl, post_dsl};
-        std::array<VkDescriptorSet, 3> sets{};
-        VkDescriptorSetAllocateInfo dsai{};
-        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = post_desc_pool;
-        dsai.descriptorSetCount = 3U;
-        dsai.pSetLayouts = layouts.data();
-        if (vk.allocate_desc_sets(h.device, &dsai, sets.data()) != VK_SUCCESS) {
-            destroy_postfx_targets();
-            return false;
-        }
-        post_bb_ds = sets[0];
-        post_imgs[0].ds = sets[1];
-        post_imgs[1].ds = sets[2];
+        // On failure allocating `post_imgs[]`, only tear down `post_imgs[]` so live in-flight
+        // `post_desc_pool` / `post_bb_ds` / `overlay_bb_fb` from prior frames are never touched.
+        auto cleanup_post_imgs = [&]() noexcept {
+            for (PostImg& p : post_imgs) {
+                if (p.fb != VK_NULL_HANDLE) {
+                    vk.destroy_framebuffer(h.device, p.fb, nullptr);
+                    p.fb = VK_NULL_HANDLE;
+                }
+                if (p.view != VK_NULL_HANDLE) {
+                    vk.destroy_image_view(h.device, p.view, nullptr);
+                    p.view = VK_NULL_HANDLE;
+                }
+                if (p.img != VK_NULL_HANDLE) {
+                    vk.destroy_image(h.device, p.img, nullptr);
+                    p.img = VK_NULL_HANDLE;
+                }
+                alloc.free(p.mem);
+                p.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            }
+        };
 
         for (std::size_t i = 0; i < 2U; ++i) {
             PostImg& p = post_imgs[i];
+            if (p.img != VK_NULL_HANDLE) continue;
             VkImageCreateInfo ici{};
             ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             ici.imageType = VK_IMAGE_TYPE_2D;
@@ -3721,14 +3790,14 @@ void main() {
             ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             if (vk.create_image(h.device, &ici, nullptr, &p.img) != VK_SUCCESS) {
-                destroy_postfx_targets();
+                cleanup_post_imgs();
                 return false;
             }
             VkMemoryRequirements reqs{};
             vk.get_image_mem_reqs(h.device, p.img, &reqs);
             if (!alloc.alloc(reqs, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, p.mem, &last_error) ||
                 vk.bind_image_memory(h.device, p.img, p.mem.memory, p.mem.offset) != VK_SUCCESS) {
-                destroy_postfx_targets();
+                cleanup_post_imgs();
                 return false;
             }
             VkImageViewCreateInfo ivci{};
@@ -3738,7 +3807,7 @@ void main() {
             ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
             ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
             if (vk.create_image_view(h.device, &ivci, nullptr, &p.view) != VK_SUCCESS) {
-                destroy_postfx_targets();
+                cleanup_post_imgs();
                 return false;
             }
             VkFramebufferCreateInfo fbci{};
@@ -3750,32 +3819,115 @@ void main() {
             fbci.height = bb_height;
             fbci.layers = 1U;
             if (vk.create_framebuffer(h.device, &fbci, nullptr, &p.fb) != VK_SUCCESS) {
-                destroy_postfx_targets();
+                cleanup_post_imgs();
                 return false;
             }
             p.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
 
-        std::array<VkDescriptorImageInfo, 3> dii{
-            VkDescriptorImageInfo{post_sampler, bb_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        std::array<VkDescriptorImageInfo, 2> dii{
             VkDescriptorImageInfo{post_sampler, post_imgs[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             VkDescriptorImageInfo{post_sampler, post_imgs[1].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         };
-        std::array<VkWriteDescriptorSet, 3> writes{};
-        for (std::size_t i = 0; i < 3U; ++i) {
+        std::array<VkWriteDescriptorSet, 2> writes{};
+        for (std::size_t i = 0; i < 2U; ++i) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = sets[i];
+            writes[i].dstSet = post_imgs[i].ds;
             writes[i].dstBinding = 0U;
             writes[i].descriptorCount = 1U;
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[i].pImageInfo = &dii[i];
         }
-        vk.update_desc_sets(h.device, 3U, writes.data(), 0U, nullptr);
+        vk.update_desc_sets(h.device, 2U, writes.data(), 0U, nullptr);
         return true;
     }
 
     bool ensure_overlay_locked() {
         if (!gpu_ready || bb_img == VK_NULL_HANDLE || bb_view == VK_NULL_HANDLE) return false;
+        auto make_overlay_pip = [&](VkRenderPass rp, VkPipeline& out_pip) -> bool {
+            std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+            stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+            stages[0].module = overlay_vs;
+            stages[0].pName = "main";
+            stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+            stages[1].module = overlay_fs;
+            stages[1].pName = "main";
+
+            VkVertexInputBindingDescription vbind{0U, sizeof(OverlayVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+            std::array<VkVertexInputAttributeDescription, 2> vattrs{
+                VkVertexInputAttributeDescription{0U, 0U, VK_FORMAT_R32G32_SFLOAT, 0U},
+                VkVertexInputAttributeDescription{1U, 0U, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                                  static_cast<std::uint32_t>(sizeof(float) * 2U)},
+            };
+            VkPipelineVertexInputStateCreateInfo vi{};
+            vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+            vi.vertexBindingDescriptionCount = 1U;
+            vi.pVertexBindingDescriptions = &vbind;
+            vi.vertexAttributeDescriptionCount = 2U;
+            vi.pVertexAttributeDescriptions = vattrs.data();
+
+            VkPipelineInputAssemblyStateCreateInfo ia{};
+            ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+            VkPipelineViewportStateCreateInfo vp{};
+            vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+            vp.viewportCount = 1U;
+            vp.scissorCount = 1U;
+
+            VkPipelineRasterizationStateCreateInfo rs{};
+            rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = VK_CULL_MODE_NONE;
+            rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+            rs.lineWidth = 1.0F;
+
+            VkPipelineMultisampleStateCreateInfo ms{};
+            ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+            VkPipelineDepthStencilStateCreateInfo ds{};
+            ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+
+            VkPipelineColorBlendAttachmentState cba{};
+            cba.blendEnable = VK_TRUE;
+            cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cba.colorBlendOp = VK_BLEND_OP_ADD;
+            cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cba.alphaBlendOp = VK_BLEND_OP_ADD;
+            cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            VkPipelineColorBlendStateCreateInfo cb{};
+            cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+            cb.attachmentCount = 1U;
+            cb.pAttachments = &cba;
+
+            std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+            VkPipelineDynamicStateCreateInfo dy{};
+            dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+            dy.dynamicStateCount = 2U;
+            dy.pDynamicStates = dyn_states.data();
+
+            VkGraphicsPipelineCreateInfo gpci{};
+            gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            gpci.stageCount = 2U;
+            gpci.pStages = stages.data();
+            gpci.pVertexInputState = &vi;
+            gpci.pInputAssemblyState = &ia;
+            gpci.pViewportState = &vp;
+            gpci.pRasterizationState = &rs;
+            gpci.pMultisampleState = &ms;
+            gpci.pDepthStencilState = &ds;
+            gpci.pColorBlendState = &cb;
+            gpci.pDynamicState = &dy;
+            gpci.layout = overlay_pipeline_layout;
+            gpci.renderPass = rp;
+            return vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &out_pip) == VK_SUCCESS;
+        };
         if (!overlay_attempted) {
             overlay_attempted = true;
             overlay_ok = false;
@@ -3853,92 +4005,6 @@ void main() {
             if (vk.create_render_pass(h.device, &rp_ci, nullptr, &overlay_rp) != VK_SUCCESS) {
                 return false;
             }
-
-            auto make_overlay_pip = [&](VkRenderPass rp, VkPipeline& out_pip) -> bool {
-                std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-                stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-                stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-                stages[0].module = overlay_vs;
-                stages[0].pName = "main";
-                stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-                stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-                stages[1].module = overlay_fs;
-                stages[1].pName = "main";
-
-                VkVertexInputBindingDescription vbind{};
-                vbind.binding = 0U;
-                vbind.stride = sizeof(OverlayVertex);
-                vbind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-                std::array<VkVertexInputAttributeDescription, 2> vattrs{};
-                vattrs[0] = {0U, 0U, VK_FORMAT_R32G32_SFLOAT, 0U};
-                vattrs[1] = {1U, 0U, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<std::uint32_t>(sizeof(float) * 2U)};
-                VkPipelineVertexInputStateCreateInfo vi{};
-                vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-                vi.vertexBindingDescriptionCount = 1U;
-                vi.pVertexBindingDescriptions = &vbind;
-                vi.vertexAttributeDescriptionCount = 2U;
-                vi.pVertexAttributeDescriptions = vattrs.data();
-
-                VkPipelineInputAssemblyStateCreateInfo ia{};
-                ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-                ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-                VkPipelineViewportStateCreateInfo vp{};
-                vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-                vp.viewportCount = 1U;
-                vp.scissorCount = 1U;
-
-                VkPipelineRasterizationStateCreateInfo rs{};
-                rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-                rs.polygonMode = VK_POLYGON_MODE_FILL;
-                rs.cullMode = VK_CULL_MODE_NONE;
-                rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
-                rs.lineWidth = 1.0F;
-
-                VkPipelineMultisampleStateCreateInfo ms{};
-                ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-                ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-                VkPipelineDepthStencilStateCreateInfo ds{};
-                ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-
-                VkPipelineColorBlendAttachmentState cba{};
-                cba.blendEnable = VK_TRUE;
-                cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-                cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-                cba.colorBlendOp = VK_BLEND_OP_ADD;
-                cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-                cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-                cba.alphaBlendOp = VK_BLEND_OP_ADD;
-                cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-                VkPipelineColorBlendStateCreateInfo cb{};
-                cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-                cb.attachmentCount = 1U;
-                cb.pAttachments = &cba;
-
-                std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-                VkPipelineDynamicStateCreateInfo dy{};
-                dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-                dy.dynamicStateCount = 2U;
-                dy.pDynamicStates = dyn_states.data();
-
-                VkGraphicsPipelineCreateInfo gpci{};
-                gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-                gpci.stageCount = 2U;
-                gpci.pStages = stages.data();
-                gpci.pVertexInputState = &vi;
-                gpci.pInputAssemblyState = &ia;
-                gpci.pViewportState = &vp;
-                gpci.pRasterizationState = &rs;
-                gpci.pMultisampleState = &ms;
-                gpci.pDepthStencilState = &ds;
-                gpci.pColorBlendState = &cb;
-                gpci.pDynamicState = &dy;
-                gpci.layout = overlay_pipeline_layout;
-                gpci.renderPass = rp;
-                return vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &out_pip) == VK_SUCCESS;
-            };
             if (!make_overlay_pip(overlay_rp, overlay_pip)) {
                 return false;
             }
@@ -3953,84 +4019,13 @@ void main() {
             overlay_ok = true;
         }
         if (!overlay_ok) return false;
-        // Lazily create `overlay_post_pip` whenever `post_rp` exists (even if overlay initialized
+        // Lazily create `overlay_post_pip` once when `post_rp` exists (even if overlay initialized
         // before postfx, e.g. FXAA toggled on mid-run or direct swapchain present activated later).
-        if (overlay_post_pip == VK_NULL_HANDLE && post_rp != VK_NULL_HANDLE &&
+        if (!overlay_post_pip_attempted && overlay_post_pip == VK_NULL_HANDLE && post_rp != VK_NULL_HANDLE &&
             overlay_vs != VK_NULL_HANDLE && overlay_fs != VK_NULL_HANDLE &&
             overlay_pipeline_layout != VK_NULL_HANDLE) {
-            std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-            stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-            stages[0].module = overlay_vs;
-            stages[0].pName = "main";
-            stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-            stages[1].module = overlay_fs;
-            stages[1].pName = "main";
-            VkVertexInputBindingDescription vbind{0U, sizeof(OverlayVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-            std::array<VkVertexInputAttributeDescription, 2> vattrs{
-                VkVertexInputAttributeDescription{0U, 0U, VK_FORMAT_R32G32_SFLOAT, 0U},
-                VkVertexInputAttributeDescription{1U, 0U, VK_FORMAT_R32G32B32A32_SFLOAT,
-                                                  static_cast<std::uint32_t>(sizeof(float) * 2U)},
-            };
-            VkPipelineVertexInputStateCreateInfo vi{};
-            vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-            vi.vertexBindingDescriptionCount = 1U;
-            vi.pVertexBindingDescriptions = &vbind;
-            vi.vertexAttributeDescriptionCount = 2U;
-            vi.pVertexAttributeDescriptions = vattrs.data();
-            VkPipelineInputAssemblyStateCreateInfo ia{};
-            ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-            VkPipelineViewportStateCreateInfo vp{};
-            vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-            vp.viewportCount = 1U;
-            vp.scissorCount = 1U;
-            VkPipelineRasterizationStateCreateInfo rs{};
-            rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-            rs.polygonMode = VK_POLYGON_MODE_FILL;
-            rs.cullMode = VK_CULL_MODE_NONE;
-            rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
-            rs.lineWidth = 1.0F;
-            VkPipelineMultisampleStateCreateInfo ms{};
-            ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-            VkPipelineDepthStencilStateCreateInfo ds{};
-            ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-            VkPipelineColorBlendAttachmentState cba{};
-            cba.blendEnable = VK_TRUE;
-            cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            cba.colorBlendOp = VK_BLEND_OP_ADD;
-            cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-            cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            cba.alphaBlendOp = VK_BLEND_OP_ADD;
-            cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-            VkPipelineColorBlendStateCreateInfo cb{};
-            cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-            cb.attachmentCount = 1U;
-            cb.pAttachments = &cba;
-            std::array<VkDynamicState, 2> dyn_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-            VkPipelineDynamicStateCreateInfo dy{};
-            dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-            dy.dynamicStateCount = 2U;
-            dy.pDynamicStates = dyn_states.data();
-            VkGraphicsPipelineCreateInfo gpci{};
-            gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            gpci.stageCount = 2U;
-            gpci.pStages = stages.data();
-            gpci.pVertexInputState = &vi;
-            gpci.pInputAssemblyState = &ia;
-            gpci.pViewportState = &vp;
-            gpci.pRasterizationState = &rs;
-            gpci.pMultisampleState = &ms;
-            gpci.pDepthStencilState = &ds;
-            gpci.pColorBlendState = &cb;
-            gpci.pDynamicState = &dy;
-            gpci.layout = overlay_pipeline_layout;
-            gpci.renderPass = post_rp;
-            if (vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &overlay_post_pip) != VK_SUCCESS) {
+            overlay_post_pip_attempted = true;
+            if (!make_overlay_pip(post_rp, overlay_post_pip)) {
                 overlay_post_pip = VK_NULL_HANDLE;
             }
         }
@@ -4059,7 +4054,7 @@ void main() {
     bool ensure_menu_zoom_pipeline_locked() {
         if (post_zoom_pip != VK_NULL_HANDLE) return true;
         if (post_zoom_attempted) return false;
-        if (!ensure_postfx_targets_locked()) return false;
+        if (!init_postfx_locked()) return false;
         post_zoom_attempted = true;
         static constexpr std::string_view kMenuZoomFrag = R"(
 #version 450
@@ -4207,10 +4202,14 @@ void main() {
     // The overlay as a render pass of its own, for a frame no post pass ends (no upscale, FXAA,
     // sharpening or zoom): it loads and stores the whole output image once more.
     void run_touch_overlay_pass_locked(VkImage& out_img, VkImageLayout& out_layout, std::uint32_t out_w,
-                                       std::uint32_t out_h) {
+                                       std::uint32_t out_h, std::uint32_t prepared_index_count = UINT32_MAX) {
         if (out_w == 0U || out_h == 0U || out_layout == VK_IMAGE_LAYOUT_UNDEFINED) return;
-        const std::uint32_t index_count = prepare_touch_overlay_locked();
+        const std::uint32_t index_count =
+            (prepared_index_count != UINT32_MAX) ? prepared_index_count : prepare_touch_overlay_locked();
         if (index_count == 0U) return;
+        // Ensure `overlay_post_fbs[]` exist even if `post_imgs[]` were lazily created after
+        // `prepare_touch_overlay_locked()` ran.
+        if (!ensure_overlay_locked()) return;
         VkFramebuffer target_fb = VK_NULL_HANDLE;
         if (out_img == bb_img) {
             target_fb = overlay_bb_fb;
@@ -4276,15 +4275,22 @@ void main() {
         // pass when no postfx is active) renders straight into the swapchain image, skipping the
         // extra post-image store + vkCmdCopyImage (~1.2-1.5 ms on Mali-G68).
         bool overlay_done = false;
+        std::uint32_t prepared_overlay_n = UINT32_MAX;
         if (do_fxaa || do_rcas || do_zoom || want_direct) {
-            if (ensure_postfx_targets_locked() && ensure_frame_recording()) {
+            if (ensure_postfx_targets_locked(false) && ensure_frame_recording()) {
                 const std::uint32_t overlay_n = prepare_touch_overlay_locked();
+                prepared_overlay_n = overlay_n;
                 const bool can_overlay_in_post = (overlay_n == 0U || overlay_post_pip != VK_NULL_HANDLE);
                 const bool use_direct = want_direct && can_overlay_in_post && (post_copy_pip != VK_NULL_HANDLE);
                 const bool will_zoom = do_zoom && ensure_menu_zoom_pipeline_locked();
-                const bool any_fx = do_fxaa || do_rcas || will_zoom;
+                const int fx_passes = (do_fxaa ? 1 : 0) + (do_rcas ? 1 : 0) + (will_zoom ? 1 : 0);
+                const bool any_fx = (fx_passes > 0);
+                // Only allocate the two full-screen offscreen `post_imgs[]` (~21 MiB at 2412x1080)
+                // when an intermediate or offscreen post pass actually needs them.
+                const bool need_offscreen = (!use_direct && any_fx) || (fx_passes >= 2);
+                const bool targets_ok = !need_offscreen || ensure_postfx_targets_locked(true);
 
-                if (any_fx || use_direct) {
+                if (targets_ok && (any_fx || use_direct)) {
                     VkImage src_img = bb_img;
                     VkImageLayout src_layout = bb_layout;
                     VkDescriptorSet src_ds = post_bb_ds;
@@ -4309,6 +4315,8 @@ void main() {
                                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, nullptr, 0U, nullptr,
                                                     1U, &bar);
                             if (src_img == bb_img) bb_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                            else if (src_img == post_imgs[0].img) post_imgs[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                            else if (src_img == post_imgs[1].img) post_imgs[1].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                         }
 
                         const bool to_direct = (last && use_direct);
@@ -4407,7 +4415,7 @@ void main() {
 
         // Otherwise a touch overlay pass of its own at full resolution.
         if (!overlay_done && (direct == nullptr || !direct->wrote)) {
-            run_touch_overlay_pass_locked(out_img, out_layout, bb_width, bb_height);
+            run_touch_overlay_pass_locked(out_img, out_layout, bb_width, bb_height, prepared_overlay_n);
         }
     }
 

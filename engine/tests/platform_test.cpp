@@ -3752,10 +3752,16 @@ void test_r5a_vulkan_d3d9_backend() {
                 std::vector<std::uint8_t> rgba;
                 std::uint32_t rw = 0, rh = 0;
                 bool ok = true;
-                for (int frame = 0; frame < 4 && ok; ++frame) {
-                    if (frame == 2) bk.set_graphics_options(0.0F, true, 0.0F);
+                for (int frame = 0; frame < 6 && ok; ++frame) {
+                    if (frame == 2) {
+                        (void)bk.take_gpu_pass_summary();  // drain frames 0-1 (overlay-only)
+                        bk.set_graphics_options(0.0F, true, 0.0F);
+                    }
                     bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
                     ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
+                    if (frame == 3) {
+                        (void)bk.take_gpu_pass_summary();  // drain ring wrap before measuring pure FXAA frames 4-5
+                    }
                 }
                 auto near = [](int a, int b, int t) { return a - b <= t && b - a <= t; };
                 const std::size_t ov = (8U * 64U + 8U) * 4U;
@@ -3763,6 +3769,13 @@ void test_r5a_vulkan_d3d9_backend() {
                 const bool px = ok && near(rgba[ov], 0, 12) && near(rgba[ov + 1], 255, 12) && near(rgba[ov + 2], 0, 12) &&
                                 near(rgba[bg], 16, 12) && near(rgba[bg + 1], 32, 12) && near(rgba[bg + 2], 64, 12);
                 expect(px, "Overlay->FXAA transition (system): touch overlay renders inside FXAA pass after late init");
+                const std::string gp = bk.take_gpu_pass_summary();
+                if (!gp.empty()) {
+                    const bool fused = gp.find("postfx ") != std::string::npos &&
+                                       gp.find("overlay ") == std::string::npos;
+                    if (!fused) std::printf("  Overlay->FXAA gpu passes: %s\n", gp.c_str());
+                    expect(fused, "Overlay->FXAA transition (system): overlay fuses into postfx pass (no separate overlay pass)");
+                }
             }
         }
 
