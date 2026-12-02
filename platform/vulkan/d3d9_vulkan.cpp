@@ -80,7 +80,8 @@ constexpr VkDeviceSize kStagingFlushBytes = 64ULL * 1024ULL * 1024ULL;
 // Frames of one slot in a row that must use under a quarter of a grown staging ring before it
 // shrinks back (about 4 s at 60 FPS with two slots).
 constexpr std::uint32_t kStagingShrinkFrames = 120U;
-// D3DLOCK_* flags passed to `update_buffer`.
+// D3DLOCK_* flags passed to `update_buffer` / `lock_buffer`.
+constexpr std::uint32_t kLockReadOnly = 0x10U;
 constexpr std::uint32_t kLockNoOverwrite = 0x1000U;
 constexpr std::uint32_t kLockDiscard = 0x2000U;
 // A dynamic buffer keeps at most this many renamed copies before it waits for the GPU.
@@ -2912,7 +2913,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     void destroy_buffer_gpu(BufferObj& b) noexcept {
-        dyn_sync_shadow(b);  // the copies go: keep their bytes for the next draw
+        dyn_sync_shadow(b, false);  // keep existing shadow bytes if allocated; never allocate on teardown
         if (b.vk_buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, b.vk_buf, nullptr);
         b.vk_buf = VK_NULL_HANDLE;
         alloc.free(b.vk_mem);
@@ -3252,16 +3253,27 @@ struct VulkanD3d9Backend::Impl {
         alloc.flush(d.mem, off, n);
         b.shadow_stale = true;
     }
-    // `shadow` = the current copy's bytes, when `dyn_write_bytes` made it older. The copy was
-    // written by the CPU, so it can be read back without an invalidate.
-    void dyn_sync_shadow(BufferObj& b) noexcept {
+    // `shadow` = the current copy's bytes, when `dyn_write_bytes` or `lock_buffer` made it older.
+    // The copy was written by the CPU, so it can be read back without an invalidate.
+    void dyn_sync_shadow(BufferObj& b, bool alloc_if_empty = true) noexcept {
         if (!b.shadow_stale) return;
-        b.shadow_stale = false;
-        if (b.cur < 0) return;
+        if (b.cur < 0 || b.size == 0U) {
+            b.shadow_stale = false;
+            return;
+        }
         const BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
         if (d.mem.mapped == nullptr) return;
+        if (b.shadow.size() < b.size) {
+            if (!alloc_if_empty) return;
+            try {
+                b.shadow.resize(b.size, 0U);
+            } catch (...) {
+                return;
+            }
+        }
         const std::size_t n = std::min<std::size_t>(b.shadow.size(), std::max<std::size_t>(b.size, 16U));
         std::memcpy(b.shadow.data(), d.mem.mapped, n);
+        b.shadow_stale = false;
     }
 
     void destroy_dummy_tex(DummyTex& d) noexcept {
@@ -5903,12 +5915,14 @@ void main() {
         BufferObj& b = it->second;
         out_index32 = b.is_index32;
         if (b.dynamic) {
-            if (b.shadow.empty()) return false;
+            if (b.size == 0U) return false;
             if (b.cur < 0) {  // first draw, or a rename that could not get a copy
                 const int ni = dyn_acquire(b);
                 if (ni < 0) return false;
                 b.cur = ni;
-                dyn_write(b, b.insts[static_cast<std::size_t>(ni)], 0U, b.shadow.size());
+                if (!b.shadow.empty()) {
+                    dyn_write(b, b.insts[static_cast<std::size_t>(ni)], 0U, b.shadow.size());
+                }
             }
             BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
             d.last_used = frame_index;
@@ -6571,9 +6585,70 @@ void VulkanD3d9Backend::create_buffer(std::uint64_t id, bool is_index, std::uint
     b.is_index32 = (fmt == 102U);
     b.dynamic = dynamic;
     b.size = size;
-    b.shadow.assign(size, 0U);
+    if (!dynamic) b.shadow.assign(size, 0U);
     b.dirty = true;
     impl_->buffers.emplace(id, std::move(b));
+}
+
+void* VulkanD3d9Backend::lock_buffer(std::uint64_t id, std::uint32_t offset, std::uint32_t size,
+                                     std::uint32_t lock_flags) {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    if (!impl_->gpu_ready) return nullptr;
+    const auto it = impl_->buffers.find(id);
+    if (it == impl_->buffers.end()) return nullptr;
+    Impl::BufferObj& b = it->second;
+    if (!b.dynamic || b.size == 0U || offset >= b.size) return nullptr;
+    if (size != 0U && size > b.size - offset) return nullptr;
+
+    // READONLY: expose the current GPU-visible copy directly without renaming or marking dirty.
+    if ((lock_flags & kLockReadOnly) != 0U) {
+        if (b.cur < 0) return nullptr;
+        const Impl::BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
+        return d.mem.mapped != nullptr ? (static_cast<std::uint8_t*>(d.mem.mapped) + offset) : nullptr;
+    }
+
+    impl_->flush_pending_draw();
+    if (b.cur >= 0) {
+        Impl::BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
+        if ((lock_flags & kLockNoOverwrite) != 0U || !impl_->dyn_busy(d)) {
+            if (d.mem.mapped == nullptr) return nullptr;
+            b.shadow_stale = true;
+            return static_cast<std::uint8_t*>(d.mem.mapped) + offset;
+        }
+    }
+    const bool keep_rest = (lock_flags & kLockDiscard) == 0U;
+    const int prev = b.cur;
+    const int ni = impl_->dyn_acquire(b);
+    if (ni < 0) return nullptr;
+    Impl::BufferObj::DynInst& fresh = b.insts[static_cast<std::size_t>(ni)];
+    if (fresh.mem.mapped == nullptr) return nullptr;
+    if (keep_rest) {
+        if (prev >= 0 && b.insts[static_cast<std::size_t>(prev)].mem.mapped != nullptr) {
+            std::memcpy(fresh.mem.mapped, b.insts[static_cast<std::size_t>(prev)].mem.mapped, b.size);
+            impl_->alloc.flush(fresh.mem, 0U, b.size);
+        } else if (!b.shadow.empty()) {
+            impl_->dyn_write(b, fresh, 0U, b.shadow.size());
+        }
+    }
+    b.cur = ni;
+    b.shadow_stale = true;
+    return static_cast<std::uint8_t*>(fresh.mem.mapped) + offset;
+}
+
+void VulkanD3d9Backend::unlock_buffer(std::uint64_t id, std::uint32_t offset, std::uint32_t size,
+                                      std::uint32_t lock_flags) {
+    if ((lock_flags & kLockReadOnly) != 0U) return;
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    if (!impl_->gpu_ready) return;
+    const auto it = impl_->buffers.find(id);
+    if (it == impl_->buffers.end()) return;
+    Impl::BufferObj& b = it->second;
+    if (!b.dynamic || b.cur < 0 || b.size == 0U || offset >= b.size) return;
+    const Impl::BufferObj::DynInst& d = b.insts[static_cast<std::size_t>(b.cur)];
+    if (!d.mem.coherent) {
+        const std::size_t n = (size == 0U) ? (b.size - offset) : std::min<std::size_t>(size, b.size - offset);
+        if (n > 0U) impl_->alloc.flush(d.mem, offset, n);
+    }
 }
 
 void VulkanD3d9Backend::update_buffer(std::uint64_t id, std::uint32_t offset,

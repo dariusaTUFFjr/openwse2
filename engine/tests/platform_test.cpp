@@ -3765,6 +3765,139 @@ void test_r5a_vulkan_d3d9_backend() {
                 expect(px, "Overlay->FXAA transition (system): touch overlay renders inside FXAA pass after late init");
             }
         }
+
+        // Direct-map dynamic VB (`lock_buffer` / `unlock_buffer`, system): same-frame DISCARD
+        // renaming preserves prior draw vertices, NOOVERWRITE and plain busy lock keep unwritten
+        // bytes, and no CPU `buffer_shadow` is allocated for direct-mapped dynamic buffers.
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "Direct-map dynamic VB (system): open real Vulkan device");
+            } else {
+                VulkanD3d9Config cfg{};
+                VulkanD3d9Backend bk(loader, cfg);
+                expect(bk.init(64, 64, 22, 75, &err), "Direct-map dynamic VB (system): init");
+                bk.create_shader(1, false, vs_bytes);
+                bk.create_shader(2, true, ps_bytes);
+                bk.create_vertex_decl(3, decl);
+                // 8-vertex dynamic VB (two quads), 6-index dynamic IB.
+                const std::uint32_t vb_bytes = static_cast<std::uint32_t>(sizeof(QuadVtx) * 8U);
+                bk.create_buffer(4, false, vb_bytes, true, 100);
+                bk.create_buffer(5, true, sizeof(indices), true, 101);
+                void* ip = bk.lock_buffer(5, 0, 0, 0x2000U);
+                expect(ip != nullptr, "Direct-map dynamic VB (system): dynamic IB lock_buffer returns non-null");
+                if (ip != nullptr) {
+                    std::memcpy(ip, indices.data(), sizeof(indices));
+                    bk.unlock_buffer(5, 0, 0, 0x2000U);
+                }
+                const std::array<std::uint8_t, 16> white{255, 255, 255, 255, 255, 255, 255, 255,
+                                                         255, 255, 255, 255, 255, 255, 255, 255};
+                bk.create_texture(6, 0, 2, 2, 1, 1, 21, 0);
+                bk.upload_texture_level(6, 0, 0, white, 8);
+                D3d9DrawState st;
+                st.vs = 1; st.ps = 2; st.decl = 3; st.indices = 5;
+                st.streams[0] = {4, 0, sizeof(QuadVtx), 1};
+                st.textures[0] = 6;
+                st.samplers[0].address_u = 3;
+                st.samplers[0].address_v = 3;
+                st.samplers[0].mag_filter = 1;
+                st.samplers[0].min_filter = 1;
+                st.rs[7] = 0;
+                st.rs[22] = 1;
+                st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+
+                const std::array<QuadVtx, 4> left_red{{
+                    {-0.9F, -0.8F, 0.0F, 1.0F, 0xFFDC3214U, 0.0F, 0.0F},
+                    {-0.1F, -0.8F, 0.0F, 1.0F, 0xFFDC3214U, 1.0F, 0.0F},
+                    {-0.1F,  0.8F, 0.0F, 1.0F, 0xFFDC3214U, 1.0F, 1.0F},
+                    {-0.9F,  0.8F, 0.0F, 1.0F, 0xFFDC3214U, 0.0F, 1.0F},
+                }};
+                const std::array<QuadVtx, 4> right_green{{
+                    {0.1F, -0.8F, 0.0F, 1.0F, 0xFF14DC32U, 0.0F, 0.0F},
+                    {0.9F, -0.8F, 0.0F, 1.0F, 0xFF14DC32U, 1.0F, 0.0F},
+                    {0.9F,  0.8F, 0.0F, 1.0F, 0xFF14DC32U, 1.0F, 1.0F},
+                    {0.1F,  0.8F, 0.0F, 1.0F, 0xFF14DC32U, 0.0F, 1.0F},
+                }};
+                const std::array<QuadVtx, 4> right_blue{{
+                    {0.1F, -0.8F, 0.0F, 1.0F, 0xFF1432DCU, 0.0F, 0.0F},
+                    {0.9F, -0.8F, 0.0F, 1.0F, 0xFF1432DCU, 1.0F, 0.0F},
+                    {0.9F,  0.8F, 0.0F, 1.0F, 0xFF1432DCU, 1.0F, 1.0F},
+                    {0.1F,  0.8F, 0.0F, 1.0F, 0xFF1432DCU, 0.0F, 1.0F},
+                }};
+
+                // Frame 1: DISCARD write left_red -> draw -> same-frame DISCARD write right_green -> draw.
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                void* p1 = bk.lock_buffer(4, 0, 0, 0x2000U);
+                if (p1 != nullptr) {
+                    std::memcpy(p1, left_red.data(), sizeof(left_red));
+                    bk.unlock_buffer(4, 0, 0, 0x2000U);
+                }
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                void* p2 = bk.lock_buffer(4, 0, 0, 0x2000U);
+                if (p2 != nullptr) {
+                    std::memcpy(p2, right_green.data(), sizeof(right_green));
+                    bk.unlock_buffer(4, 0, 0, 0x2000U);
+                }
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                std::vector<std::uint8_t> rgba;
+                std::uint32_t rw = 0, rh = 0;
+                const bool ok1 = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
+                auto near = [](int a, int b, int t) { return a - b <= t && b - a <= t; };
+                const std::size_t lp = (32U * 64U + 16U) * 4U;
+                const std::size_t rp = (32U * 64U + 48U) * 4U;
+                const bool f1_ok = p1 != nullptr && p2 != nullptr && p1 != p2 && ok1 &&
+                                   near(rgba[lp], 220, 12) && near(rgba[lp + 1], 50, 12) && near(rgba[lp + 2], 20, 12) &&
+                                   near(rgba[rp], 20, 12) && near(rgba[rp + 1], 220, 12) && near(rgba[rp + 2], 50, 12) &&
+                                   bk.memory_stats().buffer_shadow == 0U;
+                expect(f1_ok, "Direct-map dynamic VB (system): same-frame DISCARD renames cleanly with zero buffer_shadow");
+
+                // Frame 2: DISCARD [0..4)=left_red -> draw -> NOOVERWRITE [4..8)=right_blue (must map in place!)
+                // -> draw -> present and verify both left_red and right_blue.
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                void* p_disc = bk.lock_buffer(4, 0, 0, 0x2000U);
+                if (p_disc != nullptr) {
+                    std::memcpy(p_disc, left_red.data(), sizeof(left_red));
+                    bk.unlock_buffer(4, 0, 0, 0x2000U);
+                }
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                const std::uint32_t half_off = static_cast<std::uint32_t>(sizeof(QuadVtx) * 4U);
+                void* p_noow = bk.lock_buffer(4, half_off, half_off, 0x1000U);
+                if (p_noow != nullptr) {
+                    std::memcpy(p_noow, right_blue.data(), sizeof(right_blue));
+                    bk.unlock_buffer(4, half_off, half_off, 0x1000U);
+                }
+                bk.draw_indexed(st, 4, 4, 0, 4, 0, 2);
+                const bool ok2 = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
+                const bool f2_ok = p_disc != nullptr && p_noow == (static_cast<std::uint8_t*>(p_disc) + half_off) && ok2 &&
+                                   near(rgba[lp], 220, 12) && near(rgba[lp + 1], 50, 12) && near(rgba[lp + 2], 20, 12) &&
+                                   near(rgba[rp], 20, 12) && near(rgba[rp + 1], 50, 12) && near(rgba[rp + 2], 220, 12);
+                expect(f2_ok, "Direct-map dynamic VB (system): NOOVERWRITE writes in place and renders appended vertices");
+
+                // Frame 3: draw busy buffer -> plain busy lock (flags=0, keep_rest) on [4..8)=right_green
+                // must rename to a distinct instance while copying [0..4)=left_red forward; also verify READONLY.
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);  // marks current instance busy in this frame
+                void* p_plain = bk.lock_buffer(4, half_off, half_off, 0U);
+                if (p_plain != nullptr) {
+                    std::memcpy(p_plain, right_green.data(), sizeof(right_green));
+                    bk.unlock_buffer(4, half_off, half_off, 0U);
+                }
+                void* p_ro = bk.lock_buffer(4, 0, sizeof(QuadVtx), 0x10U);
+                const bool ro_ok = (p_ro != nullptr && std::memcmp(p_ro, left_red.data(), sizeof(QuadVtx)) == 0);
+                if (p_ro != nullptr) bk.unlock_buffer(4, 0, sizeof(QuadVtx), 0x10U);
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                bk.draw_indexed(st, 4, 4, 0, 4, 0, 2);
+                const bool ok3 = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U && rgba.size() == 64U * 64U * 4U;
+                const bool f3_ok = p_plain != nullptr && p_plain != (static_cast<std::uint8_t*>(p_disc) + half_off) &&
+                                   ro_ok && ok3 &&
+                                   near(rgba[lp], 220, 12) && near(rgba[lp + 1], 50, 12) && near(rgba[lp + 2], 20, 12) &&
+                                   near(rgba[rp], 20, 12) && near(rgba[rp + 1], 220, 12) && near(rgba[rp + 2], 50, 12);
+                expect(f3_ok, "Direct-map dynamic VB (system): plain busy lock renames and preserves unwritten bytes; READONLY reads live data");
+            }
+        }
     }
 }
 

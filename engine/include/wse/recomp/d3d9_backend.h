@@ -220,6 +220,24 @@ public:
     // still read the buffer's old contents.
     virtual void update_buffer(std::uint64_t id, std::uint32_t offset,
                                std::span<const std::uint8_t> bytes, std::uint32_t lock_flags) = 0;
+    // Optional direct-map Lock/Unlock for dynamic buffers: returns a pointer into GPU-visible
+    // memory at `offset` (or nullptr to fall back to the shim's CPU buffer + `update_buffer`).
+    // When non-null is returned, `unlock_buffer` is called on Unlock instead of `update_buffer`.
+    virtual void* lock_buffer(std::uint64_t id, std::uint32_t offset, std::uint32_t size,
+                              std::uint32_t lock_flags) {
+        (void)id;
+        (void)offset;
+        (void)size;
+        (void)lock_flags;
+        return nullptr;
+    }
+    virtual void unlock_buffer(std::uint64_t id, std::uint32_t offset, std::uint32_t size,
+                               std::uint32_t lock_flags) {
+        (void)id;
+        (void)offset;
+        (void)size;
+        (void)lock_flags;
+    }
     virtual void destroy_buffer(std::uint64_t id) = 0;
 
     // kind: 0 = 2D texture, 1 = Cube texture, 2 = Volume texture.

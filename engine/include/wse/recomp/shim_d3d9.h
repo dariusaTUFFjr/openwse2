@@ -133,14 +133,16 @@ public:
         std::string name;
         std::uint64_t ns = 0, calls = 0;
     };
-    // Buffer Unlocks so far: bytes passed to the backend, and how many locked the whole buffer
-    // (size 0), with D3DLOCK_DISCARD, with D3DLOCK_NOOVERWRITE (the report's "vb unlock:" line).
+    // Buffer Unlocks so far: bytes passed to the backend via `update_buffer`, and how many locked
+    // the whole buffer (size 0), with D3DLOCK_DISCARD, with D3DLOCK_NOOVERWRITE, or via zero-copy
+    // direct-mapped `lock_buffer` (the report's "vb unlock:" line).
     struct UnlockTotals {
-        std::uint64_t bytes = 0, whole = 0, discard = 0, nooverwrite = 0;
+        std::uint64_t bytes = 0, whole = 0, discard = 0, nooverwrite = 0, direct = 0;
     };
     [[nodiscard]] UnlockTotals unlock_totals() const noexcept {
         return {unlock_bytes_.load(std::memory_order_relaxed), unlock_whole_.load(std::memory_order_relaxed),
-                unlock_discard_.load(std::memory_order_relaxed), unlock_nooverwrite_.load(std::memory_order_relaxed)};
+                unlock_discard_.load(std::memory_order_relaxed), unlock_nooverwrite_.load(std::memory_order_relaxed),
+                unlock_direct_.load(std::memory_order_relaxed)};
     }
     [[nodiscard]] std::vector<MethodTotal> method_totals() const {
         std::vector<MethodTotal> out;
@@ -377,6 +379,8 @@ private:
         std::uint64_t parent = 0;   // a surface's texture, an object's device
         std::uint64_t memory_index = 0;  // a surface: which entry of its parent's memory
         std::uint32_t lock_offset = 0, lock_size = 0, lock_flags = 0;  // active VB/IB Lock range
+        bool locked = false;       // true between a successful Lock and its matching Unlock
+        bool lock_direct = false;  // true when Lock handed out a backend-mapped GPU pointer directly
         std::shared_ptr<EffectState> fx;  // an effect read from a compiled fx_2_0 file
     };
     struct Image {
@@ -1323,7 +1327,7 @@ private:
     mutable std::mutex m_;
     std::atomic<std::uint64_t> com_calls_{0};
     std::atomic<std::uint64_t> shim_ns_{0};
-    std::atomic<std::uint64_t> unlock_bytes_{0}, unlock_whole_{0}, unlock_discard_{0}, unlock_nooverwrite_{0};
+    std::atomic<std::uint64_t> unlock_bytes_{0}, unlock_whole_{0}, unlock_discard_{0}, unlock_nooverwrite_{0}, unlock_direct_{0};
     struct MethodStat {
         std::string name;
         std::atomic<std::uint64_t> ns{0}, calls{0};
@@ -2221,21 +2225,56 @@ inline void D3d9::build_vtables() {
         make_table(k, 0, iface, {
             {"GetDevice", get_device},
             {"GetType", [ret, k](CpuState& s, Obj&, std::uint64_t) { ret(s, k == Kind::vbuffer ? 6 : 7); }},
-            {"Lock", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
+            {"Lock", [this, ret](CpuState& s, Obj& o, std::uint64_t self) {
                  const auto off = static_cast<std::uint32_t>(win64_arg(s, 1));
                  const auto sz = static_cast<std::uint32_t>(win64_arg(s, 2));
                  const auto fl = static_cast<std::uint32_t>(win64_arg(s, 4));
+                 if (win64_arg(s, 3) == 0) return ret(s, kD3dErrInvalidCall);
+                 // Direct-map dynamic locks straight into the backend's GPU-visible buffer so
+                 // whole-buffer DISCARD locks (size=0 on 2-6 MB VBs) write only the active vertices
+                 // once instead of copying the whole buffer on Unlock (and READONLY locks read the
+                 // live GPU-visible bytes). Skip when `on_call` capture needs the shim's CPU buffer.
+                 if (backend != nullptr && !on_call && (o.desc.usage & 0x200U) != 0U &&
+                     o.desc.size > 0U && off < o.desc.size) {
+                     const std::uint32_t clamped_sz = (sz == 0U) ? 0U : std::min<std::uint32_t>(sz, o.desc.size - off);
+                     if (void* mapped = backend->lock_buffer(self, off, clamped_sz, fl); mapped != nullptr) {
+                         o.lock_offset = off;
+                         o.lock_size = clamped_sz;
+                         o.lock_flags = fl;
+                         o.locked = true;
+                         o.lock_direct = true;
+                         crt_detail::put<std::uint64_t>(win64_arg(s, 3),
+                                                        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mapped)));
+                         return ret(s, 0);
+                     }
+                 }
                  std::vector<std::uint8_t>* mem = bytes(o, 0);
-                 if (win64_arg(s, 3) == 0 || mem == nullptr || (off >= mem->size() && !mem->empty())) return ret(s, kD3dErrInvalidCall);
+                 if (mem == nullptr || (off >= mem->size() && !mem->empty())) return ret(s, kD3dErrInvalidCall);
                  o.lock_offset = off;
                  o.lock_size = sz;
                  o.lock_flags = fl;
+                 o.locked = true;
+                 o.lock_direct = false;
                  crt_detail::put<std::uint64_t>(win64_arg(s, 3), static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mem->data() + off)));
                  ret(s, 0);
              }},
             {"Unlock", [this, ret, unlock_full](CpuState& s, Obj& o, std::uint64_t self) {
                  first_call(unlock_full);
-                 if (backend != nullptr) {
+                 if (!o.locked) return ret(s, 0);
+                 o.locked = false;
+                 const bool readonly = (o.lock_flags & 0x10U) != 0U;  // D3DLOCK_READONLY
+                 if (o.lock_direct) {
+                     o.lock_direct = false;
+                     if (backend != nullptr) {
+                         backend->unlock_buffer(self, o.lock_offset, o.lock_size, o.lock_flags);
+                     }
+                     if (!readonly) {
+                         unlock_direct_.fetch_add(1U, std::memory_order_relaxed);
+                         if (o.lock_size == 0U) unlock_whole_.fetch_add(1U, std::memory_order_relaxed);
+                         if ((o.lock_flags & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
+                         if ((o.lock_flags & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
+                     }
+                 } else if (backend != nullptr && !readonly) {
                      if (std::vector<std::uint8_t>* mem = bytes(o, 0); mem != nullptr && !mem->empty()) {
                          // The locked range only (a DISCARD no longer sends the whole buffer:
                          // the game rewrites a small part of a 2.5 MB buffer per lock).

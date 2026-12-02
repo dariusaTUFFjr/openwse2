@@ -6302,7 +6302,7 @@ void test_d3d9_backend_and_preshader() {
     }
 
     // 2. Recording mock D3d9Backend to test D3d9CaptureReplayer + live shim::D3d9 forwarding.
-    struct MockBackend final : D3d9Backend {
+    struct MockBackend : D3d9Backend {
         D3d9DriverReport rep{};
         bool inited = false;
         std::uint32_t init_w = 0, init_h = 0;
@@ -6613,6 +6613,63 @@ void test_d3d9_backend_and_preshader() {
         (void)com(s, dev, comi::kIDirect3DDevice9, "Present", {0, 0, 0, 0});
         expect(vb_left == 0 && vb_freed && tex_kept_for_level && d3d.freed() == freed0 + 2,
                "shim::D3d9: frees released buffers and textures at Present once nothing holds them");
+
+        // Direct-map dynamic buffer Lock/Unlock: skips shim CPU copy + update_buffer when
+        // !on_call and dynamic (including READONLY live reads); falls back for static or on_call.
+        {
+            struct DirectMock final : MockBackend {
+                int lock_calls = 0, unlock_calls = 0, update_calls = 0;
+                void update_buffer(std::uint64_t id, std::uint32_t off, std::span<const std::uint8_t> b,
+                                   std::uint32_t fl) override {
+                    ++update_calls;
+                    MockBackend::update_buffer(id, off, b, fl);
+                }
+                void* lock_buffer(std::uint64_t id, std::uint32_t off, std::uint32_t, std::uint32_t) override {
+                    ++lock_calls;
+                    auto it = bufs.find(id);
+                    return (it != bufs.end() && off < it->second.size()) ? (it->second.data() + off) : nullptr;
+                }
+                void unlock_buffer(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t) override {
+                    ++unlock_calls;
+                }
+            };
+            DirectMock dm;
+            d3d.backend = &dm;
+            d3d.on_call = nullptr;
+            std::uint64_t dvb = 0, svb = 0, p = 0;
+            (void)com(s, dev, comi::kIDirect3DDevice9, "CreateVertexBuffer", {64, 0x200, 0, 0, va(&dvb), 0});
+            (void)com(s, dev, comi::kIDirect3DDevice9, "CreateVertexBuffer", {64, 0, 0, 0, va(&svb), 0});
+            const auto u0 = d3d.unlock_totals();
+            // 1. Dynamic whole-buffer DISCARD lock -> direct-mapped, zero update_buffer bytes.
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 0, va(&p), 0x2000});
+            if (p != 0) std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p)), 0xAB, 16);
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            const auto u1 = d3d.unlock_totals();
+            const bool direct_ok = dm.lock_calls == 1 && dm.unlock_calls == 1 && dm.update_calls == 0 &&
+                                   dm.bufs[dvb][0] == 0xAB && dm.bufs[dvb][16] == 0x00 &&
+                                   u1.direct == u0.direct + 1 && u1.bytes == u0.bytes &&
+                                   u1.whole == u0.whole + 1 && u1.discard == u0.discard + 1;
+            // 2. Dynamic READONLY reads live direct-mapped bytes and never calls update_buffer;
+            //    a stray second Unlock is a no-op; static VB bypasses lock_buffer.
+            p = 0;
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 8, va(&p), 0x10});
+            const std::uint8_t ro_byte = p != 0 ? *reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p)) : 0U;
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});  // stray unmatched Unlock: must not wipe buffer
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 8, va(&p), 0});
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            const bool fallback_ok = ro_byte == 0xAB && dm.bufs[dvb][0] == 0xAB &&
+                                     dm.lock_calls == 2 && dm.unlock_calls == 2 && dm.update_calls == 1;
+            // 3. With on_call capture enabled, dynamic VB falls back so capture sees bytes.
+            d3d.on_call = [](const cap::Call&) {};
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 16, va(&p), 0x2000});
+            (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            const bool cap_ok = dm.lock_calls == 2 && dm.update_calls == 2;
+            d3d.on_call = nullptr;
+            d3d.backend = &live_mock;
+            expect(direct_ok && fallback_ok && cap_ok,
+                   "shim::D3d9: direct-maps dynamic locks, preserves READONLY/stray Unlock, falls back for static/capture");
+        }
     }
 }
 
