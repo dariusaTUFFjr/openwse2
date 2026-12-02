@@ -463,18 +463,6 @@ internal class QuickOptionsOverlay(
 
         fun buildPictureTab(): View = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val resLabels = listOf("Auto", "100%", "85%", "75%", "67%", "50%")
-            addView(
-                s.chipGroup(
-                    title = "Render resolution",
-                    options = resLabels,
-                    selectedIndex = callbacks.pictureResIndex,
-                    valueReadout = { idx -> if (idx == 0) "Auto" else resLabels[idx] }
-                ) { idx ->
-                    callbacks.pictureResIndex = idx
-                    callbacks.onGraphicsChanged()
-                }
-            )
             val fpsValues = intArrayOf(30, 60, 90, 120)
             val fpsIdx = fpsValues.indexOf(callbacks.pictureTargetFps).let { if (it < 0) 1 else it }
             addView(
@@ -492,7 +480,7 @@ internal class QuickOptionsOverlay(
             addView(
                 s.switchRow(
                     title = "Sharpen picture (FSR)",
-                    subtitle = "Crispens scaled 3D image",
+                    subtitle = "Sharpens the 3D picture",
                     initial = callbacks.pictureSharpen
                 ) {
                     callbacks.pictureSharpen = it

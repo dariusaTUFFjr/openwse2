@@ -3316,13 +3316,14 @@ void test_r5a_vulkan_d3d9_backend() {
             cfg.render_scale = 0.5F;
             cfg.sharpness = 0.2F;
             VulkanD3d9Backend bk(loader, cfg);
+            // Render scale is gone (2026-12-02: on a Mali-G68 the upscale cost more GPU time than
+            // the smaller scene saved): a 0.5 request still draws at full size, sharpening only.
             expect(bk.init(64, 64, 21, 75), "R5b FSR: init with render_scale=0.5 sharpness=0.2");
-            expect(std::fabs(bk.current_render_scale() - 0.5F) < 1e-4F,
-                   "R5b FSR: current_render_scale() == 0.5");
+            expect(std::fabs(bk.current_render_scale() - 1.0F) < 1e-4F,
+                   "R5b FSR: a render_scale request stays at full resolution (1.0)");
             const std::string sum = bk.report().format_summary();
-            expect(sum.find("easu+rcas") != std::string::npos &&
-                       sum.find("post_shaders=ok") != std::string::npos,
-                   "R5b FSR: report shows easu+rcas passes and post_shaders=ok");
+            expect(sum.find("easu") == std::string::npos && sum.find("post_shaders=ok") != std::string::npos,
+                   "R5b FSR: no EASU upscale pass; post shaders ok");
 
             D3d9DrawState st{};
             st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
@@ -3346,12 +3347,12 @@ void test_r5a_vulkan_d3d9_backend() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(22));
                 expect(bk.present(), "R5b DynRes: present succeeds");
             }
-            expect(bk.current_render_scale() < 1.0F,
-                   "R5b DynRes: slow frame times drive current_render_scale() below 1.0");
+            expect(std::fabs(bk.current_render_scale() - 1.0F) < 1e-4F,
+                   "R5b DynRes: slow frames no longer lower the resolution");
             bk.set_thermal_status(ThermalStatus::Severe);
             expect(bk.present(), "R5b DynRes: present after thermal Severe");
-            expect(bk.current_render_scale() <= 0.75F + 1e-4F,
-                   "R5b DynRes: thermal Severe caps current_render_scale() at 0.75");
+            expect(std::fabs(bk.current_render_scale() - 1.0F) < 1e-4F,
+                   "R5b DynRes: thermal Severe keeps full resolution");
         }
 
         {

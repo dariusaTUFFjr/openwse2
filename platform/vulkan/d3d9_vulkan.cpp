@@ -4742,10 +4742,11 @@ void main() {
                                        ? (1000.0 / static_cast<double>(config.target_fps))
                                        : (1000.0 / 60.0);
             dyn_res = DynamicResolution(dcfg);
-            const float init_scale = config.auto_resolution
-                                         ? dyn_res.scale()
-                                         : std::clamp(config.render_scale, 0.5F, 1.0F);
-            active_scale.store(init_scale, std::memory_order_relaxed);
+            // Always the full resolution: on a Mali-G68 the scene's GPU time was the same at 75%
+            // and 100% (geometry-bound, 14.96 vs 14.87 ms), and the upscale cost 6 ms more than it
+            // saved; at 100% the battle ran 29.8 fps against 25.6 (2026-12-02). Render scale and
+            // dynamic resolution are no longer offered.
+            active_scale.store(1.0F, std::memory_order_relaxed);
             has_last_present_tp = false;
             has_last_present_end = false;
             last_gpu_frame_ms = -1.0;
@@ -7331,28 +7332,12 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
                     impl_->reported_thread_cpu_ms = std::max(0.0, tcpu_enter - impl_->last_present_end_tcpu_ms);
                 }
             }
-            double frame_ms = 0.0;
-            bool have_frame_ms = false;
             if (impl_->last_gpu_frame_ms >= 0.0) {
-                // A driver whose timestamps read too low is caught by the fence time.
-                frame_ms = std::max(impl_->last_gpu_frame_ms, impl_->last_gpu_busy_ms);
                 impl_->reported_gpu_ms = impl_->last_gpu_frame_ms;
                 impl_->last_gpu_frame_ms = -1.0;
-                have_frame_ms = true;
-            } else if (impl_->last_gpu_busy_ms >= 0.0) {
-                frame_ms = impl_->last_gpu_busy_ms;
-                have_frame_ms = true;
-            } else if (impl_->has_last_present_tp) {
-                frame_ms = wall_ms;
-                have_frame_ms = true;
             }
             impl_->last_present_tp = now;
             impl_->has_last_present_tp = true;
-            if (impl_->config.auto_resolution && have_frame_ms) {
-                const float next_scale = impl_->dyn_res.update(frame_ms, impl_->thermal_status);
-                impl_->active_scale.store(next_scale, std::memory_order_relaxed);
-                impl_->update_render_report();
-            }
             ++impl_->presented_frames;
             ++impl_->fps_win_frames;
             impl_->win_present_ms_sum += std::chrono::duration<double, std::milli>(now - present_enter).count();
@@ -7432,10 +7417,13 @@ float VulkanD3d9Backend::current_render_scale() const noexcept {
 void VulkanD3d9Backend::set_graphics_options(float render_scale, bool auto_resolution, float sharpness,
                                              bool fxaa, float target_fps) noexcept {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
-    const float clamped_scale = std::clamp(render_scale, 0.5F, 1.0F);
+    // Render scale and dynamic resolution are gone (see `active_scale` at init): the frame is
+    // always drawn at full resolution, whatever an older saved setting asks for.
+    (void)render_scale;
+    (void)auto_resolution;
     const float clamped_fps = (target_fps > 0.0F) ? std::clamp(target_fps, 15.0F, 240.0F) : 60.0F;
-    impl_->config.render_scale = clamped_scale;
-    impl_->config.auto_resolution = auto_resolution;
+    impl_->config.render_scale = 1.0F;
+    impl_->config.auto_resolution = false;
     impl_->config.sharpness = std::max(0.0F, sharpness);
     impl_->config.fxaa = fxaa;
     impl_->config.target_fps = clamped_fps;
@@ -7445,9 +7433,7 @@ void VulkanD3d9Backend::set_graphics_options(float render_scale, bool auto_resol
     dcfg.max_scale = 1.0F;
     dcfg.target_frame_ms = 1000.0 / static_cast<double>(clamped_fps);
     impl_->dyn_res = DynamicResolution(dcfg);
-    if (!auto_resolution) {
-        impl_->active_scale.store(clamped_scale, std::memory_order_relaxed);
-    }
+    impl_->active_scale.store(1.0F, std::memory_order_relaxed);
     impl_->update_render_report();
 }
 

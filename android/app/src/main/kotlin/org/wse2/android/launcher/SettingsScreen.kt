@@ -254,27 +254,9 @@ private fun PerformanceSettingsSection(
         )
         LauncherSectionDivider()
 
-        val resolutionLabels = listOf("Auto", "100%", "85%", "75%", "67%", "50%")
-        val resIdx = pictureResolutionIndex.coerceIn(0, resolutionLabels.lastIndex)
-        TileGridListItem(
-            headline = "Render resolution",
-            supporting = if (resIdx == 0) {
-                "Scales down when the phone can't keep up or gets warm, then sharpens back up"
-            } else {
-                "Internal 3D viewport resolution (also adjustable live in-game)"
-            },
-            options = resolutionLabels,
-            selectedIndex = resIdx,
-            columns = 3,
-            valueReadout = if (resIdx == 0) "Auto" else resolutionLabels[resIdx],
-            enabled = enabled,
-            onSelected = onPictureResolutionChange
-        )
-        LauncherSectionDivider()
-
         SwitchListItem(
             headline = "Sharpen picture (FSR)",
-            supporting = "Recovers crisp edges when resolution scales down",
+            supporting = "Sharpens the 3D picture",
             checked = pictureSharpen,
             enabled = enabled,
             onCheckedChange = onPictureSharpenChange
@@ -323,17 +305,10 @@ private fun PerformanceSettingsSection(
     LauncherGroupedCard {
         SwitchListItem(
             headline = "Thermal headroom throttling",
-            supporting = "Adjusts resolution, LOD bias and FPS as the phone warms up",
+            supporting = "Adjusts LOD bias and FPS as the phone warms up",
             checked = perf.thermalThrottlingEnabled,
             enabled = enabled,
             onCheckedChange = onThermalThrottlingChange
-        )
-        LauncherSectionDivider()
-        SwitchListItem(
-            headline = "Dynamic resolution under thermal load",
-            checked = perf.dynamicResolutionEnabled,
-            enabled = enabled,
-            onCheckedChange = onDynamicResolutionChange
         )
         LauncherSectionDivider()
         SwitchListItem(
