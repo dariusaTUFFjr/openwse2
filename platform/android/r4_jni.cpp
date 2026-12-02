@@ -695,6 +695,9 @@ bool g_menu_started = false;
 std::chrono::steady_clock::time_point g_menu_start_tp{};
 std::chrono::steady_clock::time_point g_last_log_tp{};
 std::chrono::steady_clock::time_point g_last_hud_tp{};
+std::chrono::steady_clock::time_point g_last_present_tp = std::chrono::steady_clock::time_point::min();
+double g_interval_max_frame_ms = 0.0;
+std::size_t g_last_pip_total = 0U;
 std::atomic<bool> g_reported_driver_summary{false};
 std::atomic<bool> g_saved_menu_cache{false};
 std::atomic<bool> g_finished_report{false};
@@ -1113,10 +1116,25 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             }
         }
         double menu_avg = 0.0;
+        double max_frame_ms = 0.0;
+        std::size_t pip_total = 0U;
+        std::size_t pip_new = 0U;
         bool should_log = false;
         bool should_hud = false;
+        const std::size_t cur_pip_total = bk ? bk->cached_pipeline_count() : 0U;
         {
             const std::lock_guard<std::mutex> lock(g_stats_m);
+            if (frame <= 1U) {
+                g_last_present_tp = now;
+                g_interval_max_frame_ms = 0.0;
+                g_last_pip_total = 0U;
+            } else {
+                if (g_last_present_tp != std::chrono::steady_clock::time_point::min()) {
+                    const double dt_ms = std::chrono::duration<double, std::milli>(now - g_last_present_tp).count();
+                    if (dt_ms > g_interval_max_frame_ms) g_interval_max_frame_ms = dt_ms;
+                }
+                g_last_present_tp = now;
+            }
             g_frames_presented = frame;
             g_last_inst_fps = inst_fps;
             g_last_avg_fps = avg_fps;
@@ -1136,6 +1154,12 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                                     frame == 1000U || frame == kMenuStartFrame);
             if (milestone || std::chrono::duration<double>(now - g_last_log_tp).count() >= 2.0) {
                 g_last_log_tp = now;
+                max_frame_ms = g_interval_max_frame_ms;
+                g_interval_max_frame_ms = 0.0;
+                pip_total = cur_pip_total;
+                if (pip_total < g_last_pip_total) g_last_pip_total = 0U;
+                pip_new = pip_total - g_last_pip_total;
+                g_last_pip_total = pip_total;
                 should_log = true;
             }
             if (frame == 1U || std::chrono::duration<double>(now - g_last_hud_tp).count() >= 0.5) {
@@ -1155,7 +1179,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 const auto ft = bk->last_frame_timings();
                 line += " shaders=" + std::to_string(bk->compiled_shader_count()) + "/" +
                         std::to_string(bk->failed_shader_count()) +
-                        " pipelines=" + std::to_string(bk->cached_pipeline_count()) +
+                        " pipelines=" + std::to_string(pip_total) +
+                        " pip_new=" + std::to_string(pip_new) +
+                        " max_frame_ms=" + format_fixed1(max_frame_ms) +
                         " cpu_ms=" + format_fixed1(ft.cpu_ms);
                 // Work per frame since the previous line: draws, game render passes (each loads and
                 // stores its targets on a tile-based GPU), and D3D9 COM calls through the shim.
@@ -1301,6 +1327,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             }
             hud->update(pill);
         }
+        bool did_pause = false;
         {
             std::unique_lock<std::mutex> lock(g_pause_m);
             if ((g_activity_paused || !g_has_surface) && !g_shutting_down) {
@@ -1309,7 +1336,12 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     return (!g_activity_paused && g_has_surface) || g_shutting_down;
                 });
                 g_paused_duration += std::chrono::steady_clock::now() - pause_t0;
+                did_pause = true;
             }
+        }
+        if (did_pause) {
+            const std::lock_guard<std::mutex> lock(g_stats_m);
+            g_last_present_tp = std::chrono::steady_clock::time_point::min();
         }
     };
 

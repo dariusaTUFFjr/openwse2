@@ -277,7 +277,7 @@ private:
             temps_.insert(p.num);
             return "r" + n;
         case kInput:
-            if (!s_.pixel && !for_write) return "wse_vin(v" + n + ", " + n + "u)";
+            if (!s_.pixel && !for_write) return "vin" + n;
             return "v" + n;
         case kConst:
         case kConst2:
@@ -589,9 +589,17 @@ private:
         std::string prologue;
         std::string epilogue;
         if (!s_.pixel) {
-            g += "vec4 wse_vin(vec4 v, uint idx) { return ((uint(u.posfix.z) & (1u << idx)) != 0u) ? v.bgra : v; }\n";
+            g += "layout(constant_id = 0) const uint wse_bgra_mask = 0u;\n";
             for (const Semantic& in : s_.inputs) {
-                g += "layout(location = " + std::to_string(in.reg) + ") in vec4 v" + std::to_string(in.reg) + ";\n";
+                const std::string rn = std::to_string(in.reg);
+                g += "layout(location = " + rn + ") in vec4 v" + rn + ";\n";
+                if (in.reg < 32U) {
+                    const std::uint32_t bit = static_cast<std::uint32_t>(1U) << in.reg;
+                    prologue += "    vec4 vin" + rn + " = ((wse_bgra_mask & " + std::to_string(bit) +
+                                "u) != 0u) ? v" + rn + ".bgra : v" + rn + ";\n";
+                } else {
+                    prologue += "    vec4 vin" + rn + " = v" + rn + ";\n";
+                }
             }
             prologue += "    ivec4 a0 = ivec4(0);\n";
             if (s_.major >= 3) {

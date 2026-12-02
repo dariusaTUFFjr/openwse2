@@ -939,6 +939,7 @@ struct PipelineKey {
     std::uint8_t op_alpha = 1;
     std::uint8_t color_mask = 0xF;
     std::uint8_t alpha_func = 0;
+    std::uint32_t bgra_swz_mask = 0;
     bool operator==(const PipelineKey& o) const noexcept = default;
 };
 
@@ -963,6 +964,7 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
             (static_cast<std::uint64_t>(k.alpha_func) << 49);
         hash_mix(h, packed);
+        hash_mix(h, k.bgra_swz_mask);
         return static_cast<std::size_t>(h);
     }
 };
@@ -6000,20 +6002,25 @@ void main() {
                             const VertexDeclObj* decl) {
         if (const auto it = pipeline_cache_map.find(key); it != pipeline_cache_map.end()) return it->second;
 
+        const std::uint32_t bgra_mask_val = key.bgra_swz_mask;
+        const VkSpecializationMapEntry vs_spec_entry{0U, 0U, sizeof(std::uint32_t)};
+        const VkSpecializationInfo vs_spec_info{1U, &vs_spec_entry, sizeof(std::uint32_t), &bgra_mask_val};
+
         const std::int32_t alpha_func_val = static_cast<std::int32_t>(key.alpha_func);
-        const VkSpecializationMapEntry spec_entry{0U, 0U, sizeof(std::int32_t)};
-        const VkSpecializationInfo spec_info{1U, &spec_entry, sizeof(std::int32_t), &alpha_func_val};
+        const VkSpecializationMapEntry ps_spec_entry{0U, 0U, sizeof(std::int32_t)};
+        const VkSpecializationInfo ps_spec_info{1U, &ps_spec_entry, sizeof(std::int32_t), &alpha_func_val};
 
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
         stages[0].module = vs.mod;
         stages[0].pName = "main";
+        stages[0].pSpecializationInfo = &vs_spec_info;
         stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = ps.mod;
         stages[1].pName = "main";
-        stages[1].pSpecializationInfo = &spec_info;
+        stages[1].pSpecializationInfo = &ps_spec_info;
 
         std::vector<VkVertexInputAttributeDescription> attrs;
         std::array<bool, 16> used_bindings{};
@@ -6253,9 +6260,11 @@ void main() {
             for (const d3d9sh::Semantic& in : vs.info.inputs) {
                 for (const D3d9VertexElement& el : decl->elems) {
                     if (el.usage == in.usage && el.usage_index == in.index) {
-                        bool swz = false;
-                        (void)map_decl_type(el.type, false, swz);
-                        if (swz && in.reg < 24U) bgra_swz_mask |= (1U << in.reg);
+                        if (el.stream < kDummyVertexBinding && ((present_mask >> el.stream) & 1U) != 0U) {
+                            bool swz = false;
+                            (void)map_decl_type(el.type, false, swz);
+                            if (swz && in.reg < 32U) bgra_swz_mask |= (static_cast<std::uint32_t>(1U) << in.reg);
+                        }
                         break;
                     }
                 }
@@ -6292,6 +6301,7 @@ void main() {
         const std::uint8_t eff_alpha_func =
             (st.rs[15] != 0U && st.rs[25] >= 1U && st.rs[25] <= 7U) ? static_cast<std::uint8_t>(st.rs[25]) : 0U;
         pkey.alpha_func = eff_alpha_func;
+        pkey.bgra_swz_mask = bgra_swz_mask;
         if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
         VkPipeline pip = VK_NULL_HANDLE;
@@ -6385,7 +6395,7 @@ void main() {
         const std::uint32_t ps_c_regs = std::min<std::uint32_t>(256U, ps.info.max_c_reg);
         const float vs_pf[4] = {vpw > 0U ? (1.0F / static_cast<float>(vpw)) : 0.0F,
                                 vph > 0U ? (1.0F / static_cast<float>(vph)) : 0.0F,
-                                static_cast<float>(bgra_swz_mask), 0.0F};
+                                0.0F, 0.0F};
         const float ps_pf[4] = {0.0F, eff_alpha_func != 0U ? static_cast<float>(st.rs[24] & 0xFFU) : 0.0F, 0.0F, 0.0F};
         bool vs_same = has_last_vs_ubo &&
             vs_c_regs <= last_vs_valid_c &&

@@ -2527,10 +2527,12 @@ void test_d3d9_shader_translation() {
     auto has = [](const sh::Shader& s, const char* text) { return s.glsl.find(text) != std::string::npos; };
     expect(vs_ok && !v.pixel && v.inputs.size() == 2 && v.inputs[1].usage == sh::kTexCoord && v.inputs[1].reg == 1 &&
                has(v, "layout(location = 1) in vec4 v1;") && has(v, "vec4(1.0, 0.5, 0.0, 2.0)") &&
-               has(v, "wse_vin(v0, 0u)") &&
+               has(v, "layout(constant_id = 0) const uint wse_bgra_mask = 0u;") &&
+               has(v, "vec4 vin0 = ((wse_bgra_mask & 1u) != 0u) ? v0.bgra : v0;") &&
+               !has(v, "wse_vin(") && !has(v, "u.posfix.z") &&
                has(v, "clamp(") && has(v, "gl_Position = oPos;") && has(v, "gl_Position.y = -gl_Position.y;") &&
                has(v, "layout(location = 0) out vec4 out_oT0;"),
-           "d3d9 shader: vs_2_0 inputs by register, BGRA swizzle helper, def literal, saturate, position flip, texcoord varying");
+           "d3d9 shader: vs_2_0 inputs by register, spec-constant BGRA preload, def literal, saturate, position flip, texcoord varying");
     expect(ps_ok && p.pixel && p.samplers[0] == 2 && has(p, "uniform sampler2D s0;") && has(p, "texture(s0, (t0).xy)") &&
                has(p, "layout(constant_id = 0) const int wse_alpha_func = 0;") &&
                has(p, "if (wse_alpha_func != 0)") && has(p, "u.posfix.y") && !has(p, "u.posfix.x") &&
@@ -2541,18 +2543,68 @@ void test_d3d9_shader_translation() {
     expect(sh::link_location(sh::kTexCoord, 3) == 3 && sh::link_location(sh::kColor, 1) == 11 && sh::link_location(sh::kFog, 0) == 12,
            "d3d9 shader: varyings link by usage and index");
 
+    // Skinned vs_3_0: dcl_position v0; dcl_blendindices v1; dcl_color v2; dcl_position o0; dcl_color o1;
+    // mova a0.x, v1.x; mul r0, v0.x, c0[a0.x]; mad r0, v0.y, c1[a0.x], r0;
+    // mad r0, v0.z, c2[a0.x], r0; mad o0, v0.w, c3[a0.x], r0; mov o1, v2
+    const std::vector<std::uint32_t> vs_skin = {
+        0xFFFE0300U,
+        0x0200001FU, 0x80000000U, 0x900F0000U,
+        0x0200001FU, 0x80000002U, 0x900F0001U,
+        0x0200001FU, 0x8000000AU, 0x900F0002U,
+        0x0200001FU, 0x80000000U, 0xE00F0000U,
+        0x0200001FU, 0x8000000AU, 0xE00F0001U,
+        0x0200002EU, 0xB0010000U, 0x90000001U,
+        0x04000005U, 0x800F0000U, 0x90000000U, 0xA0E42000U, 0xB0000000U,
+        0x05000004U, 0x800F0000U, 0x90550000U, 0xA0E42001U, 0xB0000000U, 0x80E40000U,
+        0x05000004U, 0x800F0000U, 0x90AA0000U, 0xA0E42002U, 0xB0000000U, 0x80E40000U,
+        0x05000004U, 0xE00F0000U, 0x90FF0000U, 0xA0E42003U, 0xB0000000U, 0x80E40000U,
+        0x02000001U, 0xE00F0001U, 0x90E40002U,
+        0x0000FFFFU,
+    };
+    sh::Shader v_skin;
+    const bool vs_skin_ok = sh::translate(std::span<const std::uint32_t>(vs_skin), v_skin);
+    expect(vs_skin_ok && !v_skin.pixel && v_skin.uses_rel_c && v_skin.max_c_reg == 256U &&
+               has(v_skin, "layout(constant_id = 0) const uint wse_bgra_mask = 0u;") &&
+               has(v_skin, "vec4 vin0 = ((wse_bgra_mask & 1u) != 0u) ? v0.bgra : v0;") &&
+               has(v_skin, "vec4 vin1 = ((wse_bgra_mask & 2u) != 0u) ? v1.bgra : v1;") &&
+               has(v_skin, "vec4 vin2 = ((wse_bgra_mask & 4u) != 0u) ? v2.bgra : v2;") &&
+               has(v_skin, "(vin0).xxxx") && has(v_skin, "(vin1).xxxx") && has(v_skin, "((vin2)).xyzw") &&
+               has(v_skin, "u.c[clamp(a0.x + 0, 0, 255)]") &&
+               has(v_skin, "u.c[clamp(a0.x + 3, 0, 255)]") &&
+               !has(v_skin, "wse_vin(") && !has(v_skin, "u.posfix.z"),
+           "d3d9 shader: skinned vs_3_0 uses spec-constant vinN preloads and preserves clamped relative c[]");
+
+    // Input-less vs_2_0 (mov oPos, c0): unused wse_bgra_mask spec constant must still compile to SPIR-V 1.0.
+    const std::vector<std::uint32_t> vs_no_in = {
+        0xFFFE0200U,
+        0x02000001U, 0xC00F0000U, 0xA0E40000U,
+        0x0000FFFFU,
+    };
+    sh::Shader v_no_in;
+    const bool vs_no_in_ok = sh::translate(std::span<const std::uint32_t>(vs_no_in), v_no_in);
+    expect(vs_no_in_ok && v_no_in.inputs.empty() &&
+               has(v_no_in, "layout(constant_id = 0) const uint wse_bgra_mask = 0u;") &&
+               !has(v_no_in, "vec4 vin"),
+           "d3d9 shader: input-less vs_2_0 emits spec constant without vin preloads");
+
     const auto compiler = create_glslang_shader_compiler();
-    std::vector<std::uint32_t> vs_spv, ps_spv;
+    std::vector<std::uint32_t> vs_spv, ps_spv, vs_skin_spv, vs_no_in_spv;
     std::string log;
     const bool vs_compiles = vs_ok && compiler->compile_vulkan_glsl_to_spirv(v.glsl, SpirvStage::Vertex, "main", vs_spv, nullptr, &log);
     const bool ps_compiles = ps_ok && compiler->compile_vulkan_glsl_to_spirv(p.glsl, SpirvStage::Fragment, "main", ps_spv, nullptr, &log);
-    expect(vs_compiles && ps_compiles && !vs_spv.empty() && !ps_spv.empty(), "d3d9 shader: the translated GLSL compiles to SPIR-V");
+    const bool vs_skin_compiles = vs_skin_ok && compiler->compile_vulkan_glsl_to_spirv(v_skin.glsl, SpirvStage::Vertex, "main", vs_skin_spv, nullptr, &log);
+    const bool vs_no_in_compiles = vs_no_in_ok && compiler->compile_vulkan_glsl_to_spirv(v_no_in.glsl, SpirvStage::Vertex, "main", vs_no_in_spv, nullptr, &log);
+    expect(vs_compiles && ps_compiles && vs_skin_compiles && vs_no_in_compiles &&
+               !vs_spv.empty() && !ps_spv.empty() && !vs_skin_spv.empty() && !vs_no_in_spv.empty(),
+           "d3d9 shader: the translated GLSL (vs_2_0, ps_2_0, skinned vs_3_0, input-less vs_2_0) compiles to SPIR-V");
     const char* dump_dir = std::getenv("WSE_DUMP_SPIRV_DIR");
     if (dump_dir != nullptr && dump_dir[0] != '\0') {
         std::error_code ec;
         std::filesystem::create_directories(dump_dir, ec);
         for (const auto& [name, words] : {std::pair<const char*, const std::vector<std::uint32_t>*>{"d3d9_vs20.spv", &vs_spv},
-                                          std::pair<const char*, const std::vector<std::uint32_t>*>{"d3d9_ps20.spv", &ps_spv}}) {
+                                          std::pair<const char*, const std::vector<std::uint32_t>*>{"d3d9_ps20.spv", &ps_spv},
+                                          std::pair<const char*, const std::vector<std::uint32_t>*>{"d3d9_vs30_skinned.spv", &vs_skin_spv},
+                                          std::pair<const char*, const std::vector<std::uint32_t>*>{"d3d9_vs20_no_inputs.spv", &vs_no_in_spv}}) {
             if (words->empty()) continue;
             if (std::FILE* fp = std::fopen((std::filesystem::path(dump_dir) / name).string().c_str(), "wb")) {
                 std::fwrite(words->data(), sizeof(std::uint32_t), words->size(), fp);

@@ -3407,6 +3407,85 @@ void test_r5a_vulkan_d3d9_backend() {
                "R5a step 5: zero leaked mock Vulkan objects across AHB negotiation tests");
     }
 
+    // Skinned vs_3_0 (mova + c[a0.x + 0..3] + D3DCOLOR) + ps_3_0 fixtures shared by mock and system Vulkan tests.
+    const std::vector<std::uint32_t> skin_vs_words = {
+        0xFFFE0300U,
+        0x0200001FU, 0x80000000U, 0x900F0000U,  // dcl_position v0
+        0x0200001FU, 0x80000002U, 0x900F0001U,  // dcl_blendindices v1
+        0x0200001FU, 0x8000000AU, 0x900F0002U,  // dcl_color v2
+        0x0200001FU, 0x80000000U, 0xE00F0000U,  // dcl_position o0
+        0x0200001FU, 0x8000000AU, 0xE00F0001U,  // dcl_color o1
+        0x0200002EU, 0xB0010000U, 0x90000001U,  // mova a0.x, v1.x
+        0x04000005U, 0x800F0000U, 0x90000000U, 0xA0E42000U, 0xB0000000U,              // mul r0, v0.x, c0[a0.x]
+        0x05000004U, 0x800F0000U, 0x90550000U, 0xA0E42001U, 0xB0000000U, 0x80E40000U, // mad r0, v0.y, c1[a0.x], r0
+        0x05000004U, 0x800F0000U, 0x90AA0000U, 0xA0E42002U, 0xB0000000U, 0x80E40000U, // mad r0, v0.z, c2[a0.x], r0
+        0x05000004U, 0xE00F0000U, 0x90FF0000U, 0xA0E42003U, 0xB0000000U, 0x80E40000U, // mad o0, v0.w, c3[a0.x], r0
+        0x02000001U, 0xE00F0001U, 0x90E40002U,                                        // mov o1, v2
+        0x0000FFFFU,
+    };
+    const std::vector<std::uint32_t> skin_ps_words = {
+        0xFFFF0300U,
+        0x0200001FU, 0x8000000AU, 0x900F0000U,  // dcl_color v0
+        0x02000001U, 0x800F0800U, 0x90E40000U,  // mov oC0, v0
+        0x0000FFFFU,
+    };
+    const std::span<const std::uint8_t> skin_vs_bytes(
+        reinterpret_cast<const std::uint8_t*>(skin_vs_words.data()), skin_vs_words.size() * 4U);
+    const std::span<const std::uint8_t> skin_ps_bytes(
+        reinterpret_cast<const std::uint8_t*>(skin_ps_words.data()), skin_ps_words.size() * 4U);
+    struct SkinVtx {
+        float x, y, z, w;
+        float bone_idx;
+        std::uint32_t color_bgra;
+    };
+    // Local x in [-1.0, 0.0], shifted by bone 1 (+0.5 in X) -> clip x in [-0.5, +0.5].
+    // D3DCOLOR 0xFFDC3214 -> R=220, G=50, B=20, A=255.
+    const std::array<SkinVtx, 4> skin_verts{{
+        {-1.0F, -0.5F, 0.5F, 1.0F, 4.0F, 0xFFDC3214U},
+        { 0.0F, -0.5F, 0.5F, 1.0F, 4.0F, 0xFFDC3214U},
+        { 0.0F,  0.5F, 0.5F, 1.0F, 4.0F, 0xFFDC3214U},
+        {-1.0F,  0.5F, 0.5F, 1.0F, 4.0F, 0xFFDC3214U},
+    }};
+    const std::vector<D3d9VertexElement> skin_decl{
+        {0,  0, 3 /* FLOAT4 */,   0,  0 /* POSITION */,     0},
+        {0, 16, 0 /* FLOAT1 */,   0,  2 /* BLENDINDICES */, 0},
+        {0, 20, 4 /* D3DCOLOR */, 0, 10 /* COLOR */,        0},
+    };
+    auto setup_skin_state = [](D3d9DrawState& st) {
+        st.vs = 1; st.ps = 2; st.decl = 3; st.indices = 5;
+        st.streams[0] = {4, 0, sizeof(SkinVtx), 1};
+        st.rs[7] = 0;   // ZENABLE = FALSE
+        st.rs[22] = 1;  // CULLMODE = NONE
+        st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+        // Bone 0 (c[0..3]): identity; Bone 1 (c[4..7]): translate X by +0.5.
+        const std::array<float, 32> bones{
+            1.0F, 0.0F, 0.0F, 0.0F,  0.0F, 1.0F, 0.0F, 0.0F,  0.0F, 0.0F, 1.0F, 0.0F,  0.0F, 0.0F, 0.0F, 1.0F,
+            1.0F, 0.0F, 0.0F, 0.0F,  0.0F, 1.0F, 0.0F, 0.0F,  0.0F, 0.0F, 1.0F, 0.0F,  0.5F, 0.0F, 0.0F, 1.0F,
+        };
+        for (std::size_t i = 0; i < bones.size(); ++i) st.vs_const.c[i] = bones[i];
+    };
+
+    // 1b. Always-on mock Vulkan test: verifies skinned vs_3_0 + ps_3_0 translate and compile cleanly
+    // through VulkanD3d9Backend (mock ICD runs with gpu_ready=false; pipeline & BGRA-mask execution
+    // are verified on real system Vulkan below).
+    {
+        auto loader = std::make_shared<VulkanDriverLoader>();
+        VulkanMockConfig mc{};
+        VulkanDriverProbeResult probe{};
+        expect(loader->load_mock_icd(mc) && loader->probe_and_create_device(probe),
+               "R5b skinned vs_3_0 (mock): open device");
+        VulkanD3d9Backend bk(loader);
+        std::string err;
+        expect(bk.init(64, 64, 22, 75, &err) && bk.report().ok,
+               "R5b skinned vs_3_0 (mock): init");
+        bk.create_shader(1, false, skin_vs_bytes);
+        bk.create_shader(2, true, skin_ps_bytes);
+        bk.create_vertex_decl(3, skin_decl);
+        expect(bk.present(nullptr, nullptr, nullptr) &&
+                   bk.compiled_shader_count() == 2U && bk.failed_shader_count() == 0U,
+               "R5b skinned vs_3_0 (mock): shaders translate and compile cleanly");
+    }
+
     // 2. Real system Vulkan GPU (WSE_TEST_SYSTEM_VULKAN=1): draw alpha-tested, D3DCOLOR-tinted,
     // textured quad in BOTH native B8G8R8A8_UNORM and forced shader-swizzle modes and verify pixels.
     if (system_vulkan_tests_enabled()) {
@@ -3468,6 +3547,77 @@ void test_r5a_vulkan_d3d9_backend() {
                    allow_bgra_vtx ? "R5a VulkanD3d9Backend (system): exact alpha-test + textured D3DCOLOR pixels (native BGRA)"
                                   : "R5a VulkanD3d9Backend (system): exact alpha-test + textured D3DCOLOR pixels (shader BGRA swizzle)");
         }
+
+        // Skinned vs_3_0 real GPU readback: verify mova + relative c[a0.x + 0..3] bone translation
+        // and D3DCOLOR output match identically in both native BGRA (wse_bgra_mask=0) and
+        // forced spec-constant swizzle (wse_bgra_mask=1<<2) modes.
+        std::vector<std::uint8_t> skin_rgba_native, skin_rgba_swz;
+        for (const bool allow_bgra_vtx : {true, false}) {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "R5b skinned vs_3_0 (system): open real Vulkan device");
+                break;
+            }
+            VulkanD3d9Config cfg{};
+            cfg.prefer_bgra_vertex_format = allow_bgra_vtx;
+            VulkanD3d9Backend bk(loader, cfg);
+            expect(bk.init(64, 64, 22, 75, &err) && bk.report().ok && !bk.report().is_mock &&
+                       (allow_bgra_vtx || !bk.report().bgra_vertex_format),
+                   allow_bgra_vtx ? "R5b skinned vs_3_0 (system): init native BGRA"
+                                  : "R5b skinned vs_3_0 (system): init spec-constant BGRA swizzle");
+            bk.create_shader(1, false, skin_vs_bytes);
+            bk.create_shader(2, true, skin_ps_bytes);
+            bk.create_vertex_decl(3, skin_decl);
+            bk.create_buffer(4, false, sizeof(skin_verts), true, 100);
+            bk.update_buffer(4, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(skin_verts.data()), sizeof(skin_verts)), 0x2000U);
+            bk.create_buffer(5, true, sizeof(indices), false, 101);
+            bk.update_buffer(5, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()), sizeof(indices)), 0U);
+            D3d9DrawState st;
+            setup_skin_state(st);
+            bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+            bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+            std::vector<std::uint8_t>& out = allow_bgra_vtx ? skin_rgba_native : skin_rgba_swz;
+            std::uint32_t rw = 0, rh = 0;
+            const bool pok = bk.present(&out, &rw, &rh) && rw == 64 && rh == 64 && out.size() == 64U * 64U * 4U;
+            const std::size_t center = (32U * 64U + 32U) * 4U;
+            const std::size_t edge_l = (32U * 64U + 4U) * 4U;
+            const std::size_t edge_r = (32U * 64U + 60U) * 4U;
+            const bool px_ok = pok &&
+                               out[center + 0] == 220 && out[center + 1] == 50 && out[center + 2] == 20 &&
+                               out[edge_l + 0] == 16 && out[edge_l + 1] == 32 && out[edge_l + 2] == 64 &&
+                               out[edge_r + 0] == 16 && out[edge_r + 1] == 32 && out[edge_r + 2] == 64;
+            const auto ds = bk.draw_stats();
+            expect(px_ok && bk.cached_pipeline_count() == 1U && bk.compiled_shader_count() == 2U &&
+                       bk.failed_shader_count() == 0U && ds.skinned_draws == 1U && ds.skinned_triangles == 2U,
+                   allow_bgra_vtx ? "R5b skinned vs_3_0 (system): exact skinned + D3DCOLOR pixels (native BGRA)"
+                                  : "R5b skinned vs_3_0 (system): exact skinned + D3DCOLOR pixels (spec-constant BGRA swizzle)");
+            // On the forced software-swizzle backend, also draw with UBYTE4N (wse_bgra_mask = 0)
+            // on the same backend and verify both pipelines stay distinct without aliasing:
+            // raw bytes 0xFFDC3214 (LE: 0x14,0x32,0xDC,0xFF) read unswizzled as R=20, G=50, B=220.
+            if (!allow_bgra_vtx) {
+                const std::vector<D3d9VertexElement> skin_decl_rgba{
+                    {0,  0, 3 /* FLOAT4 */,  0,  0 /* POSITION */,     0},
+                    {0, 16, 0 /* FLOAT1 */,  0,  2 /* BLENDINDICES */, 0},
+                    {0, 20, 8 /* UBYTE4N */, 0, 10 /* COLOR */,        0},
+                };
+                bk.create_vertex_decl(6, skin_decl_rgba);
+                st.decl = 6;
+                bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                std::vector<std::uint8_t> out_unswz;
+                const bool pok2 = bk.present(&out_unswz, &rw, &rh) && rw == 64 && rh == 64 &&
+                                  out_unswz.size() == 64U * 64U * 4U;
+                const bool unswz_ok = pok2 &&
+                                      out_unswz[center + 0] == 20 && out_unswz[center + 1] == 50 &&
+                                      out_unswz[center + 2] == 220;
+                expect(unswz_ok && bk.cached_pipeline_count() == 2U,
+                       "R5b skinned vs_3_0 (system): same-backend wse_bgra_mask=0 vs 1<<2 stay distinct");
+            }
+        }
+        expect(!skin_rgba_native.empty() && skin_rgba_native == skin_rgba_swz,
+               "R5b skinned vs_3_0 (system): byte-identical framebuffer between native BGRA and spec-constant swizzle");
 
         // R5b render-to-texture on a real GPU: draw into an R32F render-target texture (cleared to
         // 128/255, the quad writes 220/255 into red), then sample it on the backbuffer. R32F reads
