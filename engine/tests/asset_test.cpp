@@ -3328,6 +3328,157 @@ void test_etc2_transcode_and_texture_cache() {
     }
 }
 
+// Verifies DXT1 (BC1, opaque and 1-bit alpha) and DXT5 (BC3) full mip chains down to 2x2 and 1x1:
+// every level decodes non-zero and matches a reference decode, both directly and after ETC2
+// transcoding (including with first_mip > 0 for max_tex downscaling).
+void test_dds_full_mip_chain_small_levels() {
+    using namespace wse::asset;
+    using namespace wse::asset::etc2;
+
+    auto put32 = [](std::vector<std::byte>& out, std::size_t off, std::uint32_t v) {
+        std::memcpy(out.data() + off, &v, 4);
+    };
+    auto rgb565 = [](std::uint8_t r5, std::uint8_t g6, std::uint8_t b5) -> std::uint16_t {
+        return static_cast<std::uint16_t>((static_cast<std::uint16_t>(r5) << 11) |
+                                          (static_cast<std::uint16_t>(g6) << 5) |
+                                          static_cast<std::uint16_t>(b5));
+    };
+    auto exp5 = [](std::uint8_t v) -> std::uint8_t { return static_cast<std::uint8_t>((v << 3) | (v >> 2)); };
+    auto exp6 = [](std::uint8_t v) -> std::uint8_t { return static_cast<std::uint8_t>((v << 2) | (v >> 4)); };
+
+    // Build a 16x16 5-level (16, 8, 4, 2, 1) DXT1 or DXT5 DDS with a distinct solid color per mip.
+    struct MipColor { std::uint8_t r5, g6, b5, a; };
+    const std::array<MipColor, 5> colors = {{
+        {28, 12,  4, 255},  // mip 0: 16x16 warm red
+        { 4, 52,  8, 220},  // mip 1:  8x8  green
+        { 6, 16, 28, 180},  // mip 2:  4x4  blue
+        {26, 48,  6, 140},  // mip 3:  2x2  yellow
+        {22, 18, 26, 200},  // mip 4:  1x1  magenta
+    }};
+    auto build_dds = [&](bool dxt5, bool bc1_alpha) -> std::vector<std::byte> {
+        const std::uint32_t bsz = dxt5 ? 16U : 8U;
+        std::size_t payload = 0;
+        for (std::uint32_t m = 0; m < 5U; ++m) {
+            const std::uint32_t d = std::max<std::uint32_t>(1U, 16U >> m);
+            const std::uint32_t bx = std::max<std::uint32_t>(1U, (d + 3U) / 4U);
+            payload += static_cast<std::size_t>(bx) * bx * bsz;
+        }
+        std::vector<std::byte> buf(128U + payload, std::byte{0});
+        std::memcpy(buf.data(), "DDS ", 4);
+        put32(buf, 4, 124U);
+        put32(buf, 8, 0x1U | 0x2U | 0x4U | 0x1000U | 0x20000U | 0x80000U);
+        put32(buf, 12, 16U);
+        put32(buf, 16, 16U);
+        put32(buf, 20, 16U * bsz);
+        put32(buf, 28, 5U);
+        put32(buf, 76, 32U);
+        put32(buf, 80, 4U);  // DDPF_FOURCC
+        put32(buf, 84, dxt5 ? 0x35545844U : 0x31545844U);
+        put32(buf, 108, 0x401008U);
+        std::size_t off = 128U;
+        for (std::uint32_t m = 0; m < 5U; ++m) {
+            const std::uint32_t d = std::max<std::uint32_t>(1U, 16U >> m);
+            const std::uint32_t bx = std::max<std::uint32_t>(1U, (d + 3U) / 4U);
+            const MipColor mc = colors[m];
+            const std::uint16_t c0 = rgb565(mc.r5, mc.g6, mc.b5);
+            // For opaque BC1, pick c1 < c0 (4-color mode); for 1-bit alpha BC1, c0 <= c1 and
+            // texel 0 uses index 0 (opaque c0), texel 1 uses index 3 (transparent black) on >=2x2.
+            const std::uint16_t c1 = (!dxt5 && bc1_alpha) ? static_cast<std::uint16_t>(std::max<std::uint16_t>(c0, 0xFFFFU))
+                                                          : static_cast<std::uint16_t>(c0 > 0U ? c0 - 1U : 0U);
+            const std::uint32_t cidx = (!dxt5 && bc1_alpha && d >= 2U) ? 0x0000000CU : 0x00000000U;  // texel 1 = idx 3
+            for (std::uint32_t i = 0; i < bx * bx; ++i) {
+                if (dxt5) {
+                    buf[off + 0] = std::byte{mc.a};
+                    buf[off + 1] = std::byte{mc.a};
+                    // 6 alpha index bytes = 0 -> all texels select alpha0 (mc.a).
+                    std::memcpy(buf.data() + off + 8, &c0, 2);
+                    std::memcpy(buf.data() + off + 10, &c1, 2);
+                    std::memcpy(buf.data() + off + 12, &cidx, 4);
+                } else {
+                    std::memcpy(buf.data() + off + 0, &c0, 2);
+                    std::memcpy(buf.data() + off + 2, &c1, 2);
+                    std::memcpy(buf.data() + off + 4, &cidx, 4);
+                }
+                off += bsz;
+            }
+        }
+        return buf;
+    };
+
+    auto check_chain = [&](bool dxt5, bool bc1_alpha, const char* tag) {
+        const std::vector<std::byte> dds = build_dds(dxt5, bc1_alpha);
+        DdsImageView view;
+        std::string err;
+        expect(parse_dds(dds, view, &err) && view.mip_count == 5U && view.width == 16U && view.height == 16U,
+               (std::string("mip-chain ") + tag + ": parse_dds 16x16 with 5 levels (down to 2x2 and 1x1)").c_str());
+
+        bool dec_exact = true;
+        for (std::uint32_t m = 0; m < 5U; ++m) {
+            const std::uint32_t d = std::max<std::uint32_t>(1U, 16U >> m);
+            std::vector<std::uint8_t> rgba;
+            if (!decode_dds_mip_rgba8(view, m, 0U, rgba, &err) || rgba.size() != static_cast<std::size_t>(d) * d * 4U) {
+                dec_exact = false;
+                break;
+            }
+            const MipColor mc = colors[m];
+            const std::uint8_t er = exp5(mc.r5), eg = exp6(mc.g6), eb = exp5(mc.b5);
+            const std::uint8_t ea = dxt5 ? mc.a : 255U;
+            // Pixel 0 must match exact reference decode and be non-zero.
+            if (rgba[0] != er || rgba[1] != eg || rgba[2] != eb || rgba[3] != ea ||
+                (static_cast<unsigned>(rgba[0]) + rgba[1] + rgba[2]) == 0U) {
+                dec_exact = false;
+                break;
+            }
+            // For BC1 1-bit alpha on >=2x2 (including 2x2!), pixel 1 must be transparent black (0,0,0,0).
+            if (!dxt5 && bc1_alpha && d >= 2U) {
+                if (rgba[4] != 0U || rgba[5] != 0U || rgba[6] != 0U || rgba[7] != 0U) {
+                    dec_exact = false;
+                    break;
+                }
+            }
+        }
+        expect(dec_exact,
+               (std::string("mip-chain ") + tag + ": decode_dds_mip_rgba8 matches reference on all 5 mips (including 2x2 & 1x1)").c_str());
+
+        // Transcode to ETC2 both unshifted (first_mip=0) and capped (first_mip=1 -> max_tex=8),
+        // then decode every output mip (down to 2x2 and 1x1) and check it matches reference.
+        for (std::uint32_t first_mip : {0U, 1U}) {
+            Image etc_img;
+            const bool tok = transcode_dds(view, first_mip, etc_img, &err, 1U);
+            const Format want_fmt = (dxt5 || bc1_alpha) ? Format::rgba8 : Format::rgb8;
+            bool etc_ok = tok && etc_img.levels == (5U - first_mip) && etc_img.format == want_fmt;
+            for (std::uint32_t em = 0; etc_ok && em < etc_img.levels; ++em) {
+                const std::uint32_t src_m = first_mip + em;
+                const std::uint32_t d = std::max<std::uint32_t>(1U, 16U >> src_m);
+                std::vector<std::uint8_t> ergba;
+                if (!decode_to_rgba8(etc_img, 0U, em, ergba) || ergba.size() != static_cast<std::size_t>(d) * d * 4U) {
+                    etc_ok = false;
+                    break;
+                }
+                const MipColor mc = colors[src_m];
+                const int er = exp5(mc.r5), eg = exp6(mc.g6), eb = exp5(mc.b5);
+                const int ea = dxt5 ? mc.a : 255;
+                auto close = [](int a, int b, int t) { return std::abs(a - b) <= t; };
+                if (!close(ergba[0], er, 12) || !close(ergba[1], eg, 12) || !close(ergba[2], eb, 12) ||
+                    !close(ergba[3], ea, 12)) {
+                    etc_ok = false;
+                    break;
+                }
+                if (!dxt5 && bc1_alpha && d >= 2U && ergba[7] != 0U) {
+                    etc_ok = false;
+                    break;
+                }
+            }
+            expect(etc_ok, (std::string("mip-chain ") + tag + " (first_mip=" + std::to_string(first_mip) +
+                               "): ETC2 transcode + decode matches reference on all levels down to 2x2 & 1x1").c_str());
+        }
+    };
+
+    check_chain(false, false, "DXT1-opaque");
+    check_chain(false, true, "DXT1-1bit-alpha");
+    check_chain(true, false, "DXT5");
+}
+
 }  // namespace
 
 namespace wse::selftest {
@@ -3348,6 +3499,7 @@ int run_asset_suite(const char* fixture_path) {
     test_d3d9_shader_translation();
     test_r5b_postfx();
     test_etc2_transcode_and_texture_cache();
+    test_dds_full_mip_chain_small_levels();
 
     if (failures == 0) {
         std::printf("asset tests: PASS\n");

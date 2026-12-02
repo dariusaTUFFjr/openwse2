@@ -247,6 +247,9 @@ public:
     virtual void upload_texture_level(std::uint64_t id, std::uint32_t face, std::uint32_t level,
                                       std::span<const std::uint8_t> bytes, std::uint32_t row_pitch) = 0;
     virtual void upload_texture_dds(std::uint64_t id, std::span<const std::uint8_t> dds_bytes) = 0;
+    // Generates mip levels 1..(levels-1) from level 0 (`GenerateMipSubLevels`, `D3DXFilterTexture`,
+    // `D3DUSAGE_AUTOGENMIPMAP`).
+    virtual void generate_mipmaps(std::uint64_t id) { (void)id; }
     virtual void destroy_texture(std::uint64_t id) = 0;
 
     virtual void create_surface(std::uint64_t id, std::uint32_t width, std::uint32_t height,

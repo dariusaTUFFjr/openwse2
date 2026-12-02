@@ -1244,6 +1244,8 @@ struct VulkanD3d9Backend::Impl {
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         std::uint64_t last_used_frame = 0;  // the frame whose draws last sampled it
         bool render_target = false;  // created with D3DUSAGE_RENDERTARGET: drawn into, then sampled
+        bool can_blit_mips = false;  // created with TRANSFER_SRC + blittable format for vkCmdBlitImage mips
+        bool mips_dirty = false;     // mip 0 was written since mips 1..(levels-1) were last generated
     };
 
     // Render targets (R5b): `IDirect3DSurface9` objects the game draws into. A surface is a level
@@ -1275,6 +1277,7 @@ struct VulkanD3d9Backend::Impl {
     };
     std::vector<FbEntry> target_fbs;  // framebuffers for targets other than the backbuffer
     std::unordered_map<std::uint32_t, bool> blendable_formats;  // VkFormat -> COLOR_ATTACHMENT_BLEND support
+    std::unordered_map<std::uint32_t, std::uint8_t> blittable_formats;  // VkFormat -> bit0 blit, bit1 linear
     std::unordered_map<std::uint64_t, TextureObj> textures;
 
     struct VertexDeclObj {
@@ -2810,6 +2813,8 @@ struct VulkanD3d9Backend::Impl {
                 destroy_texture_gpu(tex);
             }
             textures.clear();
+            blendable_formats.clear();
+            blittable_formats.clear();
 
             destroy_dummy_tex(dummy_2d);
             destroy_dummy_tex(dummy_cube);
@@ -3186,6 +3191,8 @@ struct VulkanD3d9Backend::Impl {
             t.mem = {};
             t.view_uid = 0U;
             t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            t.can_blit_mips = false;
+            t.mips_dirty = false;
             ++draw_cache_gen;
             if (++retired_views_since_reset < kRetiredViewsPerPoolReset) return;
             retired_views_since_reset = 0U;
@@ -3304,6 +3311,8 @@ struct VulkanD3d9Backend::Impl {
         }
         alloc.free(t.mem);
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        t.can_blit_mips = false;
+        t.mips_dirty = false;
     }
 
     void destroy_postfx_targets() noexcept {
@@ -5531,6 +5540,9 @@ void main() {
         const VkFormat fmt = target_format(t.d3d_fmt, depth);
         if (depth) return false;
         destroy_texture_gpu(t);
+        bool linear_ok = false;
+        const bool can_blit = (vk.cmd_blit_image != nullptr) && format_blittable(fmt, linear_ok);
+        if (t.levels > 1U && !can_blit) t.levels = 1U;
         const std::uint32_t layers = (t.kind == 1) ? 6U : 1U;
         VkImageCreateInfo ici{};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -5573,6 +5585,8 @@ void main() {
         t.vk_fmt = fmt;
         t.is_bc = false;
         t.render_target = true;
+        t.can_blit_mips = (t.levels > 1U && can_blit);
+        t.mips_dirty = false;
         // Cleared with the frame's uploads, before its draws.
         const VkCommandBuffer cmd = begin_upload_locked(false);
         if (cmd == VK_NULL_HANDLE) return false;
@@ -5732,6 +5746,102 @@ void main() {
         return fb;
     }
 
+    // Generates mip levels 1..(t.levels - 1) from mip 0 using vkCmdBlitImage. Leaves all levels
+    // in `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`. Caller must have closed any active render pass.
+    void generate_mipmaps_locked(TextureObj& t) {
+        if (!gpu_ready || t.img == VK_NULL_HANDLE || t.levels <= 1U || !t.can_blit_mips ||
+            t.layout == VK_IMAGE_LAYOUT_UNDEFINED || vk.cmd_blit_image == nullptr) {
+            return;
+        }
+        bool linear_ok = false;
+        if (!format_blittable(t.vk_fmt, linear_ok) || !ensure_frame_recording()) return;
+
+        const std::uint32_t layers = (t.kind == 1) ? 6U : 1U;
+        const VkFilter filter = linear_ok ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+
+        VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        VkAccessFlags src_access = VK_ACCESS_MEMORY_WRITE_BIT;
+        if (t.layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            src_access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        } else if (t.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+                   t.layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+            src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT |
+                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            src_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+        }
+
+        // Transition mip 0 to TRANSFER_SRC_OPTIMAL and mips 1..N-1 from UNDEFINED to
+        // TRANSFER_DST_OPTIMAL (their previous contents are completely overwritten; UNDEFINED also
+        // avoids a layout mismatch when a clearing render pass only transitioned mip 0).
+        std::array<VkImageMemoryBarrier, 2> init_bars{};
+        init_bars[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        init_bars[0].oldLayout = t.layout;
+        init_bars[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        init_bars[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        init_bars[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        init_bars[0].image = t.img;
+        init_bars[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, layers};
+        init_bars[0].srcAccessMask = src_access;
+        init_bars[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+        init_bars[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        init_bars[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        init_bars[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        init_bars[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        init_bars[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        init_bars[1].image = t.img;
+        init_bars[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 1U, t.levels - 1U, 0U, layers};
+        init_bars[1].srcAccessMask = 0U;
+        init_bars[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+        vk.cmd_pipeline_barrier(frame_cmd, src_stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr, 0U, nullptr,
+                                2U, init_bars.data());
+
+        std::int32_t mip_w = static_cast<std::int32_t>(std::max<std::uint32_t>(1U, t.width));
+        std::int32_t mip_h = static_cast<std::int32_t>(std::max<std::uint32_t>(1U, t.height));
+        for (std::uint32_t m = 1U; m < t.levels; ++m) {
+            const std::int32_t next_w = std::max<std::int32_t>(1, mip_w >> 1);
+            const std::int32_t next_h = std::max<std::int32_t>(1, mip_h >> 1);
+
+            VkImageBlit blit{};
+            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1U, 0U, layers};
+            blit.srcOffsets[0] = {0, 0, 0};
+            blit.srcOffsets[1] = {mip_w, mip_h, 1};
+            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0U, layers};
+            blit.dstOffsets[0] = {0, 0, 0};
+            blit.dstOffsets[1] = {next_w, next_h, 1};
+            vk.cmd_blit_image(frame_cmd, t.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t.img,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &blit, filter);
+
+            VkImageMemoryBarrier step{};
+            step.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            step.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            step.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            step.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            step.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            step.image = t.img;
+            step.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m, 1U, 0U, layers};
+            step.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            step.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            vk.cmd_pipeline_barrier(frame_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U,
+                                    nullptr, 0U, nullptr, 1U, &step);
+
+            mip_w = next_w;
+            mip_h = next_h;
+        }
+
+        image_barrier(t.img, VK_IMAGE_ASPECT_COLOR_BIT, t.levels, layers, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_SHADER_READ_BIT);
+        t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        t.mips_dirty = false;
+        t.last_used_frame = frame_index;
+    }
+
     // A render-target texture the game stops drawing into goes back to being sampled.
     void leave_target(std::uint64_t id) {
         if (id == 0U) return;
@@ -5743,6 +5853,11 @@ void main() {
             return;
         }
         TextureObj& t = tex->second;
+        // D3DUSAGE_AUTOGENMIPMAP (0x400): regenerate lower mip levels after rendering into mip 0.
+        if ((t.usage & 0x400U) != 0U && it->second.level == 0U && t.mips_dirty && t.can_blit_mips && t.levels > 1U) {
+            generate_mipmaps_locked(t);
+            return;
+        }
         image_barrier(t.img, VK_IMAGE_ASPECT_COLOR_BIT, t.levels, (t.kind == 1) ? 6U : 1U,
                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -5776,6 +5891,25 @@ void main() {
         return ok;
     }
 
+    bool format_blittable(VkFormat f, bool& linear_ok) {
+        const auto key = static_cast<std::uint32_t>(f);
+        if (const auto it = blittable_formats.find(key); it != blittable_formats.end()) {
+            linear_ok = (it->second & 2U) != 0U;
+            return (it->second & 1U) != 0U;
+        }
+        std::uint8_t bits = 0U;
+        if (vk.get_phys_format_props != nullptr && h.physical_device != VK_NULL_HANDLE) {
+            VkFormatProperties fp{};
+            vk.get_phys_format_props(h.physical_device, f, &fp);
+            const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            if ((fp.optimalTilingFeatures & need) == need) bits |= 1U;
+            if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0U) bits |= 2U;
+        }
+        blittable_formats.emplace(key, bits);
+        linear_ok = (bits & 2U) != 0U;
+        return (bits & 1U) != 0U;
+    }
+
     bool ensure_render_pass_active() {
         if (!ensure_frame_recording()) return false;
         if (render_pass_active) return true;
@@ -5791,8 +5925,12 @@ void main() {
 
         const bool do_clear_c = pending_clear_color || *ct.layout == VK_IMAGE_LAYOUT_UNDEFINED;
         const bool do_clear_d = has_depth && (pending_clear_depth || *dt.layout == VK_IMAGE_LAYOUT_UNDEFINED);
-        // A target that was sampled (or freshly cleared) becomes an attachment, keeping its contents.
-        if (!do_clear_c && *ct.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        // Transition every subresource of a sampled/transferred target into COLOR_ATTACHMENT_OPTIMAL
+        // even when `do_clear_c` is true: the clearing render pass only touches the single attached
+        // mip/layer (`initialLayout = UNDEFINED`), so without this barrier non-attached cube faces
+        // and mip levels would remain in SHADER_READ_ONLY_OPTIMAL while `*ct.layout` becomes
+        // COLOR_ATTACHMENT_OPTIMAL, and a same-frame re-render with Clear would miss the WAR sync.
+        if (*ct.layout != VK_IMAGE_LAYOUT_UNDEFINED && *ct.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             image_barrier(ct.img, VK_IMAGE_ASPECT_COLOR_BIT, ct.levels, ct.layers, *ct.layout,
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                           VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
@@ -5828,7 +5966,14 @@ void main() {
         vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         ++draw_stats.render_passes;
         render_pass_active = true;
-        if (active_rt == 0U) frame_touched_rt = true;
+        if (active_rt == 0U) {
+            frame_touched_rt = true;
+        } else if (const auto sit = surfaces.find(active_rt);
+                   sit != surfaces.end() && sit->second.parent_tex != 0U && sit->second.level == 0U) {
+            if (const auto tit = textures.find(sit->second.parent_tex); tit != textures.end()) {
+                tit->second.mips_dirty = true;
+            }
+        }
         pending_clear_color = false;
         pending_clear_depth = false;
         *ct.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -5960,6 +6105,11 @@ void main() {
         t.vk_fmt = vk_fmt;
         t.is_bc = (vk_fmt == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || vk_fmt == VK_FORMAT_BC2_UNORM_BLOCK ||
                    vk_fmt == VK_FORMAT_BC3_UNORM_BLOCK);
+        const bool is_compressed = t.is_bc || vk_fmt == VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK ||
+                                   vk_fmt == VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+        bool linear_ok = false;
+        const bool can_blit = !is_compressed && t.levels > 1U && (vk.cmd_blit_image != nullptr) &&
+                              format_blittable(vk_fmt, linear_ok);
         const std::uint32_t layers = (kind == 1) ? 6U : 1U;
         VkImageCreateInfo ici{};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -5971,7 +6121,8 @@ void main() {
         ici.arrayLayers = layers;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                    (can_blit ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0U);
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vk.create_image(h.device, &ici, nullptr, &t.img) != VK_SUCCESS) return false;
@@ -5995,6 +6146,8 @@ void main() {
         t.view_uid = ++next_view_uid;
         ++draw_cache_gen;
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        t.can_blit_mips = can_blit;
+        t.mips_dirty = false;
         return true;
     }
 
@@ -6827,6 +6980,7 @@ void VulkanD3d9Backend::upload_texture_level(std::uint64_t id, std::uint32_t fac
                                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                    0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
     t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (level == 0U && t.levels > 1U) t.mips_dirty = true;
 }
 
 void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std::uint8_t> dds_bytes) {
@@ -7133,6 +7287,32 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
                                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                    0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
     t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+void VulkanD3d9Backend::generate_mipmaps(std::uint64_t id) {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    if (!impl_->gpu_ready) return;
+    const auto it = impl_->textures.find(id);
+    if (it == impl_->textures.end()) return;
+    Impl::TextureObj& t = it->second;
+    if (t.img == VK_NULL_HANDLE || t.levels <= 1U || !t.can_blit_mips) return;
+    bool active_is_this = false;
+    if (impl_->active_rt != 0U) {
+        if (const auto sit = impl_->surfaces.find(impl_->active_rt);
+            sit != impl_->surfaces.end() && sit->second.parent_tex == id) {
+            active_is_this = true;
+        }
+    }
+    if (!t.mips_dirty && !active_is_this) return;
+    // Flush queued draws and any pending clear on the active render target first (a clear alone
+    // may have written mip 0 of `t`, which marks `t.mips_dirty`).
+    impl_->flush_pending_draw();
+    if (!impl_->render_pass_active && (impl_->pending_clear_color || impl_->pending_clear_depth)) {
+        (void)impl_->ensure_render_pass_active();
+    }
+    impl_->end_render_pass_locked();
+    if (!t.mips_dirty) return;
+    impl_->generate_mipmaps_locked(t);
 }
 
 void VulkanD3d9Backend::destroy_texture(std::uint64_t id) {

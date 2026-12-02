@@ -4061,6 +4061,110 @@ void test_r5a_vulkan_d3d9_backend() {
                 expect(f3_ok, "Direct-map dynamic VB (system): plain busy lock renames and preserves unwritten bytes; READONLY reads live data");
             }
         }
+
+        // Render-target and uploaded-texture mipmap generation (`GenerateMipSubLevels` /
+        // `D3DUSAGE_AUTOGENMIPMAP` / `D3DXFilterTexture`, system): verifies that mip levels 1..N-1
+        // of multi-mip render targets (shields / green troop markers) are blitted from mip 0
+        // instead of staying black (0,0,0,0) when sampled at distance (high mip LOD).
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "RT mipmap generation (system): open real Vulkan device");
+            } else {
+                VulkanD3d9Config cfg{};
+                VulkanD3d9Backend bk(loader, cfg);
+                expect(bk.init(64, 64, 22, 75, &err), "RT mipmap generation (system): init");
+                bk.create_shader(1, false, vs_bytes);
+                bk.create_shader(2, true, ps_bytes);
+                bk.create_vertex_decl(3, decl);
+                const std::array<QuadVtx, 4> full_white{{
+                    {-1.0F, -1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F,  1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                }};
+                bk.create_buffer(4, false, static_cast<std::uint32_t>(sizeof(full_white)), false, 100);
+                bk.update_buffer(4, 0,
+                                 std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(full_white.data()),
+                                                               sizeof(full_white)),
+                                 0);
+                bk.create_buffer(5, true, static_cast<std::uint32_t>(sizeof(indices)), false, 101);
+                bk.update_buffer(5, 0,
+                                 std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()),
+                                                               sizeof(indices)),
+                                 0);
+
+                D3d9DrawState st;
+                st.vs = 1; st.ps = 2; st.decl = 3; st.indices = 5;
+                st.streams[0] = {4, 0, sizeof(QuadVtx), 1};
+                st.samplers[0].address_u = 3;
+                st.samplers[0].address_v = 3;
+                st.samplers[0].mag_filter = 2;       // LINEAR
+                st.samplers[0].min_filter = 3;       // ANISOTROPIC
+                st.samplers[0].mip_filter = 2;       // LINEAR
+                st.samplers[0].max_anisotropy = 16;  // honours per-sampler anisotropy
+                st.samplers[0].lod_bias = 6.0F;      // forces sampling the smallest 1x1 tail mip
+                st.rs[7] = 0;
+                st.rs[22] = 1;
+                st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                auto near = [](int a, int b, int t) { return a - b <= t && b - a <= t; };
+                std::vector<std::uint8_t> rgba;
+                std::uint32_t rw = 0, rh = 0;
+                const std::size_t mid = (32U * 64U + 32U) * 4U;
+
+                // 1. Explicit generate_mipmaps on pure D3DUSAGE_RENDERTARGET (without AUTOGENMIPMAP,
+                //    so leave_target cannot mask a broken explicit generate_mipmaps call):
+                //    render green into mip 0, call generate_mipmaps, sample at mip 6 = 1x1.
+                bk.create_texture(10, 0, 64, 64, 1, 7, 21, 1U);
+                bk.create_surface(11, 64, 64, 21, 1U, 10, 0, 0);
+                D3d9DrawState rt_st = st;
+                rt_st.render_target = 11;
+                rt_st.depth_stencil = wse::recomp::kNoDepthStencil;
+                bk.clear(rt_st, 1, 0xFF00DC28U, 1.0F, 0, {});  // ARGB: R=0, G=220, B=40
+                bk.generate_mipmaps(10);
+                st.textures[0] = 10;
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                const bool ok_gen = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                    rgba.size() == 64U * 64U * 4U &&
+                                    near(rgba[mid], 0, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 40, 12);
+                expect(ok_gen, "RT mipmap generation (system): explicit generate_mipmaps populates 1x1 tail mip (green, not black)");
+
+                // 2. Implicit D3DUSAGE_AUTOGENMIPMAP on leave_target (no explicit generate_mipmaps call).
+                bk.create_texture(12, 0, 64, 64, 1, 7, 21, 1U | 0x400U);
+                bk.create_surface(13, 64, 64, 21, 1U | 0x400U, 12, 0, 0);
+                rt_st.render_target = 13;
+                bk.clear(rt_st, 1, 0xFF143CDCU, 1.0F, 0, {});  // ARGB: R=20, G=60, B=220
+                st.textures[0] = 12;
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                const bool ok_auto = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                     rgba.size() == 64U * 64U * 4U &&
+                                     near(rgba[mid], 20, 12) && near(rgba[mid + 1], 60, 12) && near(rgba[mid + 2], 220, 12);
+                expect(ok_auto, "RT mipmap generation (system): D3DUSAGE_AUTOGENMIPMAP populates 1x1 tail mip on target leave");
+
+                // 3. CPU-uploaded mip 0 (`upload_texture_level` + `D3DXFilterTexture` -> `generate_mipmaps`).
+                bk.create_texture(14, 0, 16, 16, 1, 5, 21, 0U);
+                std::vector<std::uint8_t> red_bgra(16U * 16U * 4U);
+                for (std::size_t i = 0; i < 16U * 16U; ++i) {
+                    red_bgra[i * 4U + 0U] = 20U;   // B
+                    red_bgra[i * 4U + 1U] = 40U;   // G
+                    red_bgra[i * 4U + 2U] = 220U;  // R
+                    red_bgra[i * 4U + 3U] = 255U;  // A
+                }
+                bk.upload_texture_level(14, 0, 0, red_bgra, 16U * 4U);
+                bk.generate_mipmaps(14);
+                st.textures[0] = 14;
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                const bool ok_up = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                   rgba.size() == 64U * 64U * 4U &&
+                                   near(rgba[mid], 220, 12) && near(rgba[mid + 1], 40, 12) && near(rgba[mid + 2], 20, 12);
+                expect(ok_up, "RT mipmap generation (system): upload_texture_level(0) + generate_mipmaps populates 1x1 tail mip");
+            }
+        }
     }
 }
 

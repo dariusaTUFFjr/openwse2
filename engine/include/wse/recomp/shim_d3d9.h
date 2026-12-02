@@ -305,7 +305,16 @@ private:
             }
             win64_return(s, hr);
         });
-        dx("D3DXFilterTexture", [](CpuState& s) { win64_return(s, 0); });
+        dx("D3DXFilterTexture", [this](CpuState& s) {
+            const std::uint64_t tex = win64_arg(s, 0);
+            if (backend != nullptr && tex != 0U) {
+                if (Obj* o = obj(tex); o != nullptr &&
+                    (o->kind == Kind::texture || o->kind == Kind::cube) && o->desc.levels > 1U) {
+                    backend->generate_mipmaps(tex);
+                }
+            }
+            win64_return(s, 0);
+        });
         dx("D3DXSaveSurfaceToFileA", [](CpuState& s) { win64_return(s, 0); });  // nothing is written
         // D3DXCreateEffectFromFileA(dev, file, defines, include, flags, pool, ppEffect, ppErrors)
         // A compiled fx_2_0 file is parsed (R5a step 1); anything else keeps the R4 opaque effect.
@@ -2118,6 +2127,15 @@ inline void D3d9::build_vtables() {
             {"GetLevelCount", [ret](CpuState& s, Obj& o, std::uint64_t) { ret(s, o.desc.levels); }},
             {"GetLOD", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
             {"GetAutoGenFilterType", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 2); }},  // D3DTEXF_LINEAR
+            {"GenerateMipSubLevels", [this, ret, k](CpuState& s, Obj& o, std::uint64_t self) {
+                 first_call(k == Kind::cube ? "IDirect3DCubeTexture9::GenerateMipSubLevels"
+                            : k == Kind::volume ? "IDirect3DVolumeTexture9::GenerateMipSubLevels"
+                                                : "IDirect3DTexture9::GenerateMipSubLevels");
+                 if (backend != nullptr && (k == Kind::texture || k == Kind::cube) && o.desc.levels > 1U) {
+                     backend->generate_mipmaps(self);
+                 }
+                 ret(s, 0);
+             }},
             {"GetPriority", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
         };
         return m;

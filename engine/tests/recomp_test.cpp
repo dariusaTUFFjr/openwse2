@@ -6326,7 +6326,9 @@ void test_d3d9_backend_and_preshader() {
         void create_texture(std::uint64_t, int, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override {}
         void upload_texture_level(std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {}
         std::vector<std::uint8_t> last_dds;
+        std::vector<std::uint64_t> gen_mips;
         void upload_texture_dds(std::uint64_t, std::span<const std::uint8_t> b) override { last_dds.assign(b.begin(), b.end()); }
+        void generate_mipmaps(std::uint64_t id) override { gen_mips.push_back(id); }
         bool read_surface(std::uint64_t, std::vector<std::uint8_t>& px, std::uint32_t& w, std::uint32_t& h) override {
             px.clear();
             for (std::uint8_t i = 0; i < 16; ++i) px.push_back(static_cast<std::uint8_t>(0x10U + i));
@@ -6524,6 +6526,24 @@ void test_d3d9_backend_and_preshader() {
         const auto* px = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(bits));
         expect(read && locked && bits != 0 && pitch == 8 && px[0] == 0x10 && px[7] == 0x17 && px[8] == 0x18 && px[15] == 0x1F,
                "d3d9: GetRenderTargetData copies the render target's texels into the surface");
+
+        // GenerateMipSubLevels and D3DXFilterTexture dispatch backend->generate_mipmaps for
+        // multi-mip 2D/cube textures and skip single-level (levels == 1) textures.
+        std::uint64_t rt_multi = 0, rt_single = 0, cube_multi = 0;
+        (void)com(s, dev, comi::kIDirect3DDevice9, "CreateTexture", {64, 64, 0, 1U | 0x400U, 21, 0, va(&rt_multi), 0});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "CreateTexture", {64, 64, 1, 1U, 21, 0, va(&rt_single), 0});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "CreateCubeTexture", {32, 0, 1U | 0x400U, 21, 0, va(&cube_multi), 0});
+        mock.gen_mips.clear();
+        (void)com(s, rt_multi, comi::kIDirect3DTexture9, "GenerateMipSubLevels", {});
+        (void)com(s, rt_single, comi::kIDirect3DTexture9, "GenerateMipSubLevels", {});
+        (void)com(s, cube_multi, comi::kIDirect3DCubeTexture9, "GenerateMipSubLevels", {});
+        (void)call(rt, s, "d3dx9_43.dll", "D3DXFilterTexture", {rt_multi, 0, d3s::kD3dxDefault, d3s::kD3dxDefault});
+        (void)call(rt, s, "d3dx9_43.dll", "D3DXFilterTexture", {rt_single, 0, d3s::kD3dxDefault, d3s::kD3dxDefault});
+        (void)call(rt, s, "d3dx9_43.dll", "D3DXFilterTexture", {0, 0, d3s::kD3dxDefault, d3s::kD3dxDefault});
+        (void)call(rt, s, "d3dx9_43.dll", "D3DXFilterTexture", {plain, 0, d3s::kD3dxDefault, d3s::kD3dxDefault});
+        expect(mock.gen_mips.size() == 3U && mock.gen_mips[0] == rt_multi && mock.gen_mips[1] == cube_multi &&
+                   mock.gen_mips[2] == rt_multi,
+               "d3d9: GenerateMipSubLevels and D3DXFilterTexture forward multi-mip 2D/cube textures to backend->generate_mipmaps");
     }
 
     // 4. Live shim::D3d9 with attached D3d9Backend + capture -> D3d9CaptureReplayer round-trip.
