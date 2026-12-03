@@ -48,6 +48,7 @@
 #include "wse/recomp/pgo_profile.h"
 #include "wse/recomp/r0_inputs.h"
 #include "wse/recomp/runtime.h"
+#include "wse/recomp/script_telemetry.h"
 #include "wse/recomp/seh.h"
 #include "wse/recomp/shim_advapi.h"
 #include "wse/recomp/shim_crt.h"
@@ -311,11 +312,13 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     auto backend_key = [&](int opt_lv) { return cache_key(*m.file, opt_lv, batch, backend_fingerprint()) + tso_tag; };
     const std::set<std::uint64_t> entries = entries_of(m, view, publics);
     std::set<std::uint64_t> pgo_hot_vas;
+    std::map<std::uint64_t, std::uint64_t> pgo_hits;
     if (m.tag == "exe" && !o.profile_in.empty()) {
         PgoProfile prof;
         std::string perr;
         if (load_pgo_profile(o.profile_in, prof, &perr)) {
-            for (const std::uint64_t va : select_pgo_hot_vas(prof, entries.size())) {
+            pgo_hits = prof.hits;
+            for (const std::uint64_t va : select_pgo_hot_vas(prof, entries.size(), 0.95, 0.05)) {
                 if (entries.count(va) != 0) pgo_hot_vas.insert(va);
             }
             if (!pgo_hot_vas.empty()) {
@@ -428,10 +431,22 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     // most of a first translation; they run when the game starts and when settings are saved, never
     // per frame. Found by their PDB names, so any WSE2 build with a matching PDB gets the same.
     std::set<std::uint64_t> light;
+    // Runtime-hooked guest functions (script burst/opcode telemetry and `rglAsyncTaskPool::endBatch`
+    // spin-yield replacement). Isolated into solo batches so every caller routes through
+    // `wse_ext_calls[]` / `Runtime::find()` and hits `Runtime::override_function`.
+    std::set<std::uint64_t> hooked_vas;
     for (const PdbPublic& p : publics) {
         if (p.section == 0 || p.section > m.img.sections.size()) continue;
+        const std::uint64_t pva = m.img.image_base + m.img.sections[p.section - 1].virtual_address + p.offset;
         if (p.name.rfind("?load@rglConfig@@", 0) == 0 || p.name.rfind("?save@rglConfig@@", 0) == 0) {
-            light.insert(m.img.image_base + m.img.sections[p.section - 1].virtual_address + p.offset);
+            light.insert(pva);
+        }
+        if (m.tag == "exe" &&
+            (p.name == "?execute@mbTriggerManager@@QEAAXH@Z" ||
+             p.name == "?execute@mbStatementBlock@@QEAA_NHHHPEA_JPEAVmbCallStack@@@Z" ||
+             p.name == "?execute@mbStatement@@QEAA_NPEA_JH_N@Z" ||
+             p.name == "?endBatch@rglAsyncTaskPool@@QEAAXXZ")) {
+            hooked_vas.insert(pva);
         }
     }
     if (!light.empty()) out("%s: %zu functions translated without optimisation (rglConfig load/save)\n", m.tag.c_str(), light.size());
@@ -485,14 +500,27 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     {
         std::map<std::uint64_t, std::vector<std::uint64_t>> win_map;
         std::vector<std::uint64_t> hot_list;
+        std::vector<std::uint64_t> solo_hot_list;
+        std::vector<std::uint64_t> solo_cold_list;
         for (const std::uint64_t va : all) {
+            const bool is_pgo_hot = pgo_hot_vas.count(va) != 0 && light.count(va) == 0;
             const bool giant_resumable = info.resumable.count(va) != 0 && cost_of[va] > 1000U;
-            if (pgo_hot_vas.count(va) != 0 && light.count(va) == 0 && !giant_resumable) {
+            const bool is_hooked = hooked_vas.count(va) != 0;
+            if (is_pgo_hot && (giant_resumable || is_hooked)) {
+                // Promote PGO-hot giant resumable functions (e.g. `mbStatement::execute`) and
+                // PGO-hot hooked functions to their own solo `-O3` batch so they get full -O3
+                // codegen + hot leaf inlining without bloating multi-function hot batches or
+                // bypassing runtime hooks.
+                solo_hot_list.push_back(va);
+            } else if (is_pgo_hot) {
                 hot_list.push_back(va);
+            } else if (is_hooked) {
+                solo_cold_list.push_back(va);
             } else {
                 win_map[(va - text_b) / window].push_back(va);
             }
         }
+        std::size_t hot_idx = 0;
         if (!hot_list.empty()) {
             // Hot functions that call each other share a batch, so -O3 can inline the callee into
             // the caller (a call between batches is a guest call: return address, register
@@ -532,11 +560,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             }
             std::vector<std::uint64_t> cur;
             std::size_t cur_calls = 0;
-            std::size_t idx = 0;
             for (const std::uint64_t va : hot_list) {
                 const std::size_t w = cost_of[va];
                 if (!cur.empty() && (cur.size() >= kHotBatchMaxFns || cur_calls + w > kHotBatchMaxCalls)) {
-                    batch_name.push_back(m.tag + "_hot_" + std::to_string(idx++));
+                    batch_name.push_back(m.tag + "_hot_" + std::to_string(hot_idx++));
                     batch_vas.push_back(std::move(cur));
                     batch_opt.push_back(pgo_hot_opt);
                     cur.clear();
@@ -546,14 +573,26 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                 cur_calls += w;
             }
             if (!cur.empty()) {
-                batch_name.push_back(m.tag + "_hot_" + std::to_string(idx++));
+                batch_name.push_back(m.tag + "_hot_" + std::to_string(hot_idx++));
                 batch_vas.push_back(std::move(cur));
                 batch_opt.push_back(pgo_hot_opt);
             }
         }
+        for (const std::uint64_t va : solo_hot_list) {
+            batch_name.push_back(m.tag + "_hot_" + std::to_string(hot_idx++));
+            batch_vas.push_back({va});
+            batch_opt.push_back(pgo_hot_opt);
+        }
         for (auto& [w, vec] : win_map) {
             batch_name.push_back(m.tag + "_w" + std::to_string(w));
             batch_vas.push_back(std::move(vec));
+            batch_opt.push_back(pgo_hot_vas.empty() ? o.opt : cold_opt);
+        }
+        std::uint64_t next_solo_win =
+            std::max<std::uint64_t>(10000ULL, win_map.empty() ? 0ULL : win_map.rbegin()->first + 1ULL);
+        for (const std::uint64_t va : solo_cold_list) {
+            batch_name.push_back(m.tag + "_w" + std::to_string(next_solo_win++));
+            batch_vas.push_back({va});
             batch_opt.push_back(pgo_hot_vas.empty() ? o.opt : cold_opt);
         }
     }
@@ -576,22 +615,35 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         }
     }
     std::vector<std::vector<std::uint64_t>> batch_inline_leaves(n_batches);
+    const std::string hot_prefix = m.tag + "_hot_";
     for (std::size_t b = 0; b < n_batches; ++b) {
-        if (batch_opt[b] < 2 || weight[b] > 1200U) continue;
+        const bool is_pgo_hot_batch = batch_name[b].rfind(hot_prefix, 0) == 0;
+        if (batch_opt[b] < 2 || (!is_pgo_hot_batch && weight[b] > 1200U)) continue;
         std::set<std::uint64_t> in_batch(batch_vas[b].begin(), batch_vas[b].end());
-        std::set<std::uint64_t> leaves;
+        std::set<std::uint64_t> candidates;
         for (const std::uint64_t va : batch_vas[b]) {
             const auto it = ext_call_targets.find(va);
             if (it == ext_call_targets.end()) continue;
             for (const std::uint64_t t : it->second) {
-                if (in_batch.count(t) == 0 && small_leaf_vas.count(t) != 0) {
-                    leaves.insert(t);
-                    if (leaves.size() >= 64U) break;
+                if (in_batch.count(t) == 0 && small_leaf_vas.count(t) != 0 && hooked_vas.count(t) == 0) {
+                    candidates.insert(t);
                 }
             }
-            if (leaves.size() >= 64U) break;
         }
-        batch_inline_leaves[b].assign(leaves.begin(), leaves.end());
+        std::vector<std::uint64_t> ordered(candidates.begin(), candidates.end());
+        if (ordered.size() > 64U) {
+            std::sort(ordered.begin(), ordered.end(), [&](std::uint64_t a, std::uint64_t c) {
+                const auto ia = pgo_hits.find(a);
+                const auto ic = pgo_hits.find(c);
+                const std::uint64_t ha = ia == pgo_hits.end() ? 0U : ia->second;
+                const std::uint64_t hc = ic == pgo_hits.end() ? 0U : ic->second;
+                if (ha != hc) return ha > hc;
+                return a < c;
+            });
+            ordered.resize(64U);
+            std::sort(ordered.begin(), ordered.end());
+        }
+        batch_inline_leaves[b] = std::move(ordered);
     }
     auto batch_hash = [&](std::size_t b) {
         std::uint64_t h = 0xCBF29CE484222325ULL;
@@ -881,6 +933,21 @@ std::atomic<std::uint64_t> g_ring_pos{0};
 std::unordered_map<std::uint64_t, std::size_t> g_slot_index;  // filled before the run, then read-only
 std::unique_ptr<std::atomic<bool>[]> g_slot_seen;
 Runtime* g_rt = nullptr;
+ScriptTelemetry g_script_telemetry;
+kernel::Kernel* g_end_batch_kern = nullptr;
+std::uint64_t g_task_pool_va = 0;
+GuestFn g_orig_end_batch = nullptr;
+
+void hook_trigger_mgr_execute(CpuState* s) { g_script_telemetry.on_trigger_manager_execute(s); }
+void hook_block_execute(CpuState* s) { g_script_telemetry.on_block_execute(s); }
+void hook_stmt_execute(CpuState* s) { g_script_telemetry.on_statement_execute(s); }
+void hook_end_batch(CpuState* s) {
+    if (g_rt != nullptr && g_end_batch_kern != nullptr && g_task_pool_va != 0) {
+        run_async_task_pool_end_batch(*s, *g_rt, *g_end_batch_kern, g_task_pool_va);
+        return;
+    }
+    if (g_orig_end_batch != nullptr) g_orig_end_batch(s);
+}
 std::mutex g_raise_m;
 std::string g_last_raise;  // the last RaiseException's report (under g_raise_m)
 
@@ -1286,6 +1353,45 @@ int run_startup(StartupOptions& o) {
     for (const auto& [frows, n] : lx.fast_tables) rt.add_fast_table(frows, n);
     for (const auto& [frows, n] : ll.fast_tables) rt.add_fast_table(frows, n);
     {
+        std::uint64_t tm_exec_va = 0;
+        std::uint64_t blk_exec_va = 0;
+        std::uint64_t stmt_exec_va = 0;
+        std::uint64_t end_batch_va = 0;
+        std::uint64_t mission_va = 0;
+        std::uint64_t templates_va = 0;
+        std::uint64_t task_pool_va = 0;
+        for (const PdbSym& sym : g_pdb_syms) {
+            if (sym.name == "?execute@mbTriggerManager@@QEAAXH@Z") tm_exec_va = sym.va;
+            else if (sym.name == "?execute@mbStatementBlock@@QEAA_NHHHPEA_JPEAVmbCallStack@@@Z") blk_exec_va = sym.va;
+            else if (sym.name == "?execute@mbStatement@@QEAA_NPEA_JH_N@Z") stmt_exec_va = sym.va;
+            else if (sym.name == "?endBatch@rglAsyncTaskPool@@QEAAXXZ") end_batch_va = sym.va;
+            else if (sym.name == "?g_mission@@3PEAVmbMission@@EA") mission_va = sym.va;
+            else if (sym.name == "?g_missionTemplates@@3PEAVmbMissionTemplate@@EA") templates_va = sym.va;
+            else if (sym.name == "?g_taskPool@@3VrglAsyncTaskPool@@A") task_pool_va = sym.va;
+        }
+        g_script_telemetry.g_mission_va = mission_va;
+        g_script_telemetry.g_mission_templates_va = templates_va;
+        g_script_telemetry.log_fn = [](const std::string& line) { out("%s", line.c_str()); };
+        if (tm_exec_va != 0) {
+            g_script_telemetry.orig_trigger_mgr = rt.override_function(tm_exec_va, &hook_trigger_mgr_execute);
+        }
+        if (blk_exec_va != 0) {
+            g_script_telemetry.orig_block_exec = rt.override_function(blk_exec_va, &hook_block_execute);
+        }
+        if (stmt_exec_va != 0) {
+            g_script_telemetry.orig_stmt_exec = rt.override_function(stmt_exec_va, &hook_stmt_execute);
+        }
+        if (end_batch_va != 0 && task_pool_va != 0) {
+            g_task_pool_va = task_pool_va;
+            g_orig_end_batch = rt.override_function(end_batch_va, &hook_end_batch);
+        }
+        out("runtime hooks: trigger_mgr=%s block=%s stmt=%s endBatch=%s\n",
+            g_script_telemetry.orig_trigger_mgr != nullptr ? "on" : "off",
+            g_script_telemetry.orig_block_exec != nullptr ? "on" : "off",
+            g_script_telemetry.orig_stmt_exec != nullptr ? "on" : "off",
+            g_orig_end_batch != nullptr ? "on" : "off");
+    }
+    {
         std::size_t patched_edges = 0;
         std::size_t total_edges = 0;
         std::size_t fast_patched = 0;
@@ -1397,6 +1503,7 @@ int run_startup(StartupOptions& o) {
         return kStartupSetupError;
     }
     static kernel::Kernel kern(rt);
+    g_end_batch_kern = &kern;
     static threads::Threads thr(rt, process, kern);
     static threadpool::Pool pool(rt, process, kern);
     static shim::Time time_shims(rt);

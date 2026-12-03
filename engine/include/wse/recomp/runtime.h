@@ -111,6 +111,26 @@ public:
     }
     [[nodiscard]] std::size_t function_count() const noexcept { return table_.size(); }
 
+    // Replaces the registered function at `va` with `fn` and returns the previous entry (or null
+    // when `va` is not in the table). Call before `patch_external_calls` and before guest threads
+    // run so both cross-batch direct calls (`wse_ext_calls[]`) and indirect dispatches route
+    // through `fn`.
+    GuestFn override_function(std::uint64_t va, GuestFn fn) {
+        if (va == 0 || fn == nullptr) {
+            return nullptr;
+        }
+        auto it = std::lower_bound(table_.begin(), table_.end(), va,
+                                   [](const FnRow& row, std::uint64_t target) { return row.va < target; });
+        if (it == table_.end() || it->va != va) {
+            return nullptr;
+        }
+        const GuestFn prev = it->fn;
+        it->fn = fn;
+        fast_map_.erase(va);
+        rebuild_hash_table();
+        return prev;
+    }
+
     [[nodiscard]] GuestFn find(std::uint64_t va) const noexcept {
         if (va == 0 || hash_mask_ == 0) {
             return nullptr;

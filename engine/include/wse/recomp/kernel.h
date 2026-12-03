@@ -312,8 +312,20 @@ public:
         }
         o->signaled = true;
         record_signal_locked(*o, &s, tid_of(s));
-        wake_locked(*o);
+        wake_locked(*o, o->manual);
         return true;
+    }
+    // Non-blocking host acquire (equivalent to WaitForSingleObject(h, 0) == WAIT_OBJECT_0):
+    // used by the `rglAsyncTaskPool::endBatch` host replacement to steal queued tasks without
+    // going through the WaitForSingleObject shim.
+    bool try_acquire_now(const CpuState& s, std::uint64_t h) {
+        std::lock_guard<std::mutex> lock(m_);
+        std::shared_ptr<Object> o = resolve_locked(s, h);
+        if (!o) {
+            return false;
+        }
+        std::uint32_t res = 0;
+        return try_acquire(*o, tid_of(s), res);
     }
     // A thread started by CreateThread (`threads.h`): found by id from now on.
     void register_thread(const std::shared_ptr<Object>& o) {
@@ -638,7 +650,7 @@ private:
         const std::uint64_t dt_ticks = now_ticks >= tm.work_wall_ticks ? (now_ticks - tm.work_wall_ticks) : 0U;
         o.last_sig_work_wall_ns = wait_stats::ticks_to_ns(dt_ticks);
         o.last_sig_work_from_wake = tm.work_from_wake;
-        if (o.active_waiters > 0U || o.kind == Kind::thread) {
+        if ((o.active_waiters > 0U && o.kind != Kind::semaphore) || o.kind == Kind::thread) {
             if (o.kind == Kind::thread && o.tid == sig_guest_tid) {
                 o.last_sig_win_prio = o.priority;
             } else if (sig_guest_tid != 0U) {
@@ -684,8 +696,9 @@ private:
             }
             if (o->kind != Kind::mutex || o->owner == 0U) {
                 record_signal_locked(*o, &s, sig_tid);
+                const bool wake_all = (o->kind == Kind::event && o->manual) || o->kind == Kind::thread;
+                wake_locked(*o, wake_all);
             }
-            wake_locked(*o);
         }
         std::uint32_t r = 0;
         if (wait(s, win64_arg(s, 1), static_cast<std::uint32_t>(win64_arg(s, 2)), r, true, timed.t0)) {
@@ -809,7 +822,7 @@ private:
         o->signaled = on;
         if (on) {
             record_signal_locked(*o, &s, tid_of(s));
-            wake_locked(*o);
+            wake_locked(*o, o->manual);
         }
         lock.unlock();
         win64_return(s, 1);
@@ -842,8 +855,8 @@ private:
         }
         if (o->owner == 0U) {
             record_signal_locked(*o, &s, sig_tid);
+            wake_locked(*o, false);
         }
-        wake_locked(*o);
         lock.unlock();
         win64_return(s, 1);
     }
@@ -880,7 +893,7 @@ private:
         const std::int32_t before = o->count;
         o->count += n;
         record_signal_locked(*o, &s, tid_of(s));
-        wake_locked(*o);
+        wake_locked(*o, n > 1);
         lock.unlock();
         if (prev != 0) {
             detail::put<std::int32_t>(prev, before);
@@ -1106,10 +1119,16 @@ private:
     std::size_t changed_waiters_ = 0;          // threads in `wait_changed` (under `m_`)
     std::condition_variable sleep_cv_;         // Sleep(ms): only TerminateThread wakes it early
     std::vector<Object*> object_waits_;        // one entry per thread waiting on an object's `cv`
-    // An object's state changed (under `m_`): wake its own waiters, and `changed()` only while
-    // someone waits there (a thread pool wait on this object, a wait with a stop condition).
-    void wake_locked(Object& o) {
-        o.cv.notify_all();
+    // An object's state changed (under `m_`): wake its own waiters (`notify_one` when only one
+    // waiter can acquire: auto-reset event, mutex, single-token ReleaseSemaphore), and `changed()`
+    // only while someone waits there (a thread pool wait on this object, a wait with a stop
+    // condition).
+    void wake_locked(Object& o, bool wake_all = true) {
+        if (wake_all) {
+            o.cv.notify_all();
+        } else {
+            o.cv.notify_one();
+        }
         if (changed_waiters_ != 0) cv_.notify_all();
     }
     std::mutex slist_m_;

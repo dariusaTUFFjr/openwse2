@@ -38,6 +38,7 @@
 #include "wse/recomp/r0_inputs.h"
 #include "wse/recomp/r2_rig.h"
 #include "wse/recomp/runtime.h"
+#include "wse/recomp/script_telemetry.h"
 #include "wse/recomp/scripted_input.h"
 #include "wse/recomp/session_replay.h"
 #include "wse/recomp/shim_advapi.h"
@@ -8160,6 +8161,328 @@ int run_recomp_suite(const char* fixture_path) {
             (void)thr_test::call(s, "CloseHandle", {wargs.go_exit});
             (void)thr_test::call(s, "CloseHandle", {wargs.ev});
             thr.join_all();
+        }
+    }
+    // Runtime::override_function, ScriptTelemetry (trigger_burst + trigger_opcodes), and
+    // rglAsyncTaskPool::endBatch host spin-yield replacement.
+    {
+        // 1. Runtime::override_function updates find(), patch_external_calls(), and clears fast_map_.
+        {
+            static int orig_hits = 0;
+            static int hook_hits = 0;
+            orig_hits = 0;
+            hook_hits = 0;
+            auto orig_fn = [](CpuState*) { ++orig_hits; };
+            auto hook_fn = [](CpuState*) { ++hook_hits; };
+            int fast_sentinel = 0;
+            Runtime rt;
+            const FnRow rows[] = {{0x1401c62d0ULL, orig_fn}};
+            const FastFnRow frows[] = {{0x1401c62d0ULL, &fast_sentinel}};
+            rt.add_table(rows, 1);
+            rt.add_fast_table(frows, 1);
+            expect(rt.find_fast(0x1401c62d0ULL) == &fast_sentinel,
+                   "Runtime::override_function setup: fast_map_ holds entry before override");
+            const GuestFn prev = rt.override_function(0x1401c62d0ULL, hook_fn);
+            expect(prev == orig_fn && rt.find(0x1401c62d0ULL) == hook_fn &&
+                       rt.find_fast(0x1401c62d0ULL) == nullptr &&
+                       rt.override_function(0x140999999ULL, hook_fn) == nullptr,
+                   "Runtime::override_function replaces entry, clears fast_map_, and returns null for unknown VA");
+            GuestFn slots[1] = {nullptr};
+            void* fslots[1] = {nullptr};
+            const std::uint64_t vas[1] = {0x1401c62d0ULL};
+            expect(rt.patch_external_calls(slots, vas, 1) == 1U && slots[0] == hook_fn &&
+                       rt.patch_external_fast_calls(fslots, vas, 1) == 0U && fslots[0] == nullptr,
+                   "Runtime::override_function routes patch_external_calls to hook and leaves fast slot unpatched");
+            CpuState st{};
+            slots[0](&st);
+            expect(hook_hits == 1 && orig_hits == 0, "Runtime::override_function invokes hook without calling original");
+        }
+
+        // 2. ScriptTelemetry: mission template / trigger / interval / phase / block / self-time opcodes.
+        {
+            namespace sl = wse::recomp::script_layout;
+            // Synthetic guest memory layout matching WSE2 x64 structs:
+            //   rglString: +0x00 m_cursor (0), +0x08 m_buffer, +0x14 m_strLength
+            //   mbMissionTemplate (0x108 B): +0x00 m_id, +0xf0 m_triggers (mbTriggerManager)
+            std::vector<std::uint8_t> mission_buf(0x9b00, 0);
+            std::vector<std::uint8_t> tpl_buf(sl::kMissionTemplateSize * 2, 0);
+            std::vector<std::uint8_t> trigs_buf(sl::kTriggerSize * 2, 0);
+            std::vector<std::uint8_t> non_mission_tm(sl::kTriggerMgrSize, 0);
+            std::vector<std::uint8_t> standalone_blk(0x60, 0);
+
+            const char* tpl_name = "lead_charge";
+            const auto tpl_name_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(tpl_name));
+            const std::int32_t tpl_name_len = static_cast<std::int32_t>(std::strlen(tpl_name));
+            // Template #1 at tpl_buf + kMissionTemplateSize (leave +0x00 m_cursor = 0 to guard against offset bug)
+            std::uint8_t* tpl1 = tpl_buf.data() + sl::kMissionTemplateSize;
+            std::memcpy(tpl1 + sl::kMissionTemplateIdOff + sl::kRglStringLenOff, &tpl_name_len, 4);
+            std::memcpy(tpl1 + sl::kMissionTemplateIdOff + sl::kRglStringDataOff, &tpl_name_va, 8);
+
+            const std::int32_t active_tpl = 1;
+            std::memcpy(mission_buf.data() + sl::kMissionTemplateNoOff, &active_tpl, 4);
+            const std::int32_t num_trigs = 2;
+            const auto trigs_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(trigs_buf.data()));
+            std::memcpy(tpl1 + sl::kMissionTemplateTriggerMgrOff + sl::kTriggerMgrNumOff, &num_trigs, 4);
+            std::memcpy(tpl1 + sl::kMissionTemplateTriggerMgrOff + sl::kTriggerMgrPtrOff, &trigs_va, 8);
+            std::memcpy(non_mission_tm.data() + sl::kTriggerMgrNumOff, &num_trigs, 4);
+            std::memcpy(non_mission_tm.data() + sl::kTriggerMgrPtrOff, &trigs_va, 8);
+
+            // Trigger #1: interval=0.60f, consequences block at +0x70 with 12 stmts and name "conseq_ai"
+            const float iv = 0.60F;
+            std::memcpy(trigs_buf.data() + sl::kTriggerSize + sl::kTriggerCheckIntervalOff, &iv, 4);
+            const std::int32_t nstmts = 12;
+            const char* blk_name = "conseq_ai";
+            const auto blk_name_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(blk_name));
+            const std::int32_t blk_name_len = static_cast<std::int32_t>(std::strlen(blk_name));
+            std::uint8_t* conseq_blk = trigs_buf.data() + sl::kTriggerSize + sl::kTriggerConseqBlockOff;
+            std::memcpy(conseq_blk + sl::kBlockNumStmtsOff, &nstmts, 4);
+            std::memcpy(conseq_blk + sl::kBlockNameStrOff + sl::kRglStringLenOff, &blk_name_len, 4);
+            std::memcpy(conseq_blk + sl::kBlockNameStrOff + sl::kRglStringDataOff, &blk_name_va, 8);
+
+            const std::int32_t standalone_stmts = 4;
+            const char* sc_name = "script_ai_tick";
+            const auto sc_name_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(sc_name));
+            const std::int32_t sc_name_len = static_cast<std::int32_t>(std::strlen(sc_name));
+            std::memcpy(standalone_blk.data() + sl::kBlockNumStmtsOff, &standalone_stmts, 4);
+            std::memcpy(standalone_blk.data() + sl::kBlockNameStrOff + sl::kRglStringLenOff, &sc_name_len, 4);
+            std::memcpy(standalone_blk.data() + sl::kBlockNameStrOff + sl::kRglStringDataOff, &sc_name_va, 8);
+
+            std::uint64_t g_mission_slot = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mission_buf.data()));
+            std::uint64_t g_tpls_slot = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(tpl_buf.data()));
+
+            static ScriptTelemetry* s_tel = nullptr;
+            static std::uint64_t s_conseq_va = 0;
+            static std::uint32_t s_stmt_call_script = 1U;                         // op 1 (call_script)
+            static std::uint32_t s_stmt_leaf_a = 1700U | 0x40000000U;             // op 1700 with neg flag
+            static std::uint32_t s_stmt_leaf_b = 710U | 0x80000000U;              // op 710 with this_or_next flag
+            static std::uint64_t s_inner_blk_va = 0;
+
+            ScriptTelemetry tel;
+            tel.reset_for_test();
+            tel.g_mission_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&g_mission_slot));
+            tel.g_mission_templates_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&g_tpls_slot));
+            tel.burst_threshold_ms = 0.0;  // trigger immediately without long sleeps
+            tel.opcode_trace_cooldown_ns = 60'000'000'000ULL;
+            std::vector<std::string> logs;
+            tel.log_fn = [&](const std::string& line) { logs.push_back(line); };
+            s_tel = &tel;
+            s_conseq_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(conseq_blk));
+            s_inner_blk_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(standalone_blk.data()));
+
+            tel.orig_stmt_exec = [](CpuState* st) {
+                std::uint32_t raw = 0;
+                std::memcpy(&raw, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(st->gpr[1])), 4);
+                const std::uint32_t op = raw & sl::kStatementOpcodeMask;
+                if (op == 1U) {
+                    // Nested call_script -> runs inner block -> runs 2 leaf opcodes
+                    CpuState inner = *st;
+                    inner.gpr[1] = s_inner_blk_va;
+                    s_tel->on_block_execute(&inner);
+                } else if (op == 1700U) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                }
+            };
+            tel.orig_block_exec = [](CpuState* st) {
+                if (st->gpr[1] == s_conseq_va) {
+                    CpuState cs = *st;
+                    cs.gpr[1] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&s_stmt_call_script));
+                    s_tel->on_statement_execute(&cs);
+                } else {
+                    CpuState cs = *st;
+                    cs.gpr[1] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&s_stmt_leaf_a));
+                    s_tel->on_statement_execute(&cs);
+                    cs.gpr[1] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&s_stmt_leaf_b));
+                    s_tel->on_statement_execute(&cs);
+                }
+            };
+            tel.orig_trigger_mgr = [](CpuState* st) {
+                CpuState bs = *st;
+                bs.gpr[1] = s_conseq_va;
+                s_tel->on_block_execute(&bs);
+            };
+
+            CpuState st{};
+            st.gpr[1] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(tpl1 + sl::kMissionTemplateTriggerMgrOff));
+            // Run 1: exceeds burst threshold -> logs trigger_burst and arms one-shot opcode trace.
+            tel.on_trigger_manager_execute(&st);
+            // Run 2: runs armed opcode trace -> logs trigger_opcodes with self-time attribution.
+            tel.on_trigger_manager_execute(&st);
+            // Run 3: within 60 s cooldown -> logs trigger_burst only, does NOT re-trace opcodes.
+            tel.on_trigger_manager_execute(&st);
+            // Run 4: non-mission trigger manager (e.g. map/menu triggers) -> template=non_mission.
+            st.gpr[1] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(non_mission_tm.data()));
+            tel.on_trigger_manager_execute(&st);
+            // Run 5: standalone script call outside trigger manager -> trig=none interval=- phase=script.
+            st.gpr[1] = s_inner_blk_va;
+            tel.on_block_execute(&st);
+
+            expect(logs.size() == 5U, "ScriptTelemetry: emits burst, opcodes, cooldown burst, non_mission, and standalone lines");
+            if (logs.size() == 5U) {
+                expect(logs[0].find("trigger_burst: template=lead_charge trig=#1 interval=0.60s phase=conseq block=conseq_ai stmts=12") == 0,
+                       "ScriptTelemetry: trigger_burst formats template, trigger index, interval, phase, block, stmts");
+                expect(logs[1].find("trigger_opcodes: template=lead_charge trig=#1 interval=0.60s phase=conseq block=conseq_ai stmts=12") == 0 &&
+                           logs[1].find("ops=3 ") != std::string::npos &&
+                           logs[1].find("top=op1700(") != std::string::npos &&
+                           logs[1].find("op1(") != std::string::npos &&
+                           logs[1].find("op710(") != std::string::npos,
+                       "ScriptTelemetry: trigger_opcodes attributes self-time to op1700, strips flag bits, counts 3 ops");
+                expect(logs[2].find("trigger_burst: ") == 0,
+                       "ScriptTelemetry: cooldown suppresses back-to-back opcode traces");
+                expect(logs[3].find("trigger_burst: template=non_mission trig=#1 interval=0.60s phase=conseq block=conseq_ai") == 0,
+                       "ScriptTelemetry: non-mission trigger manager labels template=non_mission");
+                expect(logs[4].find("trigger_burst: template=lead_charge trig=none interval=- phase=script block=script_ai_tick stmts=4") == 0,
+                       "ScriptTelemetry: standalone script formats trig=none interval=- phase=script");
+            }
+            tel.reset_for_test();
+        }
+
+        // 3. rglAsyncTaskPool::endBatch host replacement + Kernel::try_acquire_now + ReleaseSemaphore notify_one.
+        {
+            namespace tb = wse::recomp::teb;
+            namespace kn = wse::recomp::kernel;
+            namespace sl = wse::recomp::script_layout;
+            std::vector<std::uint8_t> img(0x1000, 0);
+            img[0x3C] = 0x80;
+            PeImage pe;
+            pe.image_base = 0x140000000ULL;
+            pe.size_of_image = static_cast<std::uint32_t>(img.size());
+            Runtime rt;
+            std::vector<PeImport> named;
+            for (std::size_t i = 0; i < std::size(thr_test::kNames); ++i) {
+                named.push_back({thr_test::kSlotBase + 8 * i, "KERNEL32.dll", thr_test::kNames[i], 0});
+            }
+            rt.name_imports(named);
+            static std::atomic<int> task_sum{0};
+            task_sum.store(0, std::memory_order_relaxed);
+            constexpr std::uint64_t kTaskFnVa = 0x140260000ULL;
+            auto task_fn = [](CpuState* st) {
+                task_sum.fetch_add(static_cast<int>(st->gpr[1]), std::memory_order_relaxed);
+                win64_return(*st, 0);
+            };
+            const FnRow rows[] = {{kTaskFnVa, task_fn}};
+            rt.add_table(rows, 1);
+
+            std::string err;
+            tb::Process proc(rt, pe, img.data());
+            kn::Kernel kern(rt);
+            expect(proc.init(&err) && kern.install() >= 10, "endBatch test: kernel shims bind");
+            GuestStack stack(256 * 1024);
+            CpuState s;
+            stack.prepare(s);
+            rt.attach(s);
+            tb::GuestThread& main_thread = proc.create_thread(0, 0);
+            tb::Process::attach(s, main_thread);
+
+            // Seed all Win64 nonvolatile registers (rbx, rbp, rsi, rdi, r12-r15, xmm6-xmm15) to verify preservation.
+            const int nv_gprs[] = {3, 5, 6, 7, 12, 13, 14, 15};
+            for (int r : nv_gprs) s.gpr[r] = 0xA5A5000000000000ULL | static_cast<std::uint64_t>(r);
+            for (int x = 6; x < 16; ++x) {
+                const std::uint64_t lo = 0x1111000000000000ULL | static_cast<std::uint64_t>(x);
+                const std::uint64_t hi = 0x2222000000000000ULL | static_cast<std::uint64_t>(x);
+                std::memcpy(s.xmm[x], &lo, 8);
+                std::memcpy(s.xmm[x] + 8, &hi, 8);
+            }
+
+            // Create semaphore with count=0, max=16; release 1 twice to test notify_one + try_acquire_now.
+            const std::uint64_t sem = thr_test::call(s, "CreateSemaphoreA", {0, 0, 16, 0});
+            expect(sem != 0 && !kern.try_acquire_now(s, sem), "Kernel::try_acquire_now returns false on empty semaphore");
+
+            // Queue 4 tasks: 2 available in semaphore for endBatch to steal, 2 already claimed by an async worker.
+            std::array<std::uint64_t, 4> args{10, 20, 30, 40};
+            std::array<std::uint64_t, 4> fns{kTaskFnVa, kTaskFnVa, kTaskFnVa, kTaskFnVa};
+            std::vector<std::uint8_t> pool_mem(0x90, 0);
+            const auto pool_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pool_mem.data()));
+            const auto args_beg = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(args.data()));
+            const auto args_end = args_beg + args.size() * 8ULL;
+            const auto fns_beg = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(fns.data()));
+            const auto fns_end = fns_beg + fns.size() * 8ULL;
+            const std::int32_t total_tasks = 4;
+            const std::int32_t next_idx = 2;      // worker already claimed indices 0 and 1
+            const std::int32_t completed = 0;     // worker has not finished yet
+            const std::uint8_t in_batch = 1;
+            std::memcpy(pool_mem.data() + sl::kTaskPoolArgsBeginOff, &args_beg, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolArgsEndOff, &args_end, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolFnsBeginOff, &fns_beg, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolFnsEndOff, &fns_end, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolSemHandleOff, &sem, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolTotalOff, &total_tasks, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolNextIdxOff, &next_idx, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolCompletedOff, &completed, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolInBatchOff, &in_batch, 1);
+
+            // Release 2 tokens via ReleaseSemaphore(sem, 1) x 2 (matches addTask).
+            expect(thr_test::call(s, "ReleaseSemaphore", {sem, 1, 0}) == 1 &&
+                       thr_test::call(s, "ReleaseSemaphore", {sem, 1, 0}) == 1,
+                   "ReleaseSemaphore(1) increments semaphore count");
+
+            auto* completed_ptr = reinterpret_cast<std::int32_t*>(pool_mem.data() + sl::kTaskPoolCompletedOff);
+            std::thread worker([&]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                task_sum.fetch_add(static_cast<int>(args[0] + args[1]), std::memory_order_relaxed);
+                (void)detail::atomic_fetch_add_i32(completed_ptr, 2);
+            });
+
+            // Push guest return VA onto stack and run host endBatch replacement.
+            const std::uint64_t expected_ret = 0x140259999ULL;
+            s.gpr[4] -= 8;
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &expected_ret, 8);
+            run_async_task_pool_end_batch(s, rt, kern, pool_va);
+            worker.join();
+
+            bool nv_ok = true;
+            for (int r : nv_gprs) {
+                if (s.gpr[r] != (0xA5A5000000000000ULL | static_cast<std::uint64_t>(r))) nv_ok = false;
+            }
+            for (int x = 6; x < 16; ++x) {
+                std::uint64_t lo = 0, hi = 0;
+                std::memcpy(&lo, s.xmm[x], 8);
+                std::memcpy(&hi, s.xmm[x] + 8, 8);
+                if (lo != (0x1111000000000000ULL | static_cast<std::uint64_t>(x)) ||
+                    hi != (0x2222000000000000ULL | static_cast<std::uint64_t>(x))) {
+                    nv_ok = false;
+                }
+            }
+            std::uint8_t after_in_batch = 1;
+            std::uint64_t after_fns_end = 0;
+            std::uint64_t after_args_end = 0;
+            std::memcpy(&after_in_batch, pool_mem.data() + sl::kTaskPoolInBatchOff, 1);
+            std::memcpy(&after_fns_end, pool_mem.data() + sl::kTaskPoolFnsEndOff, 8);
+            std::memcpy(&after_args_end, pool_mem.data() + sl::kTaskPoolArgsEndOff, 8);
+            expect(task_sum.load() == 100 && after_in_batch == 0 && after_fns_end == fns_beg &&
+                       after_args_end == args_beg && s.rip == expected_ret && nv_ok && !kern.try_acquire_now(s, sem),
+                   "run_async_task_pool_end_batch steals tasks, waits for workers, preserves Win64 NV regs, and resets pool");
+
+            // Edge case: total_tasks == 0 empty batch returns immediately and clears in_batch.
+            const std::int32_t zero_i32 = 0;
+            const std::uint8_t one_u8 = 1;
+            std::memcpy(pool_mem.data() + sl::kTaskPoolTotalOff, &zero_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolNextIdxOff, &zero_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolCompletedOff, &zero_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolInBatchOff, &one_u8, 1);
+            const std::uint64_t ret_empty = 0x14025AAAAULL;
+            s.gpr[4] -= 8;
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &ret_empty, 8);
+            run_async_task_pool_end_batch(s, rt, kern, pool_va);
+            std::memcpy(&after_in_batch, pool_mem.data() + sl::kTaskPoolInBatchOff, 1);
+            expect(after_in_batch == 0 && s.rip == ret_empty,
+                   "run_async_task_pool_end_batch handles total_tasks == 0 cleanly");
+
+            // Edge case: negative / out-of-bounds idx breaks out of steal loop without crashing.
+            const std::int32_t neg_idx = -1;
+            std::memcpy(pool_mem.data() + sl::kTaskPoolArgsEndOff, &args_end, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolFnsEndOff, &fns_end, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolNextIdxOff, &neg_idx, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolTotalOff, &zero_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolCompletedOff, &zero_i32, 4);
+            (void)thr_test::call(s, "ReleaseSemaphore", {sem, 1, 0});
+            const std::uint64_t ret_oob = 0x14025BBBBULL;
+            s.gpr[4] -= 8;
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &ret_oob, 8);
+            run_async_task_pool_end_batch(s, rt, kern, pool_va);
+            expect(task_sum.load() == 100 && s.rip == ret_oob,
+                   "run_async_task_pool_end_batch safely ignores negative/out-of-bounds task index");
+
+            (void)thr_test::call(s, "CloseHandle", {sem});
         }
     }
     if (g_failures == 0) {

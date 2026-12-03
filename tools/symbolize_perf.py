@@ -562,6 +562,39 @@ def run_text_mode(text_path: str, symmap: SymMap, pdb: PdbResolver) -> None:
             sys.stdout.write(pat.sub(repl, line))
 
 
+def load_pgo_file(path: str) -> Counter[int]:
+    counts: Counter[int] = Counter()
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split()
+            if len(parts) < 2:
+                continue
+            try:
+                va = int(parts[0], 16)
+                cnt = int(parts[1], 10)
+            except ValueError:
+                continue
+            if va != 0 and cnt > 0:
+                counts[va] += cnt
+    return counts
+
+
+def write_pgo_file(path: str, counts: Counter[int]) -> Tuple[int, int]:
+    items = sorted(((va, cnt) for va, cnt in counts.items() if va != 0 and cnt > 0), key=lambda x: (-x[1], x[0]))
+    total = sum(cnt for _, cnt in items)
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# wse_pgo v1 samples={total} functions={len(items)}\n")
+        for va, cnt in items:
+            f.write(f"0x{va:x} {cnt}\n")
+    return total, len(items)
+
+
 def run_perf_mode(args: argparse.Namespace) -> int:
     symmap = SymMap.load(args.symmap) if args.symmap else None
     pdb = PdbResolver(args.exe, args.pdb_dir, args.pdb_json)
@@ -577,6 +610,24 @@ def run_perf_mode(args: argparse.Namespace) -> int:
     if symmap is not None and symmap.pid is not None and symmap.pid != main_pid:
         print(f"WARNING: symmap pid={symmap.pid} differs from perf.data pid={main_pid} "
               "(ASLR bases will not match unless both came from the same run!)")
+
+    if args.write_pgo:
+        if symmap is None:
+            print("ERROR: --write-pgo requires --symmap.")
+            return 1
+        pgo_counts: Counter[int] = Counter()
+        if args.merge_pgo:
+            pgo_counts.update(load_pgo_file(args.merge_pgo))
+        added = 0
+        for s in perf.samples:
+            if s.pid != main_pid:
+                continue
+            fn = symmap.lookup_fn(s.ip)
+            if fn is not None and fn.tag == "exe" and fn.va != 0:
+                pgo_counts[fn.va] += 1
+                added += 1
+        total_pgo, fn_pgo = write_pgo_file(args.write_pgo, pgo_counts)
+        print(f"Wrote PGO profile -> {args.write_pgo} ({total_pgo} samples, {fn_pgo} functions; +{added} from perf.data)")
 
     mmaps = perf.mmaps_by_pid.get(main_pid, [])
     mmap_starts = [m[0] for m in mmaps]
@@ -781,6 +832,20 @@ def run_self_test() -> int:
         assert c1 == "translated" and "0x140123400" in l1 and "tick" in l1, l1
         assert c2 == "translated" and "exe_w10.so+0x8010" in l2, l2
         assert c3 == "native" and l3 == "libwse_r0.so!my_native_fn", l3
+
+        # Verify PGO export and merge round-trip.
+        base_pgo = os.path.join(td, "base_pgo.txt")
+        out_pgo = os.path.join(td, "merged_pgo.txt")
+        write_pgo_file(base_pgo, Counter({0x140123400: 10, 0x140123800: 5}))
+        pgo_c = load_pgo_file(base_pgo)
+        for s in perf.samples:
+            fn = sm.lookup_fn(s.ip)
+            if fn is not None and fn.tag == "exe":
+                pgo_c[fn.va] += 1
+        tot, nfn = write_pgo_file(out_pgo, pgo_c)
+        assert tot == 16 and nfn == 2, (tot, nfn)
+        reloaded = load_pgo_file(out_pgo)
+        assert reloaded[0x140123400] == 10 and reloaded[0x140123800] == 6, reloaded
     print("symbolize_perf self-test: PASS")
     return 0
 
@@ -798,6 +863,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--comm", help="Target thread name (e.g. wse-r5a-vulkan)")
     ap.add_argument("--top", type=int, default=30, help="Number of top functions to show")
     ap.add_argument("--burst-ms", type=int, default=50, help="Window size in ms for burst vs steady diff (0=off)")
+    ap.add_argument("--write-pgo", help="Write wse_pgo v1 guest-VA profile from perf.data samples")
+    ap.add_argument("--merge-pgo", help="Existing wse_pgo v1 profile to merge into --write-pgo")
     ap.add_argument("--self-test", action="store_true", help="Run built-in unit self-test")
     args = ap.parse_args(argv)
 
