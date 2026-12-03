@@ -78,7 +78,7 @@ inline constexpr std::uint64_t kBlockSize = 0x60;
 
 inline constexpr std::uint32_t kStatementOpcodeMask = 0x3FFFFFFFU;
 
-// Verified against `rglAsyncTaskPool::endBatch` (0x140258040) and `AsyncTaskThread` (0x140257c90).
+// Verified against `rglAsyncTaskPool::endBatch` and `AsyncTaskThread` disassembly (resolved by PDB name).
 inline constexpr std::uint64_t kTaskPoolArgsBeginOff = 0x18;
 inline constexpr std::uint64_t kTaskPoolArgsEndOff = 0x20;
 inline constexpr std::uint64_t kTaskPoolFnsBeginOff = 0x30;
@@ -591,7 +591,7 @@ inline std::int32_t atomic_load_acquire_i32(const std::int32_t* p) noexcept {
 
 }  // namespace detail
 
-// Host replacement for `rglAsyncTaskPool::endBatch` (`0x140258040` in WSE2 x64).
+// Host replacement for `rglAsyncTaskPool::endBatch` (resolved by PDB name `?endBatch@rglAsyncTaskPool@@QEAAXXZ`).
 // Matches the exact guest state machine:
 //   1. Steals queued tasks while `try_acquire_now(sem)` succeeds, calling `fns[idx](args[idx])`
 //      and atomically incrementing `completed`.
