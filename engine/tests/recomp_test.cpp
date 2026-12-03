@@ -6431,6 +6431,137 @@ void test_d3d9_backend_and_preshader() {
                "d3d9 effect instance: CommitChanges packs only changed parameters; BeginPass packs all");
     }
 
+    // 3a. Dirty-range set_matrix_transpose, unchanged-value skip, and D3d9DrawState generation tracking.
+    {
+        wse::recomp::fx::Effect eff;
+        {
+            wse::recomp::fx::Parameter p{};
+            p.type.cls = wse::recomp::fx::ParamClass::matrix_columns;
+            p.type.type = wse::recomp::fx::kFloat;
+            p.type.rows = 4;
+            p.type.columns = 4;
+            p.type.elements = 4;
+            p.type.name = "matWorldArray";
+            p.value.assign(4U * 64U, 0);
+            eff.parameters.push_back(std::move(p));
+        }
+        {
+            wse::recomp::fx::Parameter p{};
+            p.type.cls = wse::recomp::fx::ParamClass::vector;
+            p.type.type = wse::recomp::fx::kFloat;
+            p.type.rows = 1;
+            p.type.columns = 4;
+            p.type.name = "vTint";
+            p.value.assign(16U, 0);
+            eff.parameters.push_back(std::move(p));
+        }
+        std::vector<std::uint8_t> ctab(28 + 40 + 40 + 32, 0);
+        auto p32 = [&](std::size_t off, std::uint32_t v) { std::memcpy(ctab.data() + off, &v, 4); };
+        auto p16 = [&](std::size_t off, std::uint16_t v) { std::memcpy(ctab.data() + off, &v, 2); };
+        p32(0, 28);
+        p32(12, 2);
+        p32(16, 28);
+        // Entry 0: matWorldArray -> c0..c15 (4x4x4 col-major)
+        p32(28, 108);
+        p16(32, 2);
+        p16(34, 0);
+        p16(36, 16);
+        p32(40, 68);
+        // Entry 1: vTint -> c20 (1x4 vector)
+        p32(48, 124);
+        p16(52, 2);
+        p16(54, 20);
+        p16(56, 1);
+        p32(60, 88);
+        // Type 0 (matWorldArray) at 68, Type 1 (vTint) at 88
+        p16(68, 3); p16(70, 3); p16(72, 4); p16(74, 4); p16(76, 4);
+        p16(88, 1); p16(90, 3); p16(92, 1); p16(94, 4); p16(96, 1);
+        std::memcpy(ctab.data() + 108, "matWorldArray", 14);
+        std::memcpy(ctab.data() + 124, "vTint", 6);
+        std::vector<std::uint32_t> vs = {0xFFFE0200U};
+        std::vector<std::uint8_t> cbuf(4 + ctab.size(), 0);
+        std::memcpy(cbuf.data(), "CTAB", 4);
+        std::memcpy(cbuf.data() + 4, ctab.data(), ctab.size());
+        while (cbuf.size() % 4 != 0) cbuf.push_back(0);
+        vs.push_back(0xFFFEU | (static_cast<std::uint32_t>(cbuf.size() / 4) << 16));
+        for (std::size_t k = 0; k < cbuf.size(); k += 4) {
+            std::uint32_t w = 0;
+            std::memcpy(&w, cbuf.data() + k, 4);
+            vs.push_back(w);
+        }
+        vs.push_back(0x0000FFFFU);
+        std::vector<std::uint8_t> vs_bytes(vs.size() * 4);
+        std::memcpy(vs_bytes.data(), vs.data(), vs_bytes.size());
+        wse::recomp::fx::Object obj{};
+        obj.id = 1;
+        obj.data = std::move(vs_bytes);
+        eff.objects.push_back(std::move(obj));
+        wse::recomp::fx::Technique tech{};
+        tech.name = "t_skin";
+        wse::recomp::fx::Pass pass{};
+        pass.name = "p0";
+        wse::recomp::fx::State st_vs{};
+        st_vs.operation = 146;
+        st_vs.value.resize(4);
+        const std::uint32_t obj1 = 1;
+        std::memcpy(st_vs.value.data(), &obj1, 4);
+        pass.states.push_back(std::move(st_vs));
+        tech.passes.push_back(std::move(pass));
+        eff.techniques.push_back(std::move(tech));
+
+        MockBackend mock;
+        std::uint64_t next_sh = 200;
+        D3d9EffectInstance inst;
+        inst.init(std::move(eff), mock, next_sh);
+        inst.current_tech = 0;
+        inst.current_pass = 0;
+        inst.in_pass = true;
+
+        D3d9DrawState ds;
+        ds.vs_const_gen = 1U;
+        ds.ps_const_gen = 1U;
+        ds.sampler_gen = 1U;
+        ds.pipeline_gen = 1U;
+        const float tint[4] = {0.25F, 0.5F, 0.75F, 1.0F};
+        inst.set_param_bytes(1, tint, 16);
+        inst.commit(ds);
+        const std::uint64_t vs_g0 = ds.vs_const_gen;
+        const std::uint64_t ps_g0 = ds.ps_const_gen;
+        const std::uint64_t pip_g0 = ds.pipeline_gen;
+        expect(vs_g0 == 2U && ps_g0 == 1U && pip_g0 == 2U && std::fabs(ds.vs_const.c[20 * 4 + 2] - 0.75F) < 1e-5F,
+               "d3d9 effect instance: tracked commit bumps vs_const_gen and pipeline_gen");
+
+        // Writing the exact same vTint value must not dirty or bump vs_const_gen.
+        inst.set_param_bytes(1, tint, 16);
+        inst.commit_changes(ds);
+        expect(ds.vs_const_gen == vs_g0, "d3d9 effect instance: unchanged small param skips dirty mark and gen bump");
+
+        // Partial update of bone 1 only via set_matrix_transpose at offset 64: bone 0 sentinel stays untouched!
+        ds.vs_const.c[0] = 777.0F;
+        float bone1[16] = {1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  3.0F, 4.0F, 5.0F, 1.0F};
+        inst.set_matrix_transpose(0, bone1, 1U, 64U);
+        inst.commit_changes(ds);
+        const bool bone0_untouched = std::fabs(ds.vs_const.c[0] - 777.0F) < 1e-5F;
+        // Row 3 of bone1 (3, 4, 5, 1) lands in register c7 = (1*4 + 3) = index 7*4 = 28.
+        const bool bone1_packed = std::fabs(ds.vs_const.c[28] - 3.0F) < 1e-5F &&
+                                  std::fabs(ds.vs_const.c[29] - 4.0F) < 1e-5F &&
+                                  std::fabs(ds.vs_const.c[30] - 5.0F) < 1e-5F;
+        expect(bone0_untouched && bone1_packed && ds.vs_const_gen == vs_g0 + 1U && ds.ps_const_gen == ps_g0,
+               "d3d9 effect instance: dirty-range set_matrix_transpose packs only touched bone element");
+
+        // Partial update of bones 2 and 3 together via set_matrix_transpose(count=2, offset=128).
+        float bones23[32] = {};
+        bones23[12] = 11.0F; bones23[15] = 1.0F;
+        bones23[16 + 12] = 22.0F; bones23[16 + 15] = 1.0F;
+        inst.set_matrix_transpose(0, bones23, 2U, 128U);
+        inst.commit_changes(ds);
+        expect(std::fabs(ds.vs_const.c[0] - 777.0F) < 1e-5F &&
+                   std::fabs(ds.vs_const.c[11 * 4] - 11.0F) < 1e-5F &&
+                   std::fabs(ds.vs_const.c[15 * 4] - 22.0F) < 1e-5F &&
+                   ds.vs_const_gen == vs_g0 + 2U,
+               "d3d9 effect instance: dirty-range set_matrix_transpose array packs elements [2,4)");
+    }
+
     // 3b. D3DX_SKIP_DDS_MIP_LEVELS in the MipFilter argument (WSE2 asks for 7 for an on-demand
     // texture's stand-in): the texture is the file without its top levels, the backend gets that
     // file, and pSrcInfo still describes the file as it is.

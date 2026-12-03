@@ -4163,6 +4163,60 @@ void test_r5a_vulkan_d3d9_backend() {
                                    rgba.size() == 64U * 64U * 4U &&
                                    near(rgba[mid], 220, 12) && near(rgba[mid + 1], 40, 12) && near(rgba[mid + 2], 20, 12);
                 expect(ok_up, "RT mipmap generation (system): upload_texture_level(0) + generate_mipmaps populates 1x1 tail mip");
+
+                // 4. Mipgen telemetry & per-frame present timing fields.
+                const auto ds_mip = bk.draw_stats();
+                const auto ft_mip = bk.last_frame_timings();
+                expect(ds_mip.mip_gens == 3U && ds_mip.mip_gen_gpu_ms >= 0.0 && ft_mip.last_present_ms >= 0.0,
+                       "RT mipmap generation (system): DrawStats::mip_gens counts all 3 mipgens and FrameTimings::last_present_ms is populated");
+
+                // 5. Tracked generation-counter fast paths (vs_const_gen, ps_const_gen, sampler_gen,
+                //    pipeline_gen, stream_mask): consecutive draws reuse unchanged UBO/pipeline/samplers
+                //    while still picking up texture swaps, sampler bumps, and RS/pipeline bumps.
+                D3d9DrawState tst = st;
+                tst.vs_const_gen = 1U;
+                tst.ps_const_gen = 1U;
+                tst.sampler_gen = 1U;
+                tst.pipeline_gen = 1U;
+                tst.stream_mask = 1U;
+                tst.textures[0] = 10;  // green
+                bk.clear(tst, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);
+                const bool tr_green = bk.present(&rgba, &rw, &rh) &&
+                                      near(rgba[mid], 0, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 40, 12);
+
+                // Swap texture only (same sampler_gen / pipeline_gen / ps_const_gen) -> blue, and PS UBO reused within frame.
+                const std::uint64_t ps_reused_before = bk.draw_stats().ubo_reused_ps;
+                tst.textures[0] = 12;  // blue
+                bk.clear(tst, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);
+                tst.textures[0] = 12;
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);  // second draw in same frame: PS UBO + pipeline + sampler all fast-hit
+                const bool tr_blue = bk.present(&rgba, &rw, &rh) &&
+                                     near(rgba[mid], 20, 12) && near(rgba[mid + 1], 60, 12) && near(rgba[mid + 2], 220, 12);
+                const bool tr_reused = bk.draw_stats().ubo_reused_ps > ps_reused_before;
+
+                // Pipeline gen bump (color write mask = red channel only) over black with green texture -> stays black.
+                tst.textures[0] = 10;  // green (R=0, G=220, B=40)
+                tst.rs[168] = 0x1U;    // D3DCOLORWRITEENABLE_RED only
+                tst.pipeline_gen = 2U;
+                bk.clear(tst, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);
+                const bool tr_masked = bk.present(&rgba, &rw, &rh) &&
+                                       near(rgba[mid], 0, 12) && near(rgba[mid + 1], 0, 12) && near(rgba[mid + 2], 0, 12);
+
+                // Restore full write mask and bump pipeline_gen + sampler_gen -> red texture renders red.
+                tst.rs[168] = 0xFU;
+                tst.pipeline_gen = 3U;
+                tst.samplers[0].min_filter = 2U;  // linear
+                tst.sampler_gen = 2U;
+                tst.textures[0] = 14;  // red
+                bk.clear(tst, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);
+                const bool tr_red = bk.present(&rgba, &rw, &rh) &&
+                                    near(rgba[mid], 220, 12) && near(rgba[mid + 1], 40, 12) && near(rgba[mid + 2], 20, 12);
+                expect(tr_green && tr_blue && tr_reused && tr_masked && tr_red,
+                       "tracked D3d9DrawState gen fast paths (system): texture swap, PS UBO reuse, pipeline_gen and sampler_gen invalidation");
             }
         }
     }

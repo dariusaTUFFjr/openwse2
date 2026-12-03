@@ -53,24 +53,34 @@
 
 namespace wse::recomp::shim {
 
-// Nanoseconds for the per-call D3D9 timing ("d3d top:", d3d_ms). Every D3D9 call reads it four
-// times; through clock_gettime that was 6.4% of the DirectX thread in a battle (simpleperf,
-// 2026-12-01). On ARM64 it reads the virtual counter directly, the source clock_gettime uses.
-inline std::uint64_t shim_clock_ns() noexcept {
+// Raw clock ticks for the per-call D3D9 timing ("d3d top:", d3d_ms). On ARM64 this reads the
+// virtual counter directly without float multiplies on every call; ticks are converted to
+// nanoseconds only when `shim_ns()` / `method_totals()` are queried.
+inline std::uint64_t shim_clock_ticks() noexcept {
+#if defined(__aarch64__)
+    std::uint64_t t = 0;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return t;
+#else
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+
+inline std::uint64_t shim_ticks_to_ns(std::uint64_t ticks) noexcept {
 #if defined(__aarch64__)
     static const double ns_per_tick = [] {
         std::uint64_t f = 0;
         asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
         return f != 0 ? 1e9 / static_cast<double>(f) : 1.0;
     }();
-    std::uint64_t t = 0;
-    asm volatile("mrs %0, cntvct_el0" : "=r"(t));
-    return static_cast<std::uint64_t>(static_cast<double>(t) * ns_per_tick);
+    return static_cast<std::uint64_t>(static_cast<double>(ticks) * ns_per_tick);
 #else
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    return ticks;
 #endif
 }
+
+inline std::uint64_t shim_clock_ns() noexcept { return shim_ticks_to_ns(shim_clock_ticks()); }
 
 inline constexpr std::uint32_t kD3dOk = 0, kD3dErrInvalidCall = 0x8876086CU, kD3dErrNotAvailable = 0x8876086AU,
                                kENoInterface = 0x80004002U, kD3dxErrInvalidData = 0x88760B59U;
@@ -126,7 +136,9 @@ public:
     [[nodiscard]] std::uint64_t com_calls() const noexcept { return com_calls_.load(std::memory_order_relaxed); }
     // Wall time spent inside the D3D9 / D3DX / DINPUT8 shims so far (the backend's draw calls
     // included), for the report's per-frame split of the game thread's time.
-    [[nodiscard]] std::uint64_t shim_ns() const noexcept { return shim_ns_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t shim_ns() const noexcept {
+        return shim_ticks_to_ns(shim_ticks_.load(std::memory_order_relaxed));
+    }
     // Totals per method (`Iface::Method` or `d3dx9_43.dll!Function`) so far: time inside it and
     // calls, for the report's "d3d top:" line.
     struct MethodTotal {
@@ -149,7 +161,8 @@ public:
         const std::lock_guard<std::mutex> lock(stats_m_);
         out.reserve(stats_.size());
         for (const MethodStat& st : stats_) {
-            out.push_back({st.name, st.ns.load(std::memory_order_relaxed), st.calls.load(std::memory_order_relaxed)});
+            out.push_back({st.name, shim_ticks_to_ns(st.ticks.load(std::memory_order_relaxed)),
+                           st.calls.load(std::memory_order_relaxed)});
         }
         return out;
     }
@@ -192,8 +205,9 @@ public:
         const auto it = objs_.find(effect);
         if (it == objs_.end() || !it->second->fx) return {};
         const EffectState& st = *it->second->fx;
+        const auto& vals = st.inst ? st.inst->values : st.values;
         for (std::size_t i = 0; i < st.effect.parameters.size(); ++i) {
-            if (st.effect.parameters[i].type.name == name) return st.values[i];
+            if (st.effect.parameters[i].type.name == name) return vals[i];
         }
         return {};
     }
@@ -212,10 +226,12 @@ public:
         std::size_t n = 0;
         using crt_detail::put;
         n += rt_.set_import("d3d9.dll", "Direct3DCreate9", [this](CpuState& s) {
+            const TimeInto timed{nullptr, &shim_ticks_};
             captured("d3d9.dll", "Direct3DCreate9", s, nullptr, 0, false, [&] { win64_return(s, create(Kind::d3d)); });
         });
         // DirectInput8Create(hinst, dwVersion, riidltf, ppvOut, punkOuter)
         n += rt_.set_import("DINPUT8.dll", "DirectInput8Create", [this](CpuState& s) {
+            const TimeInto timed{nullptr, &shim_ticks_};
             captured("DINPUT8.dll", "DirectInput8Create", s, nullptr, 0, false, [&] { direct_input_create(s); });
         });
         return install_d3dx(n);
@@ -244,7 +260,7 @@ private:
         auto dx = [&](const char* name, Runtime::ImportShim shim) {
             MethodStat* stat = stat_for(std::string("d3dx9_43.dll!") + name);
             n += rt_.set_import("d3dx9_43.dll", name, [this, nm = std::string(name), shim, stat](CpuState& s) {
-                const TimeInto timed{stat};
+                const TimeInto timed{stat, &shim_ticks_};
                 captured("d3dx9_43.dll", nm, s, nullptr, 0, false, [&] { shim(s); });
             });
         };
@@ -375,6 +391,7 @@ private:
         std::uint32_t current = 0;  // the technique SetTechnique chose
         std::unique_ptr<D3d9EffectInstance> inst;  // live backend binder (when `backend != nullptr`)
     };
+    struct DeviceState;
     struct Obj {
         Kind kind = Kind::d3d;
         int variant = 0;  // DirectInput: 0 = A, 1 = W
@@ -390,6 +407,7 @@ private:
         std::uint32_t lock_offset = 0, lock_size = 0, lock_flags = 0;  // active VB/IB Lock range
         bool locked = false;       // true between a successful Lock and its matching Unlock
         bool lock_direct = false;  // true when Lock handed out a backend-mapped GPU pointer directly
+        DeviceState* dev_state = nullptr;  // direct pointer to owning DeviceState (avoids map lookup on hot COM calls)
         std::shared_ptr<EffectState> fx;  // an effect read from a compiled fx_2_0 file
     };
     struct Image {
@@ -598,11 +616,6 @@ private:
     template <typename Run>
     void captured(const std::string& iface, const std::string& method, CpuState& s, Obj* o, std::uint64_t self, bool com_method,
                   Run&& run) {
-        struct AddTime {
-            std::atomic<std::uint64_t>& out;
-            std::uint64_t t0;
-            ~AddTime() { out.fetch_add(shim_clock_ns() - t0, std::memory_order_relaxed); }
-        } add_time{shim_ns_, shim_clock_ns()};
         if (!on_call) {
             run();
             return;
@@ -670,16 +683,20 @@ private:
     // from that element on.
     static void set_value(EffectState& st, long i, std::uint32_t el, const void* src, std::size_t n) {
         if (i < 0 || src == nullptr) return;
-        std::vector<std::uint8_t>& v = st.values[static_cast<std::size_t>(i)];
         const std::size_t offset = element_offset(st, i, el);
+        if (st.inst) {
+            st.inst->set_param_bytes(static_cast<int>(i), src, n, offset);
+            return;
+        }
+        std::vector<std::uint8_t>& v = st.values[static_cast<std::size_t>(i)];
         if (offset >= v.size() && !v.empty()) return;
         const std::size_t count = v.empty() ? 0 : std::min(n, v.size() - offset);
         if (count != 0) std::memcpy(v.data() + offset, src, count);  // samplers have no plain value
-        if (st.inst) st.inst->set_param_bytes(static_cast<int>(i), src, n, offset);
     }
     static std::size_t element_offset(const EffectState& st, long i, std::uint32_t el) {
         if (el == 0) return 0;
-        const std::size_t whole = st.values[static_cast<std::size_t>(i)].size();
+        const auto& vals = st.inst ? st.inst->values : st.values;
+        const std::size_t whole = vals[static_cast<std::size_t>(i)].size();
         const std::uint32_t n = st.effect.parameters[static_cast<std::size_t>(i)].type.count();
         return n == 0 ? whole : (whole / n) * (el - 1U);
     }
@@ -827,7 +844,13 @@ private:
             o->sizes.push_back(desc.size);
         }
         o->memory.resize(o->sizes.size());
-        if (kind == Kind::device) devices_[addr] = std::make_unique<DeviceState>();
+        if (kind == Kind::device) {
+            auto ds = std::make_unique<DeviceState>();
+            o->dev_state = ds.get();
+            devices_[addr] = std::move(ds);
+        } else if (parent != 0) {
+            if (Obj* po = obj(parent); po != nullptr) o->dev_state = po->dev_state;
+        }
         const std::lock_guard<std::mutex> lock(m_);
         blocks_.push_back(std::move(mem));
         index_.insert(addr, o.get());
@@ -894,11 +917,18 @@ private:
         switch (op.kind) {
         case SbOpKind::rs:
             st.render[op.a] = op.b;
-            if (op.a < st.draw.rs.size()) st.draw.rs[op.a] = op.b;
+            if (op.a < st.draw.rs.size() && st.draw.rs[op.a] != op.b) {
+                st.draw.rs[op.a] = op.b;
+                if (op.a != 24U && op.a != 174U && op.a != 193U && st.draw.pipeline_gen != 0U) {
+                    ++st.draw.pipeline_gen;
+                }
+            }
             break;
         case SbOpKind::sampler:
             st.sampler[op.a * 64U + op.b] = op.c;
-            if (op.a < st.draw.samplers.size()) st.draw.samplers[op.a].set(op.b, op.c);
+            if (op.a < st.draw.samplers.size() && st.draw.samplers[op.a].set(op.b, op.c)) {
+                if (st.draw.sampler_gen != 0U) ++st.draw.sampler_gen;
+            }
             break;
         case SbOpKind::texture:
             st.textures[op.a] = op.obj;
@@ -906,15 +936,24 @@ private:
             break;
         case SbOpKind::decl:
             st.decl = op.obj;
-            st.draw.decl = op.obj;
+            if (st.draw.decl != op.obj) {
+                st.draw.decl = op.obj;
+                if (st.draw.pipeline_gen != 0U) ++st.draw.pipeline_gen;
+            }
             break;
         case SbOpKind::vs:
             st.vs = op.obj;
-            st.draw.vs = op.obj;
+            if (st.draw.vs != op.obj) {
+                st.draw.vs = op.obj;
+                if (st.draw.pipeline_gen != 0U) ++st.draw.pipeline_gen;
+            }
             break;
         case SbOpKind::ps:
             st.ps = op.obj;
-            st.draw.ps = op.obj;
+            if (st.draw.ps != op.obj) {
+                st.draw.ps = op.obj;
+                if (st.draw.pipeline_gen != 0U) ++st.draw.pipeline_gen;
+            }
             break;
         case SbOpKind::indices:
             st.indices = op.obj;
@@ -923,13 +962,24 @@ private:
         case SbOpKind::stream:
             st.streams[op.a] = {op.obj, op.b, op.c};
             if (op.a < st.draw.streams.size()) {
-                st.draw.streams[op.a].buffer = op.obj;
-                st.draw.streams[op.a].offset = op.b;
-                st.draw.streams[op.a].stride = op.c;
+                D3d9StreamBinding& sb = st.draw.streams[op.a];
+                const bool present_changed = (sb.buffer != 0U) != (op.obj != 0U);
+                const bool stride_changed = sb.stride != op.c;
+                sb.buffer = op.obj;
+                sb.offset = op.b;
+                sb.stride = op.c;
+                if (op.obj != 0U) st.draw.stream_mask |= static_cast<std::uint16_t>(1U << op.a);
+                else st.draw.stream_mask &= static_cast<std::uint16_t>(~(1U << op.a));
+                if ((present_changed || stride_changed) && st.draw.pipeline_gen != 0U) {
+                    ++st.draw.pipeline_gen;
+                }
             }
             break;
         case SbOpKind::stream_freq:
-            if (op.a < st.draw.streams.size()) st.draw.streams[op.a].freq = op.b;
+            if (op.a < st.draw.streams.size() && st.draw.streams[op.a].freq != op.b) {
+                st.draw.streams[op.a].freq = op.b;
+                if (st.draw.pipeline_gen != 0U) ++st.draw.pipeline_gen;
+            }
             break;
         }
     }
@@ -967,7 +1017,16 @@ private:
         st.viewport = {0, 0, d.width, d.height, 0, 0};
         std::memcpy(&st.viewport[4], zr, 8);
         st.scissor = {0, 0, static_cast<std::int32_t>(d.width), static_cast<std::int32_t>(d.height)};
+        const std::uint64_t next_vs_gen = st.draw.vs_const_gen + 1U;
+        const std::uint64_t next_ps_gen = st.draw.ps_const_gen + 1U;
+        const std::uint64_t next_smp_gen = st.draw.sampler_gen + 1U;
+        const std::uint64_t next_pip_gen = st.draw.pipeline_gen + 1U;
         st.draw.reset_defaults();
+        st.draw.vs_const_gen = next_vs_gen;
+        st.draw.ps_const_gen = next_ps_gen;
+        st.draw.sampler_gen = next_smp_gen;
+        st.draw.pipeline_gen = next_pip_gen;
+        st.draw.stream_mask = 0U;
         st.draw.viewport = {0, 0, d.width, d.height, 0.0F, 1.0F};
         st.draw.scissor = {0, 0, static_cast<std::int32_t>(d.width), static_cast<std::int32_t>(d.height)};
         if (backend != nullptr) {
@@ -1202,7 +1261,7 @@ private:
             }
             MethodStat* stat = stat_for(full);
             rt_.add_callable(va, [this, m, iname = std::string(iface.name), name, stat](CpuState& s) {
-                const TimeInto timed{stat};
+                const TimeInto timed{stat, &shim_ticks_};
                 com_calls_.fetch_add(1U, std::memory_order_relaxed);
                 const std::uint64_t self = s.gpr[1];
                 Obj* o = obj(self);
@@ -1335,11 +1394,11 @@ private:
     D3d9Config cfg_;
     mutable std::mutex m_;
     std::atomic<std::uint64_t> com_calls_{0};
-    std::atomic<std::uint64_t> shim_ns_{0};
+    std::atomic<std::uint64_t> shim_ticks_{0};
     std::atomic<std::uint64_t> unlock_bytes_{0}, unlock_whole_{0}, unlock_discard_{0}, unlock_nooverwrite_{0}, unlock_direct_{0};
     struct MethodStat {
         std::string name;
-        std::atomic<std::uint64_t> ns{0}, calls{0};
+        std::atomic<std::uint64_t> ticks{0}, calls{0};
         explicit MethodStat(std::string n) : name(std::move(n)) {}
     };
     mutable std::mutex stats_m_;
@@ -1350,10 +1409,15 @@ private:
     }
     struct TimeInto {
         MethodStat* st;
-        std::uint64_t t0 = shim_clock_ns();
+        std::atomic<std::uint64_t>* total;
+        std::uint64_t t0 = shim_clock_ticks();
         ~TimeInto() {
-            st->ns.fetch_add(shim_clock_ns() - t0, std::memory_order_relaxed);
-            st->calls.fetch_add(1U, std::memory_order_relaxed);
+            const std::uint64_t dt = shim_clock_ticks() - t0;
+            if (st != nullptr) {
+                st->ticks.fetch_add(dt, std::memory_order_relaxed);
+                st->calls.fetch_add(1U, std::memory_order_relaxed);
+            }
+            if (total != nullptr) total->fetch_add(dt, std::memory_order_relaxed);
         }
     };
     std::map<int, Table> tables_;
@@ -1727,9 +1791,9 @@ inline void D3d9::build_vtables() {
              put_ref(*this, win64_arg(s, 1), ds);
              ret(s, ds != 0 ? 0 : kD3dErrNotAvailable);
          }},
-        {"SetRenderTarget", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetRenderTarget");
-             DeviceState* st = dev(self);
+        {"SetRenderTarget", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetRenderTarget"); }
+             DeviceState* st = o.dev_state;
              if (win64_arg(s, 1) == 0) {
                  const std::uint64_t surf = win64_arg(s, 2);
                  if (surf == 0) return ret(s, kD3dErrInvalidCall);  // render target 0 cannot be NULL
@@ -1746,56 +1810,56 @@ inline void D3d9::build_vtables() {
              }
              ret(s, 0);
          }},
-        {"SetDepthStencilSurface", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetDepthStencilSurface");
-             DeviceState* st = dev(self);
+        {"SetDepthStencilSurface", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetDepthStencilSurface"); }
+             DeviceState* st = o.dev_state;
              const std::uint64_t surf = win64_arg(s, 1);
              st->draw.depth_stencil = surf == 0 ? kNoDepthStencil : (surf == st->depth) ? 0 : surf;
              ret(s, 0);
          }},
-        {"SetRenderState", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::rs, static_cast<std::uint32_t>(win64_arg(s, 1)),
-                                                 static_cast<std::uint32_t>(win64_arg(s, 2)), 0, 0});
+        {"SetRenderState", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::rs, static_cast<std::uint32_t>(win64_arg(s, 1)),
+                                                   static_cast<std::uint32_t>(win64_arg(s, 2)), 0, 0});
              ret(s, 0);
          }},
-        {"GetRenderState", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"GetRenderState", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 2) == 0) return ret(s, kD3dErrInvalidCall);
-             crt_detail::put<std::uint32_t>(win64_arg(s, 2), dev(self)->render[static_cast<std::uint32_t>(win64_arg(s, 1))]);
+             crt_detail::put<std::uint32_t>(win64_arg(s, 2), o.dev_state->render[static_cast<std::uint32_t>(win64_arg(s, 1))]);
              ret(s, 0);
          }},
-        {"SetSamplerState", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::sampler, static_cast<std::uint32_t>(win64_arg(s, 1)),
-                                                 static_cast<std::uint32_t>(win64_arg(s, 2)),
-                                                 static_cast<std::uint32_t>(win64_arg(s, 3)), 0});
+        {"SetSamplerState", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::sampler, static_cast<std::uint32_t>(win64_arg(s, 1)),
+                                                   static_cast<std::uint32_t>(win64_arg(s, 2)),
+                                                   static_cast<std::uint32_t>(win64_arg(s, 3)), 0});
              ret(s, 0);
          }},
-        {"GetSamplerState", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"GetSamplerState", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 3) == 0) return ret(s, kD3dErrInvalidCall);
-             crt_detail::put<std::uint32_t>(win64_arg(s, 3), dev(self)->sampler[static_cast<std::uint32_t>(win64_arg(s, 1)) * 64 +
+             crt_detail::put<std::uint32_t>(win64_arg(s, 3), o.dev_state->sampler[static_cast<std::uint32_t>(win64_arg(s, 1)) * 64 +
                                                                                  static_cast<std::uint32_t>(win64_arg(s, 2))]);
              ret(s, 0);
          }},
-        {"SetTextureStageState", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             dev(self)->stage[static_cast<std::uint32_t>(win64_arg(s, 1)) * 64 + static_cast<std::uint32_t>(win64_arg(s, 2))] =
+        {"SetTextureStageState", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             o.dev_state->stage[static_cast<std::uint32_t>(win64_arg(s, 1)) * 64 + static_cast<std::uint32_t>(win64_arg(s, 2))] =
                  static_cast<std::uint32_t>(win64_arg(s, 3));
              ret(s, 0);
          }},
-        {"GetTextureStageState", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"GetTextureStageState", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 3) == 0) return ret(s, kD3dErrInvalidCall);
-             crt_detail::put<std::uint32_t>(win64_arg(s, 3), dev(self)->stage[static_cast<std::uint32_t>(win64_arg(s, 1)) * 64 +
+             crt_detail::put<std::uint32_t>(win64_arg(s, 3), o.dev_state->stage[static_cast<std::uint32_t>(win64_arg(s, 1)) * 64 +
                                                                                static_cast<std::uint32_t>(win64_arg(s, 2))]);
              ret(s, 0);
          }},
-        {"SetTransform", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"SetTransform", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 2) == 0) return ret(s, kD3dErrInvalidCall);
              std::array<float, 16> m{};
              std::memcpy(m.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 2))), 64);
-             dev(self)->transforms[static_cast<std::uint32_t>(win64_arg(s, 1))] = m;
+             o.dev_state->transforms[static_cast<std::uint32_t>(win64_arg(s, 1))] = m;
              ret(s, 0);
          }},
-        {"GetTransform", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"GetTransform", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 2) == 0) return ret(s, kD3dErrInvalidCall);
-             auto& t = dev(self)->transforms;
+             auto& t = o.dev_state->transforms;
              const auto it = t.find(static_cast<std::uint32_t>(win64_arg(s, 1)));
              std::array<float, 16> m{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
              if (it != t.end()) m = it->second;
@@ -1803,9 +1867,9 @@ inline void D3d9::build_vtables() {
              ret(s, 0);
          }},
         // D3DVIEWPORT9: X Y Width Height MinZ MaxZ
-        {"SetViewport", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"SetViewport", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 1) == 0) return ret(s, kD3dErrInvalidCall);
-             DeviceState* st = dev(self);
+             DeviceState* st = o.dev_state;
              std::memcpy(st->viewport.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 1))), 24);
              st->draw.viewport.x = st->viewport[0];
              st->draw.viewport.y = st->viewport[1];
@@ -1815,148 +1879,160 @@ inline void D3d9::build_vtables() {
              std::memcpy(&st->draw.viewport.max_z, &st->viewport[5], 4);
              ret(s, 0);
          }},
-        {"GetViewport", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"GetViewport", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 1) == 0) return ret(s, kD3dErrInvalidCall);
-             std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(win64_arg(s, 1))), dev(self)->viewport.data(), 24);
+             std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(win64_arg(s, 1))), o.dev_state->viewport.data(), 24);
              ret(s, 0);
          }},
-        {"SetScissorRect", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"SetScissorRect", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 1) != 0) {
-                 DeviceState* st = dev(self);
+                 DeviceState* st = o.dev_state;
                  std::memcpy(st->scissor.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(win64_arg(s, 1))), 16);
                  st->draw.scissor = {st->scissor[0], st->scissor[1], st->scissor[2], st->scissor[3]};
              }
              ret(s, 0);
          }},
-        {"GetScissorRect", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"GetScissorRect", [ret](CpuState& s, Obj& o, std::uint64_t) {
              if (win64_arg(s, 1) == 0) return ret(s, kD3dErrInvalidCall);
-             std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(win64_arg(s, 1))), dev(self)->scissor.data(), 16);
+             std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(win64_arg(s, 1))), o.dev_state->scissor.data(), 16);
              ret(s, 0);
          }},
-        {"SetTexture", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::texture, static_cast<std::uint32_t>(win64_arg(s, 1)), 0, 0, win64_arg(s, 2)});
+        {"SetTexture", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::texture, static_cast<std::uint32_t>(win64_arg(s, 1)), 0, 0, win64_arg(s, 2)});
              ret(s, 0);
          }},
-        {"GetTexture", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             put_ref(*this, win64_arg(s, 2), dev(self)->textures[static_cast<std::uint32_t>(win64_arg(s, 1))]);
+        {"GetTexture", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
+             put_ref(*this, win64_arg(s, 2), o.dev_state->textures[static_cast<std::uint32_t>(win64_arg(s, 1))]);
              ret(s, 0);
          }},
-        {"SetVertexDeclaration", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::decl, 0, 0, 0, win64_arg(s, 1)});
+        {"SetVertexDeclaration", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::decl, 0, 0, 0, win64_arg(s, 1)});
              ret(s, 0);
          }},
-        {"GetVertexDeclaration", [this, ret](CpuState& s, Obj&, std::uint64_t self) { put_ref(*this, win64_arg(s, 1), dev(self)->decl); ret(s, 0); }},
-        {"SetFVF", [this, ret](CpuState& s, Obj&, std::uint64_t self) { dev(self)->fvf = win64_arg(s, 1); ret(s, 0); }},
-        {"GetFVF", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             if (win64_arg(s, 1) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 1), static_cast<std::uint32_t>(dev(self)->fvf));
+        {"GetVertexDeclaration", [this, ret](CpuState& s, Obj& o, std::uint64_t) { put_ref(*this, win64_arg(s, 1), o.dev_state->decl); ret(s, 0); }},
+        {"SetFVF", [ret](CpuState& s, Obj& o, std::uint64_t) { o.dev_state->fvf = win64_arg(s, 1); ret(s, 0); }},
+        {"GetFVF", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             if (win64_arg(s, 1) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 1), static_cast<std::uint32_t>(o.dev_state->fvf));
              ret(s, 0);
          }},
-        {"SetVertexShader", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::vs, 0, 0, 0, win64_arg(s, 1)});
+        {"SetVertexShader", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::vs, 0, 0, 0, win64_arg(s, 1)});
              ret(s, 0);
          }},
-        {"GetVertexShader", [this, ret](CpuState& s, Obj&, std::uint64_t self) { put_ref(*this, win64_arg(s, 1), dev(self)->vs); ret(s, 0); }},
-        {"SetPixelShader", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::ps, 0, 0, 0, win64_arg(s, 1)});
+        {"GetVertexShader", [this, ret](CpuState& s, Obj& o, std::uint64_t) { put_ref(*this, win64_arg(s, 1), o.dev_state->vs); ret(s, 0); }},
+        {"SetPixelShader", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::ps, 0, 0, 0, win64_arg(s, 1)});
              ret(s, 0);
          }},
-        {"GetPixelShader", [this, ret](CpuState& s, Obj&, std::uint64_t self) { put_ref(*this, win64_arg(s, 1), dev(self)->ps); ret(s, 0); }},
-        {"SetIndices", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::indices, 0, 0, 0, win64_arg(s, 1)});
+        {"GetPixelShader", [this, ret](CpuState& s, Obj& o, std::uint64_t) { put_ref(*this, win64_arg(s, 1), o.dev_state->ps); ret(s, 0); }},
+        {"SetIndices", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::indices, 0, 0, 0, win64_arg(s, 1)});
              ret(s, 0);
          }},
-        {"GetIndices", [this, ret](CpuState& s, Obj&, std::uint64_t self) { put_ref(*this, win64_arg(s, 1), dev(self)->indices); ret(s, 0); }},
+        {"GetIndices", [this, ret](CpuState& s, Obj& o, std::uint64_t) { put_ref(*this, win64_arg(s, 1), o.dev_state->indices); ret(s, 0); }},
         // SetStreamSource(stream, vb, offset, stride) / GetStreamSource(stream, ppVB, pOffset, pStride)
-        {"SetStreamSource", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::stream, static_cast<std::uint32_t>(win64_arg(s, 1)),
-                                                 static_cast<std::uint32_t>(win64_arg(s, 3)),
-                                                 static_cast<std::uint32_t>(win64_arg(s, 4)), win64_arg(s, 2)});
+        {"SetStreamSource", [ret](CpuState& s, Obj& o, std::uint64_t) {
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::stream, static_cast<std::uint32_t>(win64_arg(s, 1)),
+                                                   static_cast<std::uint32_t>(win64_arg(s, 3)),
+                                                   static_cast<std::uint32_t>(win64_arg(s, 4)), win64_arg(s, 2)});
              ret(s, 0);
          }},
-        {"SetStreamSourceFreq", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetStreamSourceFreq");
-             record_or_apply_sb(*dev(self), SbOp{SbOpKind::stream_freq, static_cast<std::uint32_t>(win64_arg(s, 1)),
-                                                 static_cast<std::uint32_t>(win64_arg(s, 2)), 0, 0});
+        {"SetStreamSourceFreq", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetStreamSourceFreq"); }
+             record_or_apply_sb(*o.dev_state, SbOp{SbOpKind::stream_freq, static_cast<std::uint32_t>(win64_arg(s, 1)),
+                                                   static_cast<std::uint32_t>(win64_arg(s, 2)), 0, 0});
              ret(s, 0);
          }},
-        {"GetStreamSource", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             const auto st = dev(self)->streams[static_cast<std::uint32_t>(win64_arg(s, 1))];
+        {"GetStreamSource", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
+             const auto st = o.dev_state->streams[static_cast<std::uint32_t>(win64_arg(s, 1))];
              put_ref(*this, win64_arg(s, 2), st[0]);
              if (win64_arg(s, 3) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 3), static_cast<std::uint32_t>(st[1]));
              if (win64_arg(s, 4) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 4), static_cast<std::uint32_t>(st[2]));
              ret(s, 0);
          }},
-        {"SetVertexShaderConstantF", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetVertexShaderConstantF");
+        {"SetVertexShaderConstantF", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetVertexShaderConstantF"); }
              const std::uint64_t p = win64_arg(s, 2);
              const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
              const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
-             auto& dst = dev(self)->draw.vs_const.c;
+             D3d9DrawState& draw = o.dev_state->draw;
+             auto& dst = draw.vs_const.c;
              if (p != 0 && reg < dst.size()) {
                  std::memcpy(dst.data() + reg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)),
                              std::min(cnt, dst.size() - reg) * 4U);
+                 if (draw.vs_const_gen != 0U) ++draw.vs_const_gen;
              }
              ret(s, 0);
          }},
-        {"SetPixelShaderConstantF", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetPixelShaderConstantF");
+        {"SetPixelShaderConstantF", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetPixelShaderConstantF"); }
              const std::uint64_t p = win64_arg(s, 2);
              const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
              const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
-             auto& dst = dev(self)->draw.ps_const.c;
+             D3d9DrawState& draw = o.dev_state->draw;
+             auto& dst = draw.ps_const.c;
              if (p != 0 && reg < dst.size()) {
                  std::memcpy(dst.data() + reg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)),
                              std::min(cnt, dst.size() - reg) * 4U);
+                 if (draw.ps_const_gen != 0U) ++draw.ps_const_gen;
              }
              ret(s, 0);
          }},
-        {"SetVertexShaderConstantI", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetVertexShaderConstantI");
+        {"SetVertexShaderConstantI", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetVertexShaderConstantI"); }
              const std::uint64_t p = win64_arg(s, 2);
              const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
              const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
-             auto& dst = dev(self)->draw.vs_const.i;
+             D3d9DrawState& draw = o.dev_state->draw;
+             auto& dst = draw.vs_const.i;
              if (p != 0 && reg < dst.size()) {
                  std::memcpy(dst.data() + reg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)),
                              std::min(cnt, dst.size() - reg) * 4U);
+                 if (draw.vs_const_gen != 0U) ++draw.vs_const_gen;
              }
              ret(s, 0);
          }},
-        {"SetPixelShaderConstantI", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetPixelShaderConstantI");
+        {"SetPixelShaderConstantI", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetPixelShaderConstantI"); }
              const std::uint64_t p = win64_arg(s, 2);
              const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
              const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
-             auto& dst = dev(self)->draw.ps_const.i;
+             D3d9DrawState& draw = o.dev_state->draw;
+             auto& dst = draw.ps_const.i;
              if (p != 0 && reg < dst.size()) {
                  std::memcpy(dst.data() + reg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)),
                              std::min(cnt, dst.size() - reg) * 4U);
+                 if (draw.ps_const_gen != 0U) ++draw.ps_const_gen;
              }
              ret(s, 0);
          }},
-        {"SetVertexShaderConstantB", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetVertexShaderConstantB");
+        {"SetVertexShaderConstantB", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetVertexShaderConstantB"); }
              const std::uint64_t p = win64_arg(s, 2);
              const auto reg = static_cast<std::size_t>(win64_arg(s, 1));
              const auto cnt = static_cast<std::size_t>(win64_arg(s, 3));
-             auto& dst = dev(self)->draw.vs_const.b;
+             D3d9DrawState& draw = o.dev_state->draw;
+             auto& dst = draw.vs_const.b;
              if (p != 0) {
                  for (std::size_t k = 0; k < cnt && reg + k < 16U; ++k) {
                      dst[(reg + k) * 4U] = crt_detail::get<std::uint32_t>(p + k * 4U) != 0U ? 1 : 0;
                  }
+                 if (draw.vs_const_gen != 0U) ++draw.vs_const_gen;
              }
              ret(s, 0);
          }},
-        {"SetPixelShaderConstantB", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::SetPixelShaderConstantB");
+        {"SetPixelShaderConstantB", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::SetPixelShaderConstantB"); }
              const std::uint64_t p = win64_arg(s, 2);
              const auto reg = static_cast<std::size_t>(win64_arg(s, 1));
              const auto cnt = static_cast<std::size_t>(win64_arg(s, 3));
-             auto& dst = dev(self)->draw.ps_const.b;
+             D3d9DrawState& draw = o.dev_state->draw;
+             auto& dst = draw.ps_const.b;
              if (p != 0) {
                  for (std::size_t k = 0; k < cnt && reg + k < 16U; ++k) {
                      dst[(reg + k) * 4U] = crt_detail::get<std::uint32_t>(p + k * 4U) != 0U ? 1 : 0;
                  }
+                 if (draw.ps_const_gen != 0U) ++draw.ps_const_gen;
              }
              ret(s, 0);
          }},
@@ -2014,8 +2090,8 @@ inline void D3d9::build_vtables() {
              st->open_sb.clear();
              ret(s, hr);
          }},
-        {"Clear", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::Clear");
+        {"Clear", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::Clear"); }
              if (backend != nullptr) {
                  const auto cnt = static_cast<std::uint32_t>(win64_arg(s, 1));
                  const std::uint64_t prects = win64_arg(s, 2);
@@ -2033,14 +2109,14 @@ inline void D3d9::build_vtables() {
                      rects.resize(n);
                      std::memcpy(rects.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(prects)), n * 16U);
                  }
-                 backend->clear(dev(self)->draw, flags, argb, z, stencil, rects);
+                 backend->clear(o.dev_state->draw, flags, argb, z, stencil, rects);
              }
              ret(s, 0);
          }},
-        {"DrawIndexedPrimitive", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::DrawIndexedPrimitive");
+        {"DrawIndexedPrimitive", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::DrawIndexedPrimitive"); }
              if (backend != nullptr) {
-                 backend->draw_indexed(dev(self)->draw, static_cast<std::uint32_t>(win64_arg(s, 1)),
+                 backend->draw_indexed(o.dev_state->draw, static_cast<std::uint32_t>(win64_arg(s, 1)),
                                        static_cast<std::int32_t>(win64_arg(s, 2)),
                                        static_cast<std::uint32_t>(win64_arg(s, 3)),
                                        static_cast<std::uint32_t>(win64_arg(s, 4)),
@@ -2049,10 +2125,10 @@ inline void D3d9::build_vtables() {
              }
              ret(s, 0);
          }},
-        {"DrawPrimitive", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
-             first_call("IDirect3DDevice9::DrawPrimitive");
+        {"DrawPrimitive", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DDevice9::DrawPrimitive"); }
              if (backend != nullptr) {
-                 backend->draw_primitive(dev(self)->draw, static_cast<std::uint32_t>(win64_arg(s, 1)),
+                 backend->draw_primitive(o.dev_state->draw, static_cast<std::uint32_t>(win64_arg(s, 1)),
                                          static_cast<std::uint32_t>(win64_arg(s, 2)),
                                          static_cast<std::uint32_t>(win64_arg(s, 3)));
              }
@@ -2327,9 +2403,9 @@ inline void D3d9::build_vtables() {
     make_table(Kind::pshader, 0, com::kIDirect3DPixelShader9, {{"GetDevice", get_device}});
     make_table(Kind::stateblock, 0, com::kIDirect3DStateBlock9, {
         {"GetDevice", get_device},
-        {"Apply", [this, ret](CpuState& s, Obj& o, std::uint64_t self) {
-             first_call("IDirect3DStateBlock9::Apply");
-             if (DeviceState* st = dev(o.parent); st != nullptr) {
+        {"Apply", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t self) mutable {
+             if (!seen) { seen = true; first_call("IDirect3DStateBlock9::Apply"); }
+             if (DeviceState* st = o.dev_state; st != nullptr) {
                  if (const auto it = st->state_blocks.find(self); it != st->state_blocks.end()) {
                      for (const SbOp& op : it->second) apply_sb_op(*st, op);
                  }
@@ -2469,9 +2545,10 @@ inline void D3d9::build_vtables() {
              std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(desc)), 0, 56);
              crt_detail::put<std::uint64_t>(desc, ptr(p.type.name));
              crt_detail::put<std::uint64_t>(desc + 8, ptr(p.type.semantic));
+             const auto& vals = st.inst ? st.inst->values : st.values;
              const std::uint32_t words[] = {static_cast<std::uint32_t>(p.type.cls), p.type.type, p.type.rows, p.type.columns,
                                             p.type.elements, p.annotations, static_cast<std::uint32_t>(p.type.members.size()),
-                                            p.flags, static_cast<std::uint32_t>(st.values[static_cast<std::size_t>(i)].size())};
+                                            p.flags, static_cast<std::uint32_t>(vals[static_cast<std::size_t>(i)].size())};
              for (std::size_t k = 0; k < 9; ++k) crt_detail::put<std::uint32_t>(desc + 16 + 4 * k, words[k]);
              ret(s, 0);
          })},
@@ -2540,29 +2617,29 @@ inline void D3d9::build_vtables() {
              if (win64_arg(s, 1) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 1), static_cast<std::uint32_t>(n));
              ret(s, 0);
          })},
-        {"BeginPass", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
-             first_call("ID3DXEffect::BeginPass");
+        {"BeginPass", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("ID3DXEffect::BeginPass"); }
              if (o.fx && o.fx->inst) {
                  o.fx->inst->current_pass = static_cast<std::uint32_t>(win64_arg(s, 1));
                  o.fx->inst->in_pass = true;
-                 if (DeviceState* ds = dev(device_of(o)); ds != nullptr) o.fx->inst->commit(ds->draw);
+                 if (DeviceState* ds = o.dev_state; ds != nullptr) o.fx->inst->commit(ds->draw);
              }
              ret(s, 0);
          }},
-        {"CommitChanges", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
-             first_call("ID3DXEffect::CommitChanges");
+        {"CommitChanges", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("ID3DXEffect::CommitChanges"); }
              if (o.fx && o.fx->inst) {
-                 if (DeviceState* ds = dev(device_of(o)); ds != nullptr) o.fx->inst->commit_changes(ds->draw);
+                 if (DeviceState* ds = o.dev_state; ds != nullptr) o.fx->inst->commit_changes(ds->draw);
              }
              ret(s, 0);
          }},
-        {"EndPass", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
-             first_call("ID3DXEffect::EndPass");
+        {"EndPass", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("ID3DXEffect::EndPass"); }
              if (o.fx && o.fx->inst) o.fx->inst->in_pass = false;
              ret(s, 0);
          }},
-        {"End", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
-             first_call("ID3DXEffect::End");
+        {"End", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
+             if (!seen) { seen = true; first_call("ID3DXEffect::End"); }
              if (o.fx && o.fx->inst) o.fx->inst->in_pass = false;
              ret(s, 0);
          }},
@@ -2596,43 +2673,55 @@ inline void D3d9::build_vtables() {
         {"SetMatrixArray", set_array(64)},
         {"SetMatrixTranspose", either(ok, [ret](CpuState& s, EffectState& st) {
              std::uint32_t el = 0;
-            const long i = resolve_param(st, win64_arg(s, 1), el);
+             const long i = resolve_param(st, win64_arg(s, 1), el);
              const std::uint64_t m = win64_arg(s, 2);
              if (i < 0 || m == 0) return ret(s, kD3dErrInvalidCall);
-             float t[16];
-             const auto* src = reinterpret_cast<const float*>(static_cast<std::uintptr_t>(m));
-             for (int r = 0; r < 4; ++r) {
-                 for (int c = 0; c < 4; ++c) t[r * 4 + c] = src[c * 4 + r];
+             const auto* src = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(m));
+             if (st.inst) {
+                 st.inst->set_matrix_transpose(static_cast<int>(i), src, 1U, element_offset(st, i, el));
+             } else {
+                 float s0[16], t[16];
+                 std::memcpy(s0, src, 64U);
+                 for (int r = 0; r < 4; ++r) {
+                     for (int c = 0; c < 4; ++c) t[r * 4 + c] = s0[c * 4 + r];
+                 }
+                 set_value(st, i, el, t, sizeof(t));
              }
-             set_value(st, i, el, t, sizeof(t));
              ret(s, 0);
          })},
         {"SetMatrixTransposeArray", either(ok, [ret](CpuState& s, EffectState& st) {
              std::uint32_t el = 0;
-            const long i = resolve_param(st, win64_arg(s, 1), el);
+             const long i = resolve_param(st, win64_arg(s, 1), el);
              const std::uint64_t m = win64_arg(s, 2);
              const auto cnt = static_cast<std::uint32_t>(win64_arg(s, 3));
              if (i < 0 || m == 0) return ret(s, kD3dErrInvalidCall);
-             thread_local std::vector<float> tr;
-             tr.resize(static_cast<std::size_t>(cnt) * 16U);
-             const auto* src = reinterpret_cast<const float*>(static_cast<std::uintptr_t>(m));
-             for (std::uint32_t k = 0; k < cnt; ++k) {
-                 for (int r = 0; r < 4; ++r) {
-                     for (int c = 0; c < 4; ++c) tr[static_cast<std::size_t>(k) * 16U + r * 4 + c] = src[static_cast<std::size_t>(k) * 16U + c * 4 + r];
+             const auto* src = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(m));
+             if (st.inst) {
+                 st.inst->set_matrix_transpose(static_cast<int>(i), src, cnt, element_offset(st, i, el));
+             } else {
+                 thread_local std::vector<float> tr;
+                 tr.resize(static_cast<std::size_t>(cnt) * 16U);
+                 const auto* sf = static_cast<const float*>(src);
+                 for (std::uint32_t k = 0; k < cnt; ++k) {
+                     for (int r = 0; r < 4; ++r) {
+                         for (int c = 0; c < 4; ++c) {
+                             tr[static_cast<std::size_t>(k) * 16U + r * 4 + c] =
+                                 sf[static_cast<std::size_t>(k) * 16U + c * 4 + r];
+                         }
+                     }
                  }
+                 set_value(st, i, el, tr.data(), tr.size() * 4U);
              }
-             set_value(st, i, el, tr.data(), tr.size() * 4U);
              ret(s, 0);
          })},
         // SetTexture(handle, texture): remembered per parameter for the R5 device's samplers.
         {"SetTexture", either(ok, [ret](CpuState& s, EffectState& st) {
              std::uint32_t el = 0;
-            const long i = resolve_param(st, win64_arg(s, 1), el);
+             const long i = resolve_param(st, win64_arg(s, 1), el);
              if (i < 0) return ret(s, kD3dErrInvalidCall);
-             st.textures[static_cast<std::size_t>(i)] = win64_arg(s, 2);
-             if (st.inst && static_cast<std::size_t>(i) < st.inst->textures.size()) {
-                 st.inst->textures[static_cast<std::size_t>(i)] = win64_arg(s, 2);
-             }
+             const std::uint64_t tex = win64_arg(s, 2);
+             st.textures[static_cast<std::size_t>(i)] = tex;
+             if (st.inst) st.inst->set_texture(static_cast<int>(i), tex);
              ret(s, 0);
          })},
     });

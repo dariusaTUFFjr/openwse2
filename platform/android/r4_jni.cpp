@@ -7,6 +7,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <sys/auxv.h>
@@ -26,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -36,6 +38,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "../../engine/src/recomp/r4_startup.h"
@@ -433,6 +436,81 @@ std::string format_fixed1(double v) {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%.1f", v);
     return std::string(buf);
+}
+
+std::string format_fixed2(double v) {
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%.2f", v);
+    return std::string(buf);
+}
+
+// Per-thread CPU time tracker from `/proc/self/task/<tid>/stat` for stutter spike attribution.
+// Refreshed periodically (~0.5 s) and immediately on frames > 60 ms so steady-state overhead is ~0.
+struct ThreadCpuSample {
+    std::unordered_map<int, std::uint64_t> jiffies;
+    std::string busiest_name;
+    double busiest_ms = 0.0;
+};
+
+void sample_proc_threads(ThreadCpuSample& state, bool find_busiest) {
+    DIR* dir = opendir("/proc/self/task");
+    if (dir == nullptr) {
+        if (find_busiest) {
+            state.busiest_name = "unknown";
+            state.busiest_ms = 0.0;
+        }
+        return;
+    }
+    static const double ms_per_jiffy = [] {
+        const long hz = sysconf(_SC_CLK_TCK);
+        return hz > 0 ? 1000.0 / static_cast<double>(hz) : 10.0;
+    }();
+    std::unordered_map<int, std::uint64_t> next;
+    std::uint64_t best_delta = 0U;
+    std::string best_name = "none";
+    while (dirent* ent = readdir(dir)) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        const int tid = std::atoi(ent->d_name);
+        if (tid <= 0) continue;
+        char path[64];
+        std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+        FILE* f = std::fopen(path, "r");
+        if (f == nullptr) continue;
+        char buf[512];
+        const std::size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        if (n == 0U) continue;
+        buf[n] = '\0';
+        const char* lp = std::strchr(buf, '(');
+        const char* rp = std::strrchr(buf, ')');
+        if (lp == nullptr || rp == nullptr || rp <= lp) continue;
+        unsigned long long utime = 0ULL, stime = 0ULL;
+        // Fields after ')': 3=state, 4..13=ppid..cmajflt (11 tokens), 14=utime, 15=stime.
+        if (std::sscanf(rp + 1, " %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu", &utime, &stime) != 2) {
+            continue;
+        }
+        const std::uint64_t tot = static_cast<std::uint64_t>(utime + stime);
+        next[tid] = tot;
+        if (find_busiest) {
+            const auto it = state.jiffies.find(tid);
+            const std::uint64_t prev = (it != state.jiffies.end()) ? it->second : 0ULL;
+            const std::uint64_t delta = tot >= prev ? (tot - prev) : 0ULL;
+            if (delta > best_delta || (delta == best_delta && best_name == "none")) {
+                best_delta = delta;
+                best_name.assign(lp + 1, static_cast<std::size_t>(rp - (lp + 1)));
+                for (char& ch : best_name) {
+                    if (ch == ' ' || ch == '\t' || ch == '\n') ch = '_';
+                }
+                if (best_name.empty()) best_name = "tid" + std::to_string(tid);
+            }
+        }
+    }
+    closedir(dir);
+    state.jiffies.swap(next);
+    if (find_busiest) {
+        state.busiest_name = std::move(best_name);
+        state.busiest_ms = static_cast<double>(best_delta) * ms_per_jiffy;
+    }
 }
 
 struct ThermalProbe {
@@ -1086,15 +1164,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             hud->ui_action("first_frame");
         }
         std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
+        wse::platform::VulkanD3d9Backend::FrameTimings cur_ft{};
         {
             const std::lock_guard<std::mutex> lock(g_vk_m);
             bk = g_vk_backend;
-            if (g_adpf_session && bk) {
-                // ADPF wants the work duration, not the frame interval: a frame that waits for
-                // vsync or the frame cap would always look exactly on target.
-                const auto ft = bk->last_frame_timings();
-                if (ft.cpu_ms > 0.0) {
-                    g_adpf_session->report_actual(static_cast<std::int64_t>(ft.cpu_ms * 1e6));
+            if (bk) {
+                cur_ft = bk->last_frame_timings();
+                if (g_adpf_session && cur_ft.cpu_ms > 0.0) {
+                    // ADPF wants the work duration, not the frame interval: a frame that waits for
+                    // vsync or the frame cap would always look exactly on target.
+                    g_adpf_session->report_actual(static_cast<std::int64_t>(cur_ft.cpu_ms * 1e6));
                 }
             }
         }
@@ -1117,6 +1196,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         }
         double menu_avg = 0.0;
         double max_frame_ms = 0.0;
+        double frame_wall_ms = 0.0;
         std::size_t pip_total = 0U;
         std::size_t pip_new = 0U;
         bool should_log = false;
@@ -1131,6 +1211,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             } else {
                 if (g_last_present_tp != std::chrono::steady_clock::time_point::min()) {
                     const double dt_ms = std::chrono::duration<double, std::milli>(now - g_last_present_tp).count();
+                    frame_wall_ms = dt_ms;
                     if (dt_ms > g_interval_max_frame_ms) g_interval_max_frame_ms = dt_ms;
                 }
                 g_last_present_tp = now;
@@ -1168,6 +1249,71 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             }
         }
 
+        // Stutter spike attribution: for frames over 60 ms, split rt_cpu/d3d/vk/present and
+        // identify the busiest thread in `/proc/self/task`. Rate-limited to <= 1 line per 0.5 s.
+        static ThreadCpuSample proc_threads{};
+        static bool prev_frame_valid = false;
+        static std::uint64_t prev_frame_shim_ns = 0U, prev_frame_draw_ns = 0U;
+        static std::uint64_t prev_frame_draws = 0U, prev_frame_mip_gens = 0U;
+        static std::size_t prev_frame_pip_total = 0U;
+        static double prev_frame_present_ms = 0.0;
+        static auto last_spike_tp = std::chrono::steady_clock::time_point::min();
+        const auto cur_ds = bk ? bk->draw_stats() : wse::platform::VulkanD3d9Backend::DrawStats{};
+        const auto* cur_shim = g_d3d9_shim.load(std::memory_order_acquire);
+        const std::uint64_t cur_shim_ns = cur_shim != nullptr ? cur_shim->shim_ns() : 0U;
+        if (frame <= 1U) {
+            prev_frame_valid = false;
+            sample_proc_threads(proc_threads, false);
+        } else {
+            if (prev_frame_valid && frame > 5U && frame_wall_ms > 60.0) {
+                if (last_spike_tp == std::chrono::steady_clock::time_point::min() ||
+                    std::chrono::duration<double>(now - last_spike_tp).count() >= 0.5) {
+                    last_spike_tp = now;
+                    sample_proc_threads(proc_threads, true);
+                    // `on_frame_presented` runs inside `IDirect3DDevice9::Present`, before that
+                    // call's `TimeInto` finishes, so `cur_shim_ns - prev_frame_shim_ns` includes
+                    // the previous frame's `Present` and excludes this frame's `Present`. Subtract
+                    // `prev_frame_present_ms` so `d3d_ms` is this frame's non-Present D3D9 work.
+                    const double raw_d3d_ms =
+                        cur_shim_ns >= prev_frame_shim_ns ? static_cast<double>(cur_shim_ns - prev_frame_shim_ns) / 1e6 : 0.0;
+                    const double d_d3d_ms = std::max(0.0, raw_d3d_ms - prev_frame_present_ms);
+                    const double d_vk_ms =
+                        cur_ds.draw_ns >= prev_frame_draw_ns ? static_cast<double>(cur_ds.draw_ns - prev_frame_draw_ns) / 1e6 : 0.0;
+                    const std::uint64_t d_draws = cur_ds.draws >= prev_frame_draws ? (cur_ds.draws - prev_frame_draws) : 0U;
+                    const std::size_t d_pip = cur_pip_total >= prev_frame_pip_total ? (cur_pip_total - prev_frame_pip_total) : 0U;
+                    const std::uint64_t d_mip =
+                        cur_ds.mip_gens >= prev_frame_mip_gens ? (cur_ds.mip_gens - prev_frame_mip_gens) : 0U;
+                    std::string sline = "spike: frame=" + std::to_string(frame) +
+                                        " wall_ms=" + format_fixed1(frame_wall_ms) +
+                                        " cpu_ms=" + format_fixed1(cur_ft.cpu_ms);
+                    if (cur_ft.thread_cpu_ms >= 0.0) {
+                        sline += " rt_cpu_ms=" + format_fixed1(cur_ft.thread_cpu_ms);
+                    }
+                    sline += " d3d_ms=" + format_fixed1(d_d3d_ms) +
+                             " vk_ms=" + format_fixed1(d_vk_ms) +
+                             " present_ms=" + format_fixed1(cur_ft.last_present_ms) +
+                             " fence_ms=" + format_fixed1(cur_ft.last_fence_wait_ms);
+                    if (cur_ft.gpu_ms >= 0.0) {
+                        sline += " gpu_ms=" + format_fixed1(cur_ft.gpu_ms);
+                    }
+                    sline += " draws=" + std::to_string(d_draws) +
+                             " pip_new=" + std::to_string(d_pip) +
+                             " mipgen=" + std::to_string(d_mip) +
+                             " busiest=" + proc_threads.busiest_name + "(" + format_fixed1(proc_threads.busiest_ms) + "ms)\n";
+                    report(sline);
+                }
+            } else if (should_hud) {
+                sample_proc_threads(proc_threads, false);
+            }
+            prev_frame_valid = true;
+        }
+        prev_frame_shim_ns = cur_shim_ns;
+        prev_frame_draw_ns = cur_ds.draw_ns;
+        prev_frame_draws = cur_ds.draws;
+        prev_frame_mip_gens = cur_ds.mip_gens;
+        prev_frame_pip_total = cur_pip_total;
+        prev_frame_present_ms = cur_ft.last_present_ms;
+
         if (should_log) {
             std::string line = "fps: frame=" + std::to_string(frame) +
                                " inst=" + format_fixed1(inst_fps) +
@@ -1176,7 +1322,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 line += " menu_avg=" + format_fixed1(menu_avg);
             }
             if (bk) {
-                const auto ft = bk->last_frame_timings();
+                const auto& ft = cur_ft;
                 line += " shaders=" + std::to_string(bk->compiled_shader_count()) + "/" +
                         std::to_string(bk->failed_shader_count()) +
                         " pipelines=" + std::to_string(pip_total) +
@@ -1195,12 +1341,11 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     static std::uint64_t last_frame = 0, last_draws = 0, last_passes = 0, last_com = 0;
                     static std::uint64_t last_tris = 0, last_sk_draws = 0, last_sk_tris = 0;
                     static std::uint64_t last_ubo_vs = 0, last_pip_binds = 0, last_vb_binds = 0;
-                    static std::uint64_t last_shim_ns = 0, last_draw_ns = 0;
-                    static double last_proc_ms = -1.0;
-                    const auto ds = bk->draw_stats();
-                    const auto* shim = g_d3d9_shim.load(std::memory_order_acquire);
-                    const std::uint64_t com = shim != nullptr ? shim->com_calls() : 0U;
-                    const std::uint64_t shim_ns = shim != nullptr ? shim->shim_ns() : 0U;
+                    static std::uint64_t last_shim_ns = 0, last_draw_ns = 0, last_mip_gens = 0;
+                    static double last_proc_ms = -1.0, last_mip_gpu_ms = 0.0;
+                    const auto& ds = cur_ds;
+                    const std::uint64_t com = cur_shim != nullptr ? cur_shim->com_calls() : 0U;
+                    const std::uint64_t shim_ns = cur_shim_ns;
                     timespec pts{};
                     const double proc_ms = clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &pts) == 0
                                                ? static_cast<double>(pts.tv_sec) * 1000.0 + static_cast<double>(pts.tv_nsec) / 1e6
@@ -1215,7 +1360,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                                 " sk_tris_pf=" + std::to_string((ds.skinned_triangles - last_sk_tris) / nf) +
                                 " ubo_vs_pf=" + std::to_string((ds.ubo_uploads_vs - last_ubo_vs) / nf) +
                                 " pip_pf=" + std::to_string((ds.pipeline_binds - last_pip_binds) / nf) +
-                                " vb_pf=" + std::to_string((ds.vb_binds - last_vb_binds) / nf);
+                                " vb_pf=" + std::to_string((ds.vb_binds - last_vb_binds) / nf) +
+                                " mipgen_pf=" + format_fixed2(static_cast<double>(ds.mip_gens - last_mip_gens) / static_cast<double>(nf)) +
+                                " mipgen_gpu_ms=" + format_fixed2((ds.mip_gen_gpu_ms - last_mip_gpu_ms) / static_cast<double>(nf));
                         if (ft.thread_cpu_ms >= 0.0) line += " rt_cpu_ms=" + format_fixed1(ft.thread_cpu_ms);
                         line += " d3d_ms=" + format_fixed1(static_cast<double>(shim_ns - last_shim_ns) / 1e6 / static_cast<double>(nf)) +
                                 " vk_ms=" + format_fixed1(static_cast<double>(ds.draw_ns - last_draw_ns) / 1e6 / static_cast<double>(nf));
@@ -1235,6 +1382,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     last_vb_binds = ds.vb_binds;
                     last_shim_ns = shim_ns;
                     last_draw_ns = ds.draw_ns;
+                    last_mip_gens = ds.mip_gens;
+                    last_mip_gpu_ms = ds.mip_gen_gpu_ms;
                     last_proc_ms = proc_ms;
                 }
                 if (ft.gpu_ms >= 0.0) {
@@ -1340,8 +1489,12 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             }
         }
         if (did_pause) {
-            const std::lock_guard<std::mutex> lock(g_stats_m);
-            g_last_present_tp = std::chrono::steady_clock::time_point::min();
+            {
+                const std::lock_guard<std::mutex> lock(g_stats_m);
+                g_last_present_tp = std::chrono::steady_clock::time_point::min();
+            }
+            prev_frame_valid = false;
+            sample_proc_threads(proc_threads, false);
         }
     };
 

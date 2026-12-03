@@ -53,20 +53,31 @@ struct D3d9SamplerState {
     std::uint32_t max_anisotropy = 1;
     std::uint32_t srgb_texture = 0;
 
-    void set(std::uint32_t type, std::uint32_t value) noexcept {
+    bool set(std::uint32_t type, std::uint32_t value) noexcept {
+        auto assign = [](std::uint32_t& dst, std::uint32_t v) noexcept -> bool {
+            if (dst == v) return false;
+            dst = v;
+            return true;
+        };
         switch (type) {
-        case 1: address_u = value; break;
-        case 2: address_v = value; break;
-        case 3: address_w = value; break;
-        case 4: border_color = value; break;
-        case 5: mag_filter = value; break;
-        case 6: min_filter = value; break;
-        case 7: mip_filter = value; break;
-        case 8: std::memcpy(&lod_bias, &value, 4); break;
-        case 9: max_mip_level = value; break;
-        case 10: max_anisotropy = value; break;
-        case 11: srgb_texture = value; break;
-        default: break;
+        case 1: return assign(address_u, value);
+        case 2: return assign(address_v, value);
+        case 3: return assign(address_w, value);
+        case 4: return assign(border_color, value);
+        case 5: return assign(mag_filter, value);
+        case 6: return assign(min_filter, value);
+        case 7: return assign(mip_filter, value);
+        case 8: {
+            std::uint32_t cur = 0;
+            std::memcpy(&cur, &lod_bias, 4);
+            if (cur == value) return false;
+            std::memcpy(&lod_bias, &value, 4);
+            return true;
+        }
+        case 9: return assign(max_mip_level, value);
+        case 10: return assign(max_anisotropy, value);
+        case 11: return assign(srgb_texture, value);
+        default: return false;
         }
     }
 };
@@ -119,6 +130,14 @@ struct D3d9DrawState {
     std::array<std::uint32_t, 256> rs{};
     D3d9StageConstants vs_const{};
     D3d9StageConstants ps_const{};
+    // Monotonic generation counters bumped by tracked callers (`shim::D3d9` / `D3d9EffectInstance`)
+    // so the Vulkan backend can skip unchanged UBO/sampler/pipeline comparisons without memcmp.
+    // Zero means "untracked" (e.g. direct tests / capture replayer), falling back to full compare.
+    std::uint64_t vs_const_gen = 0;
+    std::uint64_t ps_const_gen = 0;
+    std::uint64_t sampler_gen = 0;
+    std::uint64_t pipeline_gen = 0;
+    std::uint16_t stream_mask = 0;  // bit s set iff streams[s].buffer != 0 (valid when pipeline_gen != 0)
 
     D3d9DrawState() { reset_defaults(); }
 
@@ -153,6 +172,8 @@ struct D3d9DrawState {
         rs[209] = 1;  // D3DRS_BLENDOPALPHA = D3DBLENDOP_ADD
         vs_const = {};
         ps_const = {};
+        vs_const_gen = ps_const_gen = sampler_gen = pipeline_gen = 0;
+        stream_mask = 0;
     }
 };
 
@@ -296,7 +317,9 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
                             std::uint32_t src_rows,
                             std::uint32_t src_cols,
                             std::uint32_t src_type,
-                            D3d9StageConstants& dst) {
+                            D3d9StageConstants& dst,
+                            std::uint32_t el_begin = 0U,
+                            std::uint32_t el_end = ~0U) {
     if (e.reg_count == 0 || val.empty()) return;
     auto read_word = [&](std::size_t idx) -> std::uint32_t {
         if (idx * 4U + 4U > val.size()) return 0U;
@@ -344,9 +367,43 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
         const bool col_major = (e.cls == 3U);
         const std::uint32_t regs_per_elem = col_major ? std::clamp<std::uint32_t>(e.cols, 1U, 4U)
                                                       : std::clamp<std::uint32_t>(e.rows, 1U, 4U);
+        const std::uint32_t first_el = std::min(el_begin, elems);
+        const std::uint32_t last_el = std::min(el_end, elems);
+        if (first_el >= last_el) return;
+
+        // Fast float 4x4 matrix path (covers world/view/proj/bone palette arrays).
+        if (val_ty == 3U && rows == 4U && cols == 4U && (regs_per_elem == 4U || (col_major && regs_per_elem == 3U))) {
+            const std::uint32_t full_els_by_reg = e.reg_count / regs_per_elem;
+            const std::uint32_t full_els_by_dst =
+                static_cast<std::uint32_t>(e.reg_index) < 256U ? (256U - static_cast<std::uint32_t>(e.reg_index)) / regs_per_elem : 0U;
+            const std::uint32_t full_els_by_val = static_cast<std::uint32_t>(val.size() / 64U);
+            const std::uint32_t fast_end = std::min({last_el, full_els_by_reg, full_els_by_dst, full_els_by_val});
+            const std::uint8_t* base_src = val.data();
+            for (std::uint32_t el = first_el; el < fast_end; ++el) {
+                const std::size_t rbase = static_cast<std::size_t>(e.reg_index) + static_cast<std::size_t>(el) * regs_per_elem;
+                float* out = &dst.c[rbase * 4U];
+                if (!col_major) {
+                    std::memcpy(out, base_src + static_cast<std::size_t>(el) * 64U, 64U);
+                } else {
+                    float m[16];
+                    std::memcpy(m, base_src + static_cast<std::size_t>(el) * 64U, 64U);
+                    out[0] = m[0]; out[1] = m[4]; out[2] = m[8];  out[3] = m[12];
+                    out[4] = m[1]; out[5] = m[5]; out[6] = m[9];  out[7] = m[13];
+                    out[8] = m[2]; out[9] = m[6]; out[10] = m[10]; out[11] = m[14];
+                    if (regs_per_elem == 4U) {
+                        out[12] = m[3]; out[13] = m[7]; out[14] = m[11]; out[15] = m[15];
+                    }
+                }
+            }
+            if (fast_end >= last_el) return;
+            // Fall through for any remaining partial/tail element starting at `max(first_el, fast_end)`.
+            el_begin = std::max(first_el, fast_end);
+        }
+
         const std::size_t words_per_elem = static_cast<std::size_t>(rows) * cols;
-        std::uint32_t reg_written = 0;
-        for (std::uint32_t el = 0; el < elems && reg_written < e.reg_count; ++el) {
+        const std::uint32_t start_el = std::min(el_begin, last_el);
+        std::uint32_t reg_written = start_el * regs_per_elem;
+        for (std::uint32_t el = start_el; el < last_el && reg_written < e.reg_count; ++el) {
             const std::size_t base_w = static_cast<std::size_t>(el) * words_per_elem;
             for (std::uint32_t v = 0; v < regs_per_elem && reg_written < e.reg_count; ++v, ++reg_written) {
                 const std::uint32_t ridx = static_cast<std::uint32_t>(e.reg_index) + reg_written;
@@ -373,7 +430,33 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
     const std::uint32_t src_w = std::clamp<std::uint32_t>(
         (src_rows != 0 && src_cols != 0) ? (src_rows * src_cols) : std::max<std::uint32_t>(1U, e.cols), 1U, 4U);
     const std::uint32_t n = std::min<std::uint32_t>(elems, e.reg_count);
-    for (std::uint32_t el = 0; el < n; ++el) {
+    const std::uint32_t first_el = std::min(el_begin, n);
+    const std::uint32_t last_el = std::min(el_end, n);
+    if (first_el >= last_el) return;
+
+    if (val_ty == 3U) {
+        const std::uint32_t dst_cap =
+            static_cast<std::uint32_t>(e.reg_index) < 256U ? (256U - static_cast<std::uint32_t>(e.reg_index)) : 0U;
+        const std::size_t bpe = static_cast<std::size_t>(src_w) * 4U;
+        const std::uint32_t val_cap = static_cast<std::uint32_t>(val.size() / bpe);
+        const std::uint32_t fast_end = std::min({last_el, dst_cap, val_cap});
+        if (src_w == 4U && first_el < fast_end) {
+            std::memcpy(&dst.c[(static_cast<std::size_t>(e.reg_index) + first_el) * 4U],
+                        val.data() + static_cast<std::size_t>(first_el) * 16U,
+                        static_cast<std::size_t>(fast_end - first_el) * 16U);
+            if (fast_end >= last_el) return;
+        } else if (first_el < fast_end) {
+            for (std::uint32_t el = first_el; el < fast_end; ++el) {
+                float* out4 = &dst.c[(static_cast<std::size_t>(e.reg_index) + el) * 4U];
+                std::memcpy(out4, val.data() + static_cast<std::size_t>(el) * bpe, bpe);
+                for (std::uint32_t c = src_w; c < 4U; ++c) out4[c] = 0.0F;
+            }
+            if (fast_end >= last_el) return;
+        }
+        el_begin = std::max(first_el, fast_end);
+    }
+
+    for (std::uint32_t el = std::min(el_begin, last_el); el < last_el; ++el) {
         const std::uint32_t ridx = static_cast<std::uint32_t>(e.reg_index) + el;
         if (ridx >= 256U) return;
         float* out4 = &dst.c[static_cast<std::size_t>(ridx) * 4U];
@@ -390,6 +473,10 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
 // sampler-to-texture links, and live parameter values. Used by both `D3d9CaptureReplayer` and
 // `shim::D3d9` when a `D3d9Backend` is attached.
 struct D3d9EffectInstance {
+    struct SamplerBinding {
+        std::uint32_t reg_index = 0;
+        int param_index = -1;
+    };
     struct PassShader {
         std::uint64_t shader_id = 0;
         d3d9sh::Ctab ctab;
@@ -399,6 +486,13 @@ struct D3d9EffectInstance {
         // per parameter per entry per draw.
         std::vector<int> params;
         std::vector<int> pre_params;
+        // Pre-indexed lookups for `commit_changes`: sampler bindings (reg_set==3), parameter ->
+        // ctab entry index (-1 if unused in this stage), and whether a parameter feeds the preshader.
+        std::vector<SamplerBinding> sampler_entries;
+        std::vector<int> param_to_ctab;
+        std::vector<std::uint8_t> param_is_pre;
+        bool has_dup_param = false;
+        std::uint32_t pre_in_floats = 0;
     };
     struct PassCompiled {
         PassShader vs;
@@ -413,9 +507,14 @@ struct D3d9EffectInstance {
     std::uint32_t current_tech = 0;
     std::uint32_t current_pass = 0;
     bool in_pass = false;
-    // When each parameter last changed (`set_param_bytes`), against the counter at the last commit:
-    // CommitChanges packs only what changed since, as D3DX does (BeginPass packs everything).
+    // When each parameter last changed (`set_param_bytes` / `set_matrix_transpose`), plus the
+    // compact list of dirty parameters and dirty byte bounds [dirty_lo, dirty_hi) since the last
+    // commit: CommitChanges visits only dirty parameters and packs only touched array elements.
     std::vector<std::uint64_t> param_gen;
+    std::vector<std::size_t> dirty_lo;
+    std::vector<std::size_t> dirty_hi;
+    std::vector<int> dirty_list;
+    D3d9StageConstants pre_in_{};
     std::uint64_t gen = 1;
     std::uint64_t committed_gen = 0;
 
@@ -425,13 +524,18 @@ struct D3d9EffectInstance {
         textures.clear();
         samplers.clear();
         compiled.clear();
-        values.reserve(effect.parameters.size());
-        param_gen.assign(effect.parameters.size(), 1);
+        dirty_list.clear();
+        const std::size_t nparams = effect.parameters.size();
+        values.reserve(nparams);
+        param_gen.assign(nparams, 1);
+        dirty_lo.assign(nparams, ~static_cast<std::size_t>(0));
+        dirty_hi.assign(nparams, 0);
+        dirty_list.reserve(nparams);
         gen = 1;
         committed_gen = 0;
-        textures.assign(effect.parameters.size(), 0);
-        samplers.resize(effect.parameters.size());
-        for (std::uint32_t i = 0; i < effect.parameters.size(); ++i) {
+        textures.assign(nparams, 0);
+        samplers.resize(nparams);
+        for (std::uint32_t i = 0; i < nparams; ++i) {
             values.push_back(effect.parameters[i].value);
             if (effect.parameters[i].type.is_sampler()) {
                 samplers[i] = fx::resolve_sampler(effect, i);
@@ -448,9 +552,58 @@ struct D3d9EffectInstance {
             (void)d3d9sh::parse_ctab(code, ps.ctab);
             (void)d3d9sh::parse_preshader(code, ps.preshader);
             ps.params.reserve(ps.ctab.entries.size());
-            for (const d3d9sh::CtabEntry& e : ps.ctab.entries) ps.params.push_back(find_param(e.name));
+            ps.param_to_ctab.assign(nparams, -1);
+            ps.param_is_pre.assign(nparams, 0U);
+            for (std::size_t ei = 0; ei < ps.ctab.entries.size(); ++ei) {
+                const d3d9sh::CtabEntry& e = ps.ctab.entries[ei];
+                const int pi = find_param(e.name);
+                ps.params.push_back(pi);
+                if (e.reg_set == 3U) {
+                    if (pi >= 0 && e.reg_index < 16U) {
+                        ps.sampler_entries.push_back({e.reg_index, pi});
+                    }
+                } else if (pi >= 0 && static_cast<std::size_t>(pi) < nparams) {
+                    if (ps.param_to_ctab[static_cast<std::size_t>(pi)] != -1) {
+                        ps.has_dup_param = true;
+                    } else {
+                        ps.param_to_ctab[static_cast<std::size_t>(pi)] = static_cast<int>(ei);
+                    }
+                }
+            }
             ps.pre_params.reserve(ps.preshader.ctab.entries.size());
-            for (const d3d9sh::CtabEntry& e : ps.preshader.ctab.entries) ps.pre_params.push_back(find_param(e.name));
+            std::uint32_t max_pre_in = 0U;
+            for (const d3d9sh::CtabEntry& e : ps.preshader.ctab.entries) {
+                const int pi = find_param(e.name);
+                ps.pre_params.push_back(pi);
+                if (pi >= 0 && static_cast<std::size_t>(pi) < nparams) {
+                    ps.param_is_pre[static_cast<std::size_t>(pi)] = 1U;
+                }
+                if (e.reg_set == 2U) {
+                    max_pre_in = std::max<std::uint32_t>(
+                        max_pre_in, (static_cast<std::uint32_t>(e.reg_index) + e.reg_count) * 4U);
+                }
+            }
+            for (const d3d9sh::PreshaderInsn& ins : ps.preshader.insns) {
+                const std::uint32_t lanes = std::max<std::uint32_t>(4U, ins.op & 0xFFU);
+                auto touch_in_op = [&](const d3d9sh::PreshaderOperand& op, bool is_dst) {
+                    if (!is_dst && op.reg_type == 2U) {
+                        if (op.indexed) {
+                            max_pre_in = 1024U;
+                        } else if (op.reg_num < 1024U) {
+                            max_pre_in = std::max<std::uint32_t>(
+                                max_pre_in, std::min<std::uint32_t>(1024U, op.reg_num + lanes));
+                        }
+                    }
+                    if (op.indexed && op.idx_type == 2U && op.idx_num < 1024U) {
+                        max_pre_in = std::max<std::uint32_t>(max_pre_in, op.idx_num + 1U);
+                    }
+                };
+                for (std::uint32_t si = 0; si < ins.nsrc && si < 4U; ++si) {
+                    touch_in_op(ins.src[si], false);
+                }
+                touch_in_op(ins.dst, true);
+            }
+            ps.pre_in_floats = std::min<std::uint32_t>(1024U, max_pre_in);
             backend.create_shader(ps.shader_id, is_pixel, code);
             cache.emplace(key, ps);
             return ps;
@@ -481,14 +634,75 @@ struct D3d9EffectInstance {
         return -1;
     }
 
+    void mark_dirty(std::size_t idx, std::size_t lo, std::size_t hi) {
+        if (idx >= dirty_lo.size() || lo >= hi) return;
+        if (dirty_hi[idx] <= dirty_lo[idx]) {
+            dirty_list.push_back(static_cast<int>(idx));
+            dirty_lo[idx] = lo;
+            dirty_hi[idx] = hi;
+        } else {
+            if (lo < dirty_lo[idx]) dirty_lo[idx] = lo;
+            if (hi > dirty_hi[idx]) dirty_hi[idx] = hi;
+        }
+    }
+
     // `offset`: where in the value the bytes go (an array element's handle, `name[i]`).
     void set_param_bytes(int pi, const void* src, std::size_t n, std::size_t offset = 0) {
         if (pi < 0 || static_cast<std::size_t>(pi) >= values.size() || src == nullptr) return;
-        std::vector<std::uint8_t>& v = values[static_cast<std::size_t>(pi)];
+        const auto idx = static_cast<std::size_t>(pi);
+        std::vector<std::uint8_t>& v = values[idx];
         if (offset >= v.size()) return;
         const std::size_t count = std::min(n, v.size() - offset);
-        if (count != 0) std::memcpy(v.data() + offset, src, count);
-        if (static_cast<std::size_t>(pi) < param_gen.size()) param_gen[static_cast<std::size_t>(pi)] = ++gen;
+        if (count != 0) {
+            // Skip dirtying when a small parameter (scalar/vector/matrix) is rewritten with the
+            // exact same bytes (avoids re-running preshaders and re-uploading PS UBOs on repeated
+            // material state; assumes raw Set*ShaderConstant* does not overwrite registers mid-pass).
+            if (count <= 64U && std::memcmp(v.data() + offset, src, count) == 0) return;
+            std::memcpy(v.data() + offset, src, count);
+            mark_dirty(idx, offset, offset + count);
+        }
+        if (idx < param_gen.size()) param_gen[idx] = ++gen;
+    }
+
+    // Transposes `matrix_count` 4x4 float matrices directly into `values[pi]` at `offset`,
+    // avoiding intermediate scratch buffers.
+    void set_matrix_transpose(int pi, const void* src, std::size_t matrix_count, std::size_t offset = 0) {
+        if (pi < 0 || static_cast<std::size_t>(pi) >= values.size() || src == nullptr || matrix_count == 0) return;
+        const auto idx = static_cast<std::size_t>(pi);
+        std::vector<std::uint8_t>& v = values[idx];
+        if (offset >= v.size()) return;
+        const std::size_t avail = v.size() - offset;
+        const std::size_t total = (matrix_count > avail / 64U) ? avail : (matrix_count * 64U);
+        const std::size_t full_mats = total / 64U;
+        const auto* sbytes = static_cast<const std::uint8_t*>(src);
+        std::uint8_t* dbytes = v.data() + offset;
+        for (std::size_t k = 0; k < full_mats; ++k) {
+            float s[16], t[16];
+            std::memcpy(s, sbytes + k * 64U, 64U);
+            t[0] = s[0];  t[1] = s[4];  t[2] = s[8];   t[3] = s[12];
+            t[4] = s[1];  t[5] = s[5];  t[6] = s[9];   t[7] = s[13];
+            t[8] = s[2];  t[9] = s[6];  t[10] = s[10]; t[11] = s[14];
+            t[12] = s[3]; t[13] = s[7]; t[14] = s[11]; t[15] = s[15];
+            std::memcpy(dbytes + k * 64U, t, 64U);
+        }
+        const std::size_t rem = total - full_mats * 64U;
+        if (rem != 0 && full_mats < matrix_count) {
+            float s[16], t[16];
+            std::memcpy(s, sbytes + full_mats * 64U, 64U);
+            t[0] = s[0];  t[1] = s[4];  t[2] = s[8];   t[3] = s[12];
+            t[4] = s[1];  t[5] = s[5];  t[6] = s[9];   t[7] = s[13];
+            t[8] = s[2];  t[9] = s[6];  t[10] = s[10]; t[11] = s[14];
+            t[12] = s[3]; t[13] = s[7]; t[14] = s[11]; t[15] = s[15];
+            std::memcpy(dbytes + full_mats * 64U, t, rem);
+        }
+        if (total != 0) mark_dirty(idx, offset, offset + total);
+        if (idx < param_gen.size()) param_gen[idx] = ++gen;
+    }
+
+    void set_texture(int pi, std::uint64_t tex) noexcept {
+        if (pi >= 0 && static_cast<std::size_t>(pi) < textures.size()) {
+            textures[static_cast<std::size_t>(pi)] = tex;
+        }
     }
 
     // Commits the active pass's VS/PS shaders, CTAB constants, PRES preshader outputs, and samplers
@@ -502,56 +716,141 @@ struct D3d9EffectInstance {
     void commit_impl(D3d9DrawState& draw_state, bool changed_only) {
         if (!in_pass || current_tech >= compiled.size() || current_pass >= compiled[current_tech].size()) return;
         const PassCompiled& pass = compiled[current_tech][current_pass];
-        if (pass.vs.shader_id != 0) draw_state.vs = pass.vs.shader_id;
-        if (pass.ps.shader_id != 0) draw_state.ps = pass.ps.shader_id;
-        const std::uint64_t since = committed_gen;
-        auto changed = [&](int pi) {
-            return pi >= 0 && static_cast<std::size_t>(pi) < param_gen.size() && param_gen[static_cast<std::size_t>(pi)] > since;
+        if (pass.vs.shader_id != 0 && draw_state.vs != pass.vs.shader_id) {
+            draw_state.vs = pass.vs.shader_id;
+            if (draw_state.pipeline_gen != 0U) ++draw_state.pipeline_gen;
+        }
+        if (pass.ps.shader_id != 0 && draw_state.ps != pass.ps.shader_id) {
+            draw_state.ps = pass.ps.shader_id;
+            if (draw_state.pipeline_gen != 0U) ++draw_state.pipeline_gen;
+        }
+
+        auto pack_entry_range = [&](const d3d9sh::CtabEntry& e, int pi, D3d9StageConstants& sc,
+                                    std::size_t lo, std::size_t hi) {
+            const fx::TypeDef& td = effect.parameters[static_cast<std::size_t>(pi)].type;
+            std::uint32_t el_lo = 0U, el_hi = ~0U;
+            if (e.reg_set == 2U && lo < hi) {
+                std::size_t bpe = 0;
+                if (e.cls == 2U || e.cls == 3U) {
+                    const std::uint32_t rows = std::clamp<std::uint32_t>(td.rows != 0 ? td.rows : e.rows, 1U, 4U);
+                    const std::uint32_t cols = std::clamp<std::uint32_t>(td.columns != 0 ? td.columns : e.cols, 1U, 4U);
+                    bpe = static_cast<std::size_t>(rows) * cols * 4U;
+                } else {
+                    const std::uint32_t src_w = std::clamp<std::uint32_t>(
+                        (td.rows != 0 && td.columns != 0) ? (td.rows * td.columns) : std::max<std::uint32_t>(1U, e.cols),
+                        1U, 4U);
+                    bpe = static_cast<std::size_t>(src_w) * 4U;
+                }
+                if (bpe > 0U) {
+                    el_lo = static_cast<std::uint32_t>(lo / bpe);
+                    el_hi = static_cast<std::uint32_t>((hi + bpe - 1U) / bpe);
+                }
+            }
+            d3d9_fx_detail::pack_ctab_entry(
+                e, values[static_cast<std::size_t>(pi)], td.rows, td.columns, td.type, sc, el_lo, el_hi);
         };
 
-        auto bind_ctab = [&](const d3d9sh::Ctab& ctab, const std::vector<int>& params, D3d9StageConstants& sc,
-                             bool bind_samplers, bool only_changed) {
+        auto bind_full_ctab = [&](const d3d9sh::Ctab& ctab, const std::vector<int>& params, D3d9StageConstants& sc) -> bool {
+            bool wrote = false;
             for (std::size_t ei = 0; ei < ctab.entries.size(); ++ei) {
                 const d3d9sh::CtabEntry& e = ctab.entries[ei];
+                if (e.reg_set == 3U) continue;
                 const int pi = ei < params.size() ? params[ei] : find_param(e.name);
-                if (only_changed && e.reg_set != 3U && !changed(pi)) continue;
-                if (e.reg_set == 3U) {
-                    if (bind_samplers && pi >= 0 && e.reg_index < 16U) {
-                        const fx::ResolvedSampler& rs = samplers[static_cast<std::size_t>(pi)];
-                        if (rs.texture_param >= 0 && static_cast<std::size_t>(rs.texture_param) < textures.size()) {
-                            draw_state.textures[e.reg_index] = textures[static_cast<std::size_t>(rs.texture_param)];
-                        }
-                        for (const auto& [stype, sval] : rs.sampler_states) {
-                            draw_state.samplers[e.reg_index].set(stype, sval);
-                        }
-                    }
-                    continue;
-                }
                 if (pi >= 0) {
                     const fx::TypeDef& td = effect.parameters[static_cast<std::size_t>(pi)].type;
-                    d3d9_fx_detail::pack_ctab_entry(e, values[static_cast<std::size_t>(pi)], td.rows, td.columns, td.type, sc);
+                    d3d9_fx_detail::pack_ctab_entry(
+                        e, values[static_cast<std::size_t>(pi)], td.rows, td.columns, td.type, sc);
+                    wrote = true;
                 } else if (!e.default_value.empty()) {
                     d3d9_fx_detail::pack_ctab_entry(e, e.default_value, e.rows, e.cols, e.type, sc);
+                    wrote = true;
                 }
             }
+            return wrote;
         };
 
-        auto apply_stage = [&](const PassShader& sh, D3d9StageConstants& sc) {
+        auto apply_stage = [&](const PassShader& sh, D3d9StageConstants& sc, bool is_vs) {
             if (sh.shader_id == 0) return;
-            bind_ctab(sh.ctab, sh.params, sc, true, changed_only);
+            bool consts_written = false;
+            bool samplers_changed = false;
+
+            if (!changed_only) {
+                consts_written = bind_full_ctab(sh.ctab, sh.params, sc);
+            } else if (!dirty_list.empty()) {
+                if (!sh.has_dup_param) {
+                    for (int pi : dirty_list) {
+                        const auto idx = static_cast<std::size_t>(pi);
+                        if (idx >= sh.param_to_ctab.size()) continue;
+                        const int ei = sh.param_to_ctab[idx];
+                        if (ei < 0) continue;
+                        pack_entry_range(sh.ctab.entries[static_cast<std::size_t>(ei)], pi, sc,
+                                         dirty_lo[idx], dirty_hi[idx]);
+                        consts_written = true;
+                    }
+                } else {
+                    for (std::size_t ei = 0; ei < sh.ctab.entries.size(); ++ei) {
+                        const d3d9sh::CtabEntry& e = sh.ctab.entries[ei];
+                        if (e.reg_set == 3U) continue;
+                        const int pi = sh.params[ei];
+                        if (pi < 0 || static_cast<std::size_t>(pi) >= dirty_lo.size()) continue;
+                        const auto idx = static_cast<std::size_t>(pi);
+                        if (dirty_hi[idx] <= dirty_lo[idx]) continue;
+                        pack_entry_range(e, pi, sc, dirty_lo[idx], dirty_hi[idx]);
+                        consts_written = true;
+                    }
+                }
+            }
+
+            // Bind samplers (typically 0 for VS, 2-3 for PS).
+            for (const SamplerBinding& sb : sh.sampler_entries) {
+                const fx::ResolvedSampler& rs = samplers[static_cast<std::size_t>(sb.param_index)];
+                if (rs.texture_param >= 0 && static_cast<std::size_t>(rs.texture_param) < textures.size()) {
+                    draw_state.textures[sb.reg_index] = textures[static_cast<std::size_t>(rs.texture_param)];
+                }
+                for (const auto& [stype, sval] : rs.sampler_states) {
+                    if (draw_state.samplers[sb.reg_index].set(stype, sval)) samplers_changed = true;
+                }
+            }
+
             if (!sh.preshader.empty()) {
                 bool rerun = !changed_only;
-                for (std::size_t k = 0; !rerun && k < sh.pre_params.size(); ++k) rerun = changed(sh.pre_params[k]);
+                if (!rerun) {
+                    for (int pi : dirty_list) {
+                        const auto idx = static_cast<std::size_t>(pi);
+                        if (idx < sh.param_is_pre.size() && sh.param_is_pre[idx] != 0U) {
+                            rerun = true;
+                            break;
+                        }
+                    }
+                }
                 if (rerun) {
-                    D3d9StageConstants pin;
-                    bind_ctab(sh.preshader.ctab, sh.pre_params, pin, false, false);
-                    d3d9sh::eval_preshader(sh.preshader, pin.c, sc.c, sc.i, sc.b);
+                    if (sh.pre_in_floats != 0U) {
+                        std::memset(pre_in_.c.data(), 0, static_cast<std::size_t>(sh.pre_in_floats) * sizeof(float));
+                    }
+                    (void)bind_full_ctab(sh.preshader.ctab, sh.pre_params, pre_in_);
+                    d3d9sh::eval_preshader(sh.preshader, pre_in_.c, sc.c, sc.i, sc.b);
+                    consts_written = true;
                 }
             }
+
+            if (consts_written) {
+                if (is_vs) {
+                    if (draw_state.vs_const_gen != 0U) ++draw_state.vs_const_gen;
+                } else {
+                    if (draw_state.ps_const_gen != 0U) ++draw_state.ps_const_gen;
+                }
+            }
+            if (samplers_changed && draw_state.sampler_gen != 0U) ++draw_state.sampler_gen;
         };
 
-        apply_stage(pass.vs, draw_state.vs_const);
-        apply_stage(pass.ps, draw_state.ps_const);
+        apply_stage(pass.vs, draw_state.vs_const, true);
+        apply_stage(pass.ps, draw_state.ps_const, false);
+        for (int pi : dirty_list) {
+            const auto idx = static_cast<std::size_t>(pi);
+            dirty_lo[idx] = ~static_cast<std::size_t>(0);
+            dirty_hi[idx] = 0;
+        }
+        dirty_list.clear();
         committed_gen = gen;
     }
 };

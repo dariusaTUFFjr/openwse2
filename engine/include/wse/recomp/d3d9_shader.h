@@ -824,6 +824,7 @@ struct Preshader {
     Ctab ctab;
     std::vector<float> literals;
     std::vector<PreshaderInsn> insns;
+    std::uint32_t max_temp = 1024U;  // upper bound on TEMP r[] float indices accessed (1024 = full)
 
     [[nodiscard]] bool empty() const noexcept { return insns.empty(); }
 };
@@ -890,15 +891,30 @@ inline bool parse_preshader(std::span<const std::uint8_t> bytecode, Preshader& o
                             std::uint32_t nins = 0;
                             if (!rd32(off, nins) || nins > 4096U) return false;
                             out.insns.reserve(nins);
+                            std::uint32_t max_t = 0U;
+                            auto track_temp = [&](const PreshaderOperand& opnd, std::uint32_t lanes) {
+                                if (opnd.indexed && opnd.idx_type == 7U) max_t = 1024U;
+                                if (opnd.reg_type == 7U) {
+                                    if (opnd.indexed) {
+                                        max_t = 1024U;
+                                    } else if (opnd.reg_num < 1024U) {
+                                        max_t = std::min<std::uint32_t>(1024U, std::max(max_t, opnd.reg_num + lanes));
+                                    }
+                                }
+                            };
                             for (std::uint32_t k = 0; k < nins; ++k) {
                                 PreshaderInsn ins;
                                 if (!rd32(off, ins.op) || !rd32(off, ins.nsrc) || ins.nsrc > 4U) return false;
+                                const std::uint32_t lanes = std::max<std::uint32_t>(4U, ins.op & 0xFFU);
                                 for (std::uint32_t s = 0; s < ins.nsrc; ++s) {
                                     if (!rd_opnd(off, ins.src[s])) return false;
+                                    track_temp(ins.src[s], lanes);
                                 }
                                 if (!rd_opnd(off, ins.dst)) return false;
+                                track_temp(ins.dst, lanes);
                                 out.insns.push_back(ins);
                             }
+                            out.max_temp = out.insns.size() == nins ? max_t : std::max(out.max_temp, max_t);
                         }
                     } else {
                         const std::size_t plen = static_cast<std::size_t>((ptok >> 24) & 0xFU) * 4U;
@@ -940,7 +956,9 @@ inline void eval_preshader(const Preshader& ps,
                            std::span<std::int32_t, 64> out_i,
                            std::span<std::int32_t, 64> out_b) {
     if (ps.insns.empty()) return;
-    std::array<float, 1024> temps{};
+    std::array<float, 1024> temps;
+    const std::uint32_t zero_n = std::min<std::uint32_t>(1024U, ps.max_temp);
+    if (zero_n != 0U) std::memset(temps.data(), 0, static_cast<std::size_t>(zero_n) * sizeof(float));
     auto read_raw = [&](std::uint32_t rtype, std::uint32_t idx) -> float {
         switch (rtype) {
         case 1: return idx < ps.literals.size() ? ps.literals[idx] : 0.0F;

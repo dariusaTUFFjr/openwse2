@@ -159,6 +159,9 @@ public:
         // this platform). `cpu_ms` minus this is the time it waited (on the game's other
         // threads, a lock, the loader).
         double thread_cpu_ms = -1.0;
+        // Per-frame (most recent present) durations, not window-averaged, for stutter spike reports.
+        double last_present_ms = 0.0;
+        double last_fence_wait_ms = 0.0;
     };
     [[nodiscard]] FrameTimings last_frame_timings() const noexcept;
     struct DrawStats {
@@ -176,6 +179,8 @@ public:
         std::uint64_t state_binds_skipped = 0;
         std::uint64_t render_passes = 0;  // game render passes begun (each loads and stores its targets)
         std::uint64_t draw_ns = 0;  // wall time inside draw_indexed / draw_primitive, waiting for the lock included
+        std::uint64_t mip_gens = 0;       // generate_mipmaps executions (vkCmdBlitImage mip chains)
+        double mip_gen_gpu_ms = 0.0;      // cumulative GPU ms of mipgen passes (from timestamps when supported)
     };
     [[nodiscard]] DrawStats draw_stats() const noexcept;
     // What the device holds in memory (on a phone, GPU memory is system RAM), for the report's
