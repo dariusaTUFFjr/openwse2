@@ -42,6 +42,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../../engine/src/recomp/code_loader.h"
 #include "../../engine/src/recomp/r4_startup.h"
 #include "../../engine/src/recomp/recomp_llvm.h"
 #include "aaudio_device.h"
@@ -975,6 +976,10 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     }
     o.profile_out = g_profile_out;
     o.crash_report_path = g_crash_report_path.empty() ? (user_root / "crash_report.txt").string() : g_crash_report_path;
+    const std::string sym_map_path = (work / "translated_syms.map").string();
+    if (wse::recomp::LoadedCode::set_sym_map_path(sym_map_path, module_name.empty() ? std::string("Native") : module_name)) {
+        report("symmap: " + sym_map_path + "\n");
+    }
     if (hud) hud->update("Reading the game…");
     if (!game_install->read_file("mb_warband_wse2_x64.exe", o.exe) ||
         !game_install->read_file("lua5164.dll", o.lua) ||

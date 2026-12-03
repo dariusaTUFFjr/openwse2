@@ -34,6 +34,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__linux__)
+#include <pthread.h>
+#endif
+
 #include "wse/asset/audio.h"
 #include "wse/platform/audio.h"
 #include "wse/recomp/combat_haptics.h"
@@ -1530,7 +1534,9 @@ private:
         }
     }
 
-    std::size_t pump_locked(std::size_t target_queued_frames, std::size_t max_block_frames) {
+    std::size_t pump_one_block_locked(std::size_t target_queued_frames, std::size_t max_block_frames,
+                                      bool& more_needed) {
+        more_needed = false;
         if (app_paused_ || max_block_frames == 0U) {
             return 0U;
         }
@@ -1544,18 +1550,48 @@ private:
         if (queued >= target_queued_frames) {
             return 0U;
         }
-        std::size_t remaining = target_queued_frames - queued;
+        const std::size_t remaining = target_queued_frames - queued;
+        const std::size_t block = std::min(remaining, max_block_frames);
+        pump_buf_.assign(block * 2U, 0.0F);
+        mix_locked(block, pump_buf_.data());
+        if (!audio_device_->submit_frames(pump_buf_)) {
+            if (on_device_recover) recover_wanted_ = true;
+            return 0U;
+        }
+        more_needed = (remaining > block);
+        return block;
+    }
+
+    std::size_t pump_locked(std::size_t target_queued_frames, std::size_t max_block_frames) {
+        if (max_block_frames == 0U || target_queued_frames == 0U) return 0U;
+        const std::size_t max_iters = 1U + (target_queued_frames - 1U) / max_block_frames;
         std::size_t submitted = 0U;
-        while (remaining > 0U) {
-            const std::size_t block = std::min(remaining, max_block_frames);
-            pump_buf_.assign(block * 2U, 0.0F);
-            mix_locked(block, pump_buf_.data());
-            if (!audio_device_->submit_frames(pump_buf_)) {
-                if (on_device_recover) recover_wanted_ = true;
-                break;
+        for (std::size_t iter = 0; iter < max_iters; ++iter) {
+            bool more = false;
+            const std::size_t n = pump_one_block_locked(target_queued_frames, max_block_frames, more);
+            submitted += n;
+            if (n == 0U || !more) break;
+        }
+        return submitted;
+    }
+
+    // Mixes at most one block per `m_` acquisition so the game thread's FMOD calls never wait behind
+    // a multi-block catch-up after an underrun.
+    std::size_t pump_chunked(std::unique_lock<std::mutex>& lock, std::size_t target_queued_frames,
+                             std::size_t max_block_frames) {
+        if (max_block_frames == 0U || target_queued_frames == 0U) return 0U;
+        const std::size_t max_iters = 1U + (target_queued_frames - 1U) / max_block_frames;
+        std::size_t submitted = 0U;
+        for (std::size_t iter = 0; iter < max_iters && !stop_worker_; ++iter) {
+            bool more = false;
+            const std::size_t n = pump_one_block_locked(target_queued_frames, max_block_frames, more);
+            submitted += n;
+            if (n == 0U || !more) break;
+            if (iter + 1U < max_iters) {
+                lock.unlock();
+                std::this_thread::yield();
+                lock.lock();
             }
-            submitted += block;
-            remaining -= block;
         }
         return submitted;
     }
@@ -1587,15 +1623,18 @@ private:
     static constexpr std::chrono::milliseconds kWorkerTick{10};
 
     void worker_loop() {
+#if defined(__linux__)
+        (void)pthread_setname_np(pthread_self(), "wse-audio");
+#endif
         std::unique_lock<std::mutex> lock(m_);
         auto last_tick = std::chrono::steady_clock::now();
         while (!stop_worker_) {
             const auto now = std::chrono::steady_clock::now();
-            std::size_t pumped = pump_locked(2048U, 512U);
+            std::size_t pumped = pump_chunked(lock, 2048U, 512U);
             // A failed reopen (no audio route yet) is retried every 500 ms, not every tick.
             if (recover_wanted_ && !stop_worker_ && !app_paused_ && now >= next_recover_at_) {
                 if (recover_device(lock)) {
-                    pumped += pump_locked(2048U, 512U);
+                    pumped += pump_chunked(lock, 2048U, 512U);
                 } else {
                     next_recover_at_ = now + std::chrono::milliseconds{500};
                 }
