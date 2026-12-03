@@ -681,11 +681,28 @@ bool handler_never_resumes(const ImageView& view, const PeImage& img, const PeFu
     return n_try == 0;
 }
 
+bool handler_is_cxx_eh3(const ImageView& view, const PeImage& img, const PeFunctionRange& r,
+                        const std::set<std::uint64_t>& cxx_eh3) {
+    const std::uint64_t base = img.image_base;
+    std::uint8_t flags = 0;
+    const std::uint64_t tail = unwind_tail(view, base + r.unwind, flags);
+    std::uint32_t handler = 0;
+    if (tail == 0 || (flags & 0x3) == 0 || (flags & 0x4) != 0 || !view.read32(tail, handler) || handler == 0) {
+        return false;
+    }
+    if (cxx_eh3.count(base + handler) == 0) return false;
+    std::uint32_t fi = 0;
+    std::uint32_t magic = 0;
+    return view.read32(tail + 4, fi) && fi != 0 && view.read32(base + fi, magic) &&
+           magic >= 0x19930520U && magic <= 0x19930522U;
+}
+
 EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                                       const std::set<std::uint64_t>& entries) {
     EhContinuations out;
     const std::uint64_t base = img.image_base;
     std::set<std::uint32_t> func_infos;
+    std::map<std::uint32_t, std::vector<std::uint64_t>> fi_owners;
     for (const PeFunctionRange& r : img.functions) {
         std::uint8_t flags = 0;
         const std::uint64_t tail = unwind_tail(view, base + r.unwind, flags);
@@ -699,16 +716,20 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
             continue;
         }
         func_infos.insert(fi);
+        fi_owners[fi].push_back(base + r.begin);
     }
     out.func_infos = func_infos.size();
 
     std::set<std::uint64_t> funclets;
+    std::map<std::uint32_t, std::vector<std::uint64_t>> fi_funclets;
+    std::set<std::uint32_t> fi_incomplete;
     for (const std::uint32_t fi : func_infos) {
         // FuncInfo (x64): magic, maxState, dispUnwindMap, nTryBlocks, dispTryBlockMap, ...
         std::uint32_t n_try = 0;
         std::uint32_t try_map = 0;
         if (!view.read32(base + fi + 12, n_try) || !view.read32(base + fi + 16, try_map) ||
             n_try > kMaxEhEntries) {
+            fi_incomplete.insert(fi);
             continue;
         }
         for (std::uint32_t t = 0; t < n_try; ++t) {
@@ -717,6 +738,7 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
             std::uint32_t n_catch = 0;
             std::uint32_t handlers = 0;
             if (!view.read32(e + 12, n_catch) || !view.read32(e + 16, handlers) || n_catch > kMaxEhEntries) {
+                fi_incomplete.insert(fi);
                 break;
             }
             for (std::uint32_t h = 0; h < n_catch; ++h) {
@@ -725,12 +747,16 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                 if (view.read32(base + handlers + 20ULL * h + 12, funclet) && funclet != 0 &&
                     view.in_text(base + funclet)) {
                     funclets.insert(base + funclet);
+                    fi_funclets[fi].push_back(base + funclet);
+                } else {
+                    fi_incomplete.insert(fi);
                 }
             }
         }
     }
 
     Discoverer disc(view);
+    std::set<std::uint64_t> funclet_with_cont;
     for (const std::uint64_t f : funclets) {
         ++out.catch_handlers;
         const DFunction fn = disc.discover(f, entries);
@@ -750,8 +776,29 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                 found = true;
             }
         }
-        if (!found) {
+        if (found) {
+            funclet_with_cont.insert(f);
+        } else {
             ++out.handlers_without;
+        }
+    }
+    for (const auto& [fi, owners] : fi_owners) {
+        if (fi_incomplete.count(fi) != 0) continue;
+        const auto fl_it = fi_funclets.find(fi);
+        if (fl_it == fi_funclets.end() || fl_it->second.empty()) continue;
+        bool all_ok = true;
+        for (const std::uint64_t fl : fl_it->second) {
+            if (funclet_with_cont.count(fl) == 0) {
+                all_ok = false;
+                break;
+            }
+        }
+        if (!all_ok) continue;
+        for (const std::uint64_t owner : owners) {
+            const auto cit = out.by_function.find(owner);
+            if (cit != out.by_function.end() && !cit->second.empty()) {
+                out.complete_functions.insert(owner);
+            }
         }
     }
     return out;

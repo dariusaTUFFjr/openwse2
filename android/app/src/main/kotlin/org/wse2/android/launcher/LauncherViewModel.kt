@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
@@ -131,6 +133,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private val _saveManagerState = MutableStateFlow(SaveManagerUiState())
     val saveManagerState: StateFlow<SaveManagerUiState> = _saveManagerState.asStateFlow()
+
+    private val _controlsEditorOpen = MutableStateFlow(false)
+    val controlsEditorOpen: StateFlow<Boolean> = _controlsEditorOpen.asStateFlow()
+
+    private val _controlsIconRefreshVersion = MutableStateFlow(0)
+    val controlsIconRefreshVersion: StateFlow<Int> = _controlsIconRefreshVersion.asStateFlow()
+
+    private var pendingIconButtonId: String? = null
 
     private val _pendingPreparedZip = MutableStateFlow<PendingPreparedZip?>(null)
     val pendingPreparedZip: StateFlow<PendingPreparedZip?> = _pendingPreparedZip.asStateFlow()
@@ -333,6 +343,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val mod = current.modules[position]
         prefs().edit().putString(KEY_SELECTED_MODULE, mod.folderName).apply()
         _modulesState.value = current.copy(selectedIndex = position)
+        restoreRglConfig(mod.folderName)
         if (uri != null) {
             selectHeroArtForModule(uri, gen, mod.modulePath)
         }
@@ -416,7 +427,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun onRecompActivityReturned() {
         r4Runner.refreshAllStorageSizes()
         refreshDiagnostics()
-        restoreRglConfig()
+        val mod = activeModuleFolderName()
+        settingsExecutor.execute {
+            RglConfigStore.captureActiveConfigForModule(app.filesDir, mod)
+        }
+        restoreRglConfig(mod)
         syncSaveMirrorNow(silentIfUnset = true)
         val reportFile = File(app.filesDir, "recomp/r4/report.txt")
         val tree = _installFolder.value.treeUri
@@ -519,6 +534,88 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun dismissSaveManager() {
         _saveManagerState.value = _saveManagerState.value.copy(visible = false, statusMessage = null)
+    }
+
+    // ---- Home-screen Controls Editor & External Button Image Picker ----
+
+    fun openControlsEditor() {
+        _controlsEditorOpen.value = true
+    }
+
+    fun dismissControlsEditor() {
+        _controlsEditorOpen.value = false
+    }
+
+    fun requestPickButtonIcon(buttonId: String) {
+        pendingIconButtonId = buttonId
+        _events.trySend(LauncherEvent.PickButtonIconRequested(buttonId))
+    }
+
+    fun onButtonIconPicked(uri: Uri) {
+        val buttonId = pendingIconButtonId ?: return
+        pendingIconButtonId = null
+        val mod = activeModuleFolderName()
+        executor.execute {
+            val ok = try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                app.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                val rawW = bounds.outWidth
+                val rawH = bounds.outHeight
+                if (rawW > 0 && rawH > 0) {
+                    var sample = 1
+                    while ((rawW / (sample * 2)) >= 256 && (rawH / (sample * 2)) >= 256) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val decoded = app.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
+                    if (decoded != null) {
+                        var cropped: Bitmap? = null
+                        var scaled: Bitmap? = null
+                        try {
+                            val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
+                            val x0 = (decoded.width - side) / 2
+                            val y0 = (decoded.height - side) / 2
+                            cropped = Bitmap.createBitmap(decoded, x0, y0, side, side)
+                            scaled = Bitmap.createScaledBitmap(cropped, 128, 128, true)
+                            val dst = ModuleProfileStore.buttonIconFile(app.filesDir, mod, buttonId)
+                            dst.parentFile?.mkdirs()
+                            val tmp = File(dst.parentFile, "${dst.name}.tmp")
+                            tmp.outputStream().use { out ->
+                                scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
+                            }
+                            if (!tmp.renameTo(dst)) {
+                                tmp.copyTo(dst, overwrite = true)
+                                tmp.delete()
+                            }
+                            true
+                        } finally {
+                            if (scaled != null && scaled !== cropped && scaled !== decoded) scaled.recycle()
+                            if (cropped != null && cropped !== decoded) cropped.recycle()
+                            decoded.recycle()
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } catch (_: Throwable) {
+                false
+            }
+            mainHandler.post {
+                if (!isCleared.get()) {
+                    if (ok) {
+                        _controlsIconRefreshVersion.value = _controlsIconRefreshVersion.value + 1
+                    } else {
+                        _events.trySend(LauncherEvent.ShowToast("Could not load the selected image."))
+                    }
+                }
+            }
+        }
     }
 
     fun refreshSaveManager(statusMessage: String? = null) {
@@ -754,29 +851,37 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         )
         _statusLog.value = "Getting $moduleName ready to play…"
-        r4Runner.prepareForLiveVulkan(treeUri) { copyDir, workDir, jobs ->
-            if (!isCleared.get()) {
-                _events.trySend(
-                    LauncherEvent.LaunchRecompVulkan(
-                        treeUri = treeUri.toString(),
-                        copyDir = copyDir,
-                        workDir = workDir,
-                        moduleName = moduleName,
-                        jobs = jobs,
-                        driverMode = mode,
-                        customIcdPath = icdPath,
-                        nativeLibDir = nativeLibDir,
-                        shaderCacheDir = shaderCache.absolutePath,
-                        maxTextureSize = maxTex,
-                        sharpness = modPic.sharpnessValue,
-                        fxaa = modPic.fxaa,
-                        customDriverSharedBuffers = _customDriverSharedBuffers.value,
-                        targetFps = modPic.targetFps,
-                        strictTso = _strictTso.value,
-                        recordPgoProfile = _recordPgoProfile.value,
-                        showFpsOverlay = _showFpsOverlay.value
-                    )
-                )
+        // Serialize module rgl_config.ini activation on settingsExecutor so any in-flight
+        // Settings save finishes before we copy the module's config to WSE2's active slot.
+        settingsExecutor.execute {
+            RglConfigStore.activateModuleConfig(app.filesDir, moduleName)
+            mainHandler.post {
+                if (isCleared.get()) return@post
+                r4Runner.prepareForLiveVulkan(treeUri) { copyDir, workDir, jobs ->
+                    if (!isCleared.get()) {
+                        _events.trySend(
+                            LauncherEvent.LaunchRecompVulkan(
+                                treeUri = treeUri.toString(),
+                                copyDir = copyDir,
+                                workDir = workDir,
+                                moduleName = moduleName,
+                                jobs = jobs,
+                                driverMode = mode,
+                                customIcdPath = icdPath,
+                                nativeLibDir = nativeLibDir,
+                                shaderCacheDir = shaderCache.absolutePath,
+                                maxTextureSize = maxTex,
+                                sharpness = modPic.sharpnessValue,
+                                fxaa = modPic.fxaa,
+                                customDriverSharedBuffers = _customDriverSharedBuffers.value,
+                                targetFps = modPic.targetFps,
+                                strictTso = _strictTso.value,
+                                recordPgoProfile = _recordPgoProfile.value,
+                                showFpsOverlay = _showFpsOverlay.value
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -1127,25 +1232,32 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         commitSettingsChange(next, json, refreshGraphics = false)
     }
 
+    private fun activeModuleFolderName(): String =
+        _modulesState.value.selectedModule?.folderName?.ifBlank { null }
+            ?: prefs().getString(KEY_SELECTED_MODULE, null)?.ifBlank { null }
+            ?: "Native"
+
     fun updateRglConfig(transform: (RglConfigState) -> RglConfigState) {
         if (rglLoaded) {
             val current = _settingsState.value
             _settingsState.value = current.copy(rglConfig = transform(current.rglConfig))
         }
         val filesDir = app.filesDir
+        val mod = activeModuleFolderName()
         settingsExecutor.execute {
-            val base = rglOnDisk ?: RglConfigStore.load(filesDir).first
+            val base = rglOnDisk ?: RglConfigStore.loadForModule(filesDir, mod).first
             val updated = transform(base)
             if (updated == base) return@execute
-            writeRglConfig(filesDir, updated, okToast = null, failToast = "Could not save the game settings.")
+            writeRglConfig(filesDir, mod, updated, okToast = null, failToast = "Could not save the game settings.")
         }
     }
 
     fun resetRglConfigToDefaults() {
         val filesDir = app.filesDir
+        val mod = activeModuleFolderName()
         settingsExecutor.execute {
             // WSE2 writes its own defaults when the file is missing; the old file is kept aside.
-            val ok = RglConfigStore.reset(filesDir)
+            val ok = RglConfigStore.resetForModule(filesDir, mod)
             if (ok) rglOnDisk = null
             mainHandler.post {
                 if (isCleared.get()) return@post
@@ -1157,7 +1269,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
                 _events.trySend(
                     LauncherEvent.ShowToast(
-                        if (ok) "Game settings go back to defaults on the next start."
+                        if (ok) "$mod settings go back to defaults on the next start."
                         else "Could not reset the game settings."
                     )
                 )
@@ -1166,12 +1278,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Executor thread only.
-    private fun writeRglConfig(filesDir: File, next: RglConfigState, okToast: String?, failToast: String) {
-        val saved = RglConfigStore.save(filesDir, next)
+    private fun writeRglConfig(
+        filesDir: File,
+        moduleName: String,
+        next: RglConfigState,
+        okToast: String?,
+        failToast: String
+    ) {
+        val saved = RglConfigStore.saveForModule(filesDir, moduleName, next)
         if (saved) rglOnDisk = next.copy(ini = RglConfigCodec.toIni(next))
         val shown = rglOnDisk ?: RglConfigState()
         mainHandler.post {
             if (isCleared.get()) return@post
+            if (activeModuleFolderName() != moduleName) return@post
             val now = _settingsState.value
             // A saved change is already on screen when the file had been read (a slider moved on
             // meanwhile must not jump back); otherwise, or after a failure, show the file's state.
@@ -1271,16 +1390,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun restoreRglConfig() {
+    private fun restoreRglConfig(moduleName: String = activeModuleFolderName()) {
         val filesDir = app.filesDir
-        val path = RglConfigStore.configFile(filesDir).absolutePath
+        val path = RglConfigStore.moduleConfigFile(filesDir, moduleName).absolutePath
+        rglLoaded = false
         settingsExecutor.execute {
-            val (cfg, source) = RglConfigStore.load(filesDir)
+            val (cfg, source) = RglConfigStore.loadForModule(filesDir, moduleName)
+            RglConfigStore.activateModuleConfig(filesDir, moduleName)
             // Defaults for a missing file are what the exe would write; an unreadable file is kept
             // (save moves it aside) and is not taken as the state on disk.
             rglOnDisk = if (source == RglConfigSource.LOADED) cfg else null
             mainHandler.post {
                 if (isCleared.get()) return@post
+                if (activeModuleFolderName() != moduleName) return@post
                 rglLoaded = true
                 _settingsState.value = _settingsState.value.copy(
                     rglConfig = cfg,
@@ -1547,6 +1669,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 selectedIndex = idx,
                 installStatuses = installStatuses
             )
+            restoreRglConfig(parsedModules[idx].folderName)
             _statusLog.value = "Found ${parsedModules.size} module(s) in $indexMs ms."
             startPendingInstallChecks(uri, gen)
             scheduleArtLoads(uri, gen, parsedModules, idx)

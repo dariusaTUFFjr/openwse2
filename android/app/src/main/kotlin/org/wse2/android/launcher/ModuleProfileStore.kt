@@ -14,7 +14,17 @@ data class ModuleControlsPrefs(
     val hapticsEnabled: Boolean = true,
     val hapticWhenHit: Boolean = true,
     val hapticWhenDealing: Boolean = true,
-    val hapticStrength: Int = 60
+    val hapticStrength: Int = 60,
+    val showButtonLabels: Boolean = false,
+    val reduceMapButtonsToGestures: Boolean = false,
+    // Inventory/Trade Ctrl quick-transfer: 0 = Toggle button, 1 = Hold button, 2 = None (double-tap item)
+    val tradeCtrlMode: Int = 0,
+    val gamepadEnabled: Boolean = true,
+    val gamepadDeadzone: Float = 0.18f,
+    val gamepadSensitivity: Float = 1.0f,
+    val fpsPillCompact: Boolean = false,
+    val fpsPillXFrac: Float = -1f,
+    val fpsPillYFrac: Float = -1f
 )
 
 data class ModulePicturePrefs(
@@ -79,7 +89,16 @@ object ModuleProfileStore {
                 hapticsEnabled = obj.optBoolean("hapticsEnabled", fallback.hapticsEnabled),
                 hapticWhenHit = obj.optBoolean("hapticWhenHit", fallback.hapticWhenHit),
                 hapticWhenDealing = obj.optBoolean("hapticWhenDealing", fallback.hapticWhenDealing),
-                hapticStrength = obj.optInt("hapticStrength", fallback.hapticStrength).coerceIn(10, 100)
+                hapticStrength = obj.optInt("hapticStrength", fallback.hapticStrength).coerceIn(10, 100),
+                showButtonLabels = obj.optBoolean("showButtonLabels", fallback.showButtonLabels),
+                reduceMapButtonsToGestures = obj.optBoolean("reduceMapButtonsToGestures", fallback.reduceMapButtonsToGestures),
+                tradeCtrlMode = obj.optInt("tradeCtrlMode", fallback.tradeCtrlMode).coerceIn(0, 2),
+                gamepadEnabled = obj.optBoolean("gamepadEnabled", fallback.gamepadEnabled),
+                gamepadDeadzone = obj.optDouble("gamepadDeadzone", fallback.gamepadDeadzone.toDouble()).toFloat().coerceIn(0.05f, 0.45f),
+                gamepadSensitivity = obj.optDouble("gamepadSensitivity", fallback.gamepadSensitivity.toDouble()).toFloat().coerceIn(0.25f, 2.5f),
+                fpsPillCompact = obj.optBoolean("fpsPillCompact", fallback.fpsPillCompact),
+                fpsPillXFrac = obj.optDouble("fpsPillXFrac", fallback.fpsPillXFrac.toDouble()).toFloat(),
+                fpsPillYFrac = obj.optDouble("fpsPillYFrac", fallback.fpsPillYFrac.toDouble()).toFloat()
             )
         } catch (_: Throwable) {
             fallback
@@ -99,8 +118,35 @@ object ModuleProfileStore {
             .put("hapticWhenHit", prefs.hapticWhenHit)
             .put("hapticWhenDealing", prefs.hapticWhenDealing)
             .put("hapticStrength", prefs.hapticStrength)
+            .put("showButtonLabels", prefs.showButtonLabels)
+            .put("reduceMapButtonsToGestures", prefs.reduceMapButtonsToGestures)
+            .put("tradeCtrlMode", prefs.tradeCtrlMode.coerceIn(0, 2))
+            .put("gamepadEnabled", prefs.gamepadEnabled)
+            .put("gamepadDeadzone", prefs.gamepadDeadzone.toDouble())
+            .put("gamepadSensitivity", prefs.gamepadSensitivity.toDouble())
+            .put("fpsPillCompact", prefs.fpsPillCompact)
+            .put("fpsPillXFrac", prefs.fpsPillXFrac.toDouble())
+            .put("fpsPillYFrac", prefs.fpsPillYFrac.toDouble())
         val dir = UserStorage.moduleProfileDir(filesDir, moduleName)
         return writeAtomicText(File(dir, CONTROLS_PREFS_FILE), obj.toString(2))
+    }
+
+    fun buttonIconsDir(filesDir: File, moduleName: String): File =
+        File(UserStorage.moduleProfileDir(filesDir, moduleName), "icons")
+
+    fun buttonIconFile(filesDir: File, moduleName: String, buttonId: String): File {
+        val safe = buttonId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "btn" }
+        return File(buttonIconsDir(filesDir, moduleName), "$safe.png")
+    }
+
+    fun deleteButtonIcon(filesDir: File, moduleName: String, buttonId: String): Boolean {
+        val f = buttonIconFile(filesDir, moduleName, buttonId)
+        return !f.exists() || f.delete()
+    }
+
+    fun hasAnyButtonIcons(filesDir: File, moduleName: String): Boolean {
+        val dir = buttonIconsDir(filesDir, moduleName)
+        return dir.isDirectory && (dir.listFiles()?.any { it.isFile && it.name.endsWith(".png") } == true)
     }
 
     /** Whether the module has its own picture settings (saved from the in-game drawer). */

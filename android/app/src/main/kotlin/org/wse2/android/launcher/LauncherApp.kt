@@ -81,7 +81,8 @@ fun LauncherApp(
     onLaunchRecompVulkan: (LauncherEvent.LaunchRecompVulkan) -> Unit = {},
     onImportSave: () -> Unit = {},
     onExportSave: (SaveSlotEntry) -> Unit = {},
-    onPickSaveMirror: () -> Unit = {}
+    onPickSaveMirror: () -> Unit = {},
+    onPickButtonIcon: () -> Unit = {}
 ) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val installFolder by viewModel.installFolder.collectAsStateWithLifecycle()
@@ -98,6 +99,8 @@ fun LauncherApp(
     val pgoProfileSummary by viewModel.pgoProfileSummary.collectAsStateWithLifecycle()
     val crashReportText by viewModel.crashReportText.collectAsStateWithLifecycle()
     val saveManagerState by viewModel.saveManagerState.collectAsStateWithLifecycle()
+    val controlsEditorOpen by viewModel.controlsEditorOpen.collectAsStateWithLifecycle()
+    val controlsIconRefreshVersion by viewModel.controlsIconRefreshVersion.collectAsStateWithLifecycle()
     val pendingPreparedZip by viewModel.pendingPreparedZip.collectAsStateWithLifecycle()
     val preparedZipStatus by viewModel.preparedZipStatus.collectAsStateWithLifecycle()
     val statusLog by viewModel.statusLog.collectAsStateWithLifecycle()
@@ -146,6 +149,9 @@ fun LauncherApp(
                 }
                 is LauncherEvent.PickSaveMirrorRequested -> {
                     onPickSaveMirror()
+                }
+                is LauncherEvent.PickButtonIconRequested -> {
+                    onPickButtonIcon()
                 }
             }
         }
@@ -202,6 +208,7 @@ fun LauncherApp(
         onClearShaderCache = viewModel::clearShaderCache,
         onClearSaveBackups = viewModel::clearSaveBackups,
         onOpenSaveManager = viewModel::openSaveManager,
+        onOpenControlsEditor = viewModel::openControlsEditor,
         customDriverSharedBuffers = customDriverSharedBuffers,
         onCustomDriverSharedBuffersChange = viewModel::setCustomDriverSharedBuffers,
         strictTso = strictTso,
@@ -218,6 +225,16 @@ fun LauncherApp(
         onPictureSharpenChange = viewModel::setPictureSharpen,
         onPictureFxaaChange = viewModel::setPictureFxaa
     )
+
+    if (controlsEditorOpen) {
+        val activeMod = modulesState.selectedModule?.folderName?.ifBlank { "Native" } ?: "Native"
+        ControlsEditorScreen(
+            moduleName = activeMod,
+            iconRefreshVersion = controlsIconRefreshVersion,
+            onRequestPickExternalIcon = viewModel::requestPickButtonIcon,
+            onClose = viewModel::dismissControlsEditor
+        )
+    }
 
     if (saveManagerState.visible) {
         SaveManagerDialog(
@@ -368,6 +385,7 @@ fun LauncherAppContent(
     onClearShaderCache: () -> Unit = {},
     onClearSaveBackups: () -> Unit = {},
     onOpenSaveManager: (() -> Unit)? = null,
+    onOpenControlsEditor: (() -> Unit)? = null,
     customDriverSharedBuffers: Boolean = false,
     onCustomDriverSharedBuffersChange: (Boolean) -> Unit = {},
     strictTso: Boolean = false,
@@ -455,7 +473,8 @@ fun LauncherAppContent(
                 selectedIndex = modulesState.selectedIndex,
                 moduleArt = moduleArt,
                 onSelectModule = onSelectModule,
-                onOpenSaveManager = onOpenSaveManager
+                onOpenSaveManager = onOpenSaveManager,
+                onOpenControlsEditor = onOpenControlsEditor
             )
             LauncherTab.MODULES -> ModulesScreen(
                 state = modulesState,
@@ -492,7 +511,8 @@ fun LauncherAppContent(
                 pictureSharpen = pictureSharpen,
                 pictureFxaa = pictureFxaa,
                 onPictureSharpenChange = onPictureSharpenChange,
-                onPictureFxaaChange = onPictureFxaaChange
+                onPictureFxaaChange = onPictureFxaaChange,
+                onOpenControlsEditor = onOpenControlsEditor
             )
             LauncherTab.ADVANCED -> AdvancedScreen(
                 state = advancedState,

@@ -167,4 +167,30 @@ class RglConfigTest {
         val keys = RglConfigCodec.EDITED_KEYS.map { it.lowercase() }
         assertEquals(keys.size, keys.toSet().size)
     }
+
+    @Test
+    fun perModuleRglConfigFollowsSelectedModuleAndSyncsActive() {
+        val dir = tempFilesDir()
+        assertTrue(RglConfigStore.saveForModule(dir, "Native", RglConfigState(shadows = true, maxFramerate = 90)))
+        assertTrue(RglConfigStore.saveForModule(dir, "Perisno", RglConfigState(shadows = false, maxFramerate = 45)))
+
+        val (nativeCfg, nativeSrc) = RglConfigStore.loadForModule(dir, "Native")
+        val (perisnoCfg, perisnoSrc) = RglConfigStore.loadForModule(dir, "Perisno")
+        assertEquals(RglConfigSource.LOADED, nativeSrc)
+        assertEquals(RglConfigSource.LOADED, perisnoSrc)
+        assertTrue(nativeCfg.shadows)
+        assertEquals(90, nativeCfg.maxFramerate)
+        assertFalse(perisnoCfg.shadows)
+        assertEquals(45, perisnoCfg.maxFramerate)
+
+        // Switching back to Native syncs Native's config into WSE2's active rgl_config.ini.
+        assertTrue(RglConfigStore.activateModuleConfig(dir, "Native"))
+        assertEquals(90, RglConfigStore.load(dir).first.maxFramerate)
+
+        // Resetting Perisno leaves Native intact.
+        assertTrue(RglConfigStore.resetForModule(dir, "Perisno"))
+        assertEquals(RglConfigSource.MISSING, RglConfigStore.loadForModule(dir, "Perisno").second)
+        assertEquals(90, RglConfigStore.loadForModule(dir, "Native").first.maxFramerate)
+        dir.deleteRecursively()
+    }
 }

@@ -1117,8 +1117,10 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
     // `RtlRestoreContext` continues there (MSVC `longjmp` to a `setjmp` call site, or a context
     // that `RtlCaptureContext` took), so each one must be a case of the resume switch below.
     const bool resumable = !fast_abi && impl.image.resumable.count(fn.entry) != 0;
+    const auto rt_it = impl.image.resume_targets.find(fn.entry);
+    const bool narrow_resume = resumable && rt_it != impl.image.resume_targets.end() && !rt_it->second.empty();
     std::set<std::uint64_t> starts = fn.block_starts;
-    if (resumable) {
+    if (resumable && !narrow_resume) {
         for (const auto& kv : fn.insns) {
             const DInsn& d = kv.second;
             if (d.ins.meta.category == ZYDIS_CATEGORY_CALL && fn.at(d.next()) != nullptr) {
@@ -1158,9 +1160,17 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
         c.B.CreateBr(dispatch);
         c.B.SetInsertPoint(dispatch);
         llvm::Value* rip = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::rip));
-        llvm::SwitchInst* sw = c.B.CreateSwitch(rip, unknown, static_cast<unsigned>(blocks.size()));
-        for (const auto& [va, bb] : blocks) {
-            sw->addCase(c.B.getInt64(va), bb);
+        if (narrow_resume) {
+            llvm::SwitchInst* sw = c.B.CreateSwitch(rip, unknown, static_cast<unsigned>(rt_it->second.size()));
+            for (const std::uint64_t va : rt_it->second) {
+                const auto bit = blocks.find(va);
+                if (bit != blocks.end()) sw->addCase(c.B.getInt64(va), bit->second);
+            }
+        } else {
+            llvm::SwitchInst* sw = c.B.CreateSwitch(rip, unknown, static_cast<unsigned>(blocks.size()));
+            for (const auto& [va, bb] : blocks) {
+                sw->addCase(c.B.getInt64(va), bb);
+            }
         }
         // A target outside this function (LuaJIT's `lj_vm_unwind_*_eh`, a label reached only
         // through `RtlUnwindEx`): continue there in the restored context, as an indirect jump

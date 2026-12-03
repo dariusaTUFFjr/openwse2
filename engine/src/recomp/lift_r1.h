@@ -30,6 +30,11 @@ struct ImageInfo {
     // Functions that can catch (a `.pdata` exception or termination handler): they get a resume
     // switch so an unwind can continue them at any of their blocks (`docs/RECOMP_PLAN.md` "R3").
     std::set<std::uint64_t> resumable;
+    // Optional narrowed resume targets for C++ EH3 functions (`__CxxFrameHandler3` /
+    // `__GSHandlerCheck_EH` without `setjmp`/`RtlCaptureContext`): `RtlUnwindEx` only ever
+    // consolidates to the `catch` continuations in this set, avoiding thousands of spurious
+    // resume-switch back-edges into giant functions such as `mbStatement::execute`.
+    std::map<std::uint64_t, std::set<std::uint64_t>> resume_targets;
     // Non-writable PE sections (.rdata, .pdata, .rsrc): RIP-relative loads from these ranges are
     // immutable and omit TSO fences/alignment branches even under strict TSO.
     std::vector<AddrRange> readonly_ranges;

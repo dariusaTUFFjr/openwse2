@@ -5,7 +5,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
@@ -47,6 +53,7 @@ import org.wse2.android.launcher.ModuleProfileStore
 import org.wse2.android.launcher.R4Native
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Phase 5 R5a/R6 live Vulkan presentation & input window (`docs/RECOMP_PLAN.md` "R5", "R6").
@@ -57,6 +64,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
+    private var customIconsView: CustomButtonIconsView? = null
     private lateinit var hudPill: TextView
     private lateinit var loadingOverlay: LinearLayout
     private lateinit var loadingStatusText: TextView
@@ -67,8 +75,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private val started = AtomicBoolean(false)
     private val finishing = AtomicBoolean(false)
     private val firstFrameShown = AtomicBoolean(false)
-    private var hudDimmed = false
     private var showFpsOverlay = false
+    private var fpsPillCompact = false
+    private var fpsPillXFrac = -1f
+    private var fpsPillYFrac = -1f
     private var lastHudText = ""
     private var activeModule = "Native"
     private var layoutSnapshotBeforeEdit = ""
@@ -80,6 +90,12 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var aimHold = true
     private var gyroEnabled = false
     private var showTouchControls = true
+    private var showButtonLabels = false
+    private var reduceMapButtonsToGestures = false
+    private var tradeCtrlMode = 0
+    private var gamepadEnabled = true
+    private var gamepadDeadzone = 0.18f
+    private var gamepadSensitivity = 1.0f
     private var soundVolume = 1.0f
     private var hapticsEnabled = true
     private var hapticWhenHit = true
@@ -101,6 +117,23 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             telemetryHandler.postDelayed(this, 30_000L)
         }
     }
+
+    // 20 Hz custom external PNG icon position refresh (active ONLY when custom icons exist).
+    private val customIconsRefresher = object : Runnable {
+        override fun run() {
+            val view = customIconsView ?: return
+            if (isFinishing || isDestroyed || R4Native.loadError != null) return
+            if (view.width > 0 && view.height > 0 && started.get()) {
+                val raw = R4Native.nativeGetCustomIconButtons(view.width, view.height)
+                view.updatePositions(raw)
+            }
+            telemetryHandler.postDelayed(this, 50L)
+        }
+    }
+
+    // Native mouse 5-button state bitmask diffing (prevents dropped button releases during chords).
+    private var lastMouseButtonState = 0
+    private var syntheticMouseLmb = false
 
     // Gamepad state snapshot for XInput 1.3 (D-pad keys and analog hat tracked separately).
     private var padKeyButtons = 0
@@ -163,6 +196,22 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             )
         )
 
+        // Optional non-touch-intercepting overlay for user-picked external PNG button icons.
+        if (ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)) {
+            val iconsOverlay = CustomButtonIconsView(this, filesDir, activeModule).apply {
+                isClickable = false
+                isFocusable = false
+            }
+            customIconsView = iconsOverlay
+            root.addView(
+                iconsOverlay,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
         var lastInsets: WindowInsets? = null
         fun updateSafeArea(v: View, insets: WindowInsets?) {
             if (v.width <= 0 || v.height <= 0 || R4Native.loadError != null) return
@@ -187,28 +236,82 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
         root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             updateSafeArea(v, lastInsets)
+            applyHudPillPosition()
         }
 
-        val padH = dp(12)
-        val padV = dp(6)
         val margin = dp(12)
 
+        // Movable & compact-toggle FPS stats pill:
+        // - Drag to move anywhere on screen (persisted per module)
+        // - Tap to toggle compact minimal FPS badge vs full telemetry
+        // - Long-press to open Launcher Quick Options
         hudPill = TextView(this).apply {
             text = "Starting the game…"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.MONOSPACE
-            setPadding(padH, padV, padH, padV)
             background = pillDrawable(0xB314161A.toInt())
-            setOnClickListener {
-                hudDimmed = !hudDimmed
-                alpha = if (hudDimmed) 0.25f else 1.0f
-            }
-            setOnLongClickListener {
+        }
+        var pillDownRawX = 0f
+        var pillDownRawY = 0f
+        var pillStartX = 0f
+        var pillStartY = 0f
+        var pillDragged = false
+        var pillLongPressed = false
+        val pillLongPressRunnable = Runnable {
+            if (!pillDragged) {
+                pillLongPressed = true
                 showQuickDrawer()
-                true
             }
         }
+        val dragSlopPx = dp(8).toFloat()
+        hudPill.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pillDownRawX = ev.rawX
+                    pillDownRawY = ev.rawY
+                    pillStartX = v.x
+                    pillStartY = v.y
+                    pillDragged = false
+                    pillLongPressed = false
+                    telemetryHandler.removeCallbacks(pillLongPressRunnable)
+                    telemetryHandler.postDelayed(pillLongPressRunnable, 450L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - pillDownRawX
+                    val dy = ev.rawY - pillDownRawY
+                    if (!pillDragged && (abs(dx) > dragSlopPx || abs(dy) > dragSlopPx)) {
+                        pillDragged = true
+                        telemetryHandler.removeCallbacks(pillLongPressRunnable)
+                    }
+                    if (pillDragged && rootContainer.width > v.width && rootContainer.height > v.height) {
+                        val minPad = dp(4).toFloat()
+                        val maxX = (rootContainer.width - v.width - minPad).coerceAtLeast(minPad)
+                        val maxY = (rootContainer.height - v.height - minPad).coerceAtLeast(minPad)
+                        v.x = (pillStartX + dx).coerceIn(minPad, maxX)
+                        v.y = (pillStartY + dy).coerceIn(minPad, maxY)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    telemetryHandler.removeCallbacks(pillLongPressRunnable)
+                    if (pillDragged && rootContainer.width > 0 && rootContainer.height > 0) {
+                        fpsPillXFrac = (v.x / rootContainer.width.toFloat()).coerceIn(0f, 0.95f)
+                        fpsPillYFrac = (v.y / rootContainer.height.toFloat()).coerceIn(0f, 0.95f)
+                        savePrefs()
+                    } else if (!pillLongPressed && ev.actionMasked == MotionEvent.ACTION_UP) {
+                        fpsPillCompact = !fpsPillCompact
+                        applyHudPillStyle()
+                        refreshHudPillText()
+                        savePrefs()
+                        v.post { applyHudPillPosition() }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        applyHudPillStyle()
         root.addView(
             hudPill,
             FrameLayout.LayoutParams(
@@ -333,6 +436,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onPause() {
         super.onPause()
         unregisterGyro()
+        telemetryHandler.removeCallbacks(customIconsRefresher)
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeSetPaused(true)
         }
@@ -342,6 +446,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         super.onResume()
         applyImmersiveFullscreen()
         registerGyroIfEnabled()
+        if (customIconsView != null) {
+            telemetryHandler.removeCallbacks(customIconsRefresher)
+            telemetryHandler.postDelayed(customIconsRefresher, 50L)
+        }
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeSetPaused(false)
         }
@@ -381,7 +489,16 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
-    override fun onInputDeviceAdded(deviceId: Int) {}
+    override fun onInputDeviceAdded(deviceId: Int) {
+        val d = InputDevice.getDevice(deviceId) ?: return
+        if (((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) &&
+            started.get() && R4Native.loadError == null
+        ) {
+            padConnected = true
+            pushGamepadState()
+        }
+    }
     override fun onInputDeviceChanged(deviceId: Int) {}
     override fun onInputDeviceRemoved(deviceId: Int) {
         if (!padConnected || R4Native.loadError != null) return
@@ -401,7 +518,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onDestroy() {
         super.onDestroy()
-        telemetryHandler.removeCallbacks(batterySampler)
+        telemetryHandler.removeCallbacksAndMessages(null)
         inputManager?.unregisterInputDeviceListener(this)
         unregisterGyro()
         if (R4Native.loadError == null) {
@@ -448,26 +565,50 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         return true
     }
 
-    private fun handleMouseMotion(event: MotionEvent) {
-        if (R4Native.loadError != null) return
-        val cursorVisible = R4Native.nativeIsCursorVisible()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!cursorVisible && !surfaceView.hasPointerCapture()) {
-                surfaceView.requestPointerCapture()
-            } else if (cursorVisible && surfaceView.hasPointerCapture()) {
-                surfaceView.releasePointerCapture()
+    private fun syncMouseButtonState(buttonState: Int) {
+        val diff = buttonState xor lastMouseButtonState
+        if (diff == 0) return
+        val masks = intArrayOf(
+            MotionEvent.BUTTON_PRIMARY,
+            MotionEvent.BUTTON_SECONDARY,
+            MotionEvent.BUTTON_TERTIARY,
+            MotionEvent.BUTTON_BACK,
+            MotionEvent.BUTTON_FORWARD
+        )
+        for (idx in masks.indices) {
+            val mask = masks[idx]
+            if ((diff and mask) != 0) {
+                R4Native.nativeMouseButton(idx, (buttonState and mask) != 0)
             }
         }
+        lastMouseButtonState = buttonState
+    }
+
+    private fun updateMousePointerCapture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || R4Native.loadError != null) return
+        val cursorVisible = R4Native.nativeIsCursorVisible()
+        if (!cursorVisible && !surfaceView.hasPointerCapture()) {
+            surfaceView.requestPointerCapture()
+        } else if (cursorVisible && surfaceView.hasPointerCapture()) {
+            surfaceView.releasePointerCapture()
+        }
+    }
+
+    private fun handleMouseMotion(event: MotionEvent) {
+        if (R4Native.loadError != null) return
+        updateMousePointerCapture()
         R4Native.nativeMouseMove(event.x.roundToInt(), event.y.roundToInt(), false)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> {
-                val b = mapMouseButton(event.actionButton)
-                R4Native.nativeMouseButton(b, true)
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE -> {
-                val b = mapMouseButton(event.actionButton)
-                R4Native.nativeMouseButton(b, false)
-            }
+        if (syntheticMouseLmb &&
+            (event.buttonState != 0 || event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL)
+        ) {
+            R4Native.nativeMouseButton(0, false)
+            syntheticMouseLmb = false
+        }
+        syncMouseButtonState(event.buttonState)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.buttonState == 0) {
+            R4Native.nativeMouseButton(0, true)
+            syntheticMouseLmb = true
         }
     }
 
@@ -482,15 +623,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (dx != 0 || dy != 0) {
             R4Native.nativeMouseMove(dx, dy, true)
         }
-        when (event.actionMasked) {
-            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_DOWN ->
-                R4Native.nativeMouseButton(mapMouseButton(event.actionButton), true)
-            MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_UP ->
-                R4Native.nativeMouseButton(mapMouseButton(event.actionButton), false)
-            MotionEvent.ACTION_SCROLL -> {
-                val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                if (v != 0f) R4Native.nativeMouseWheel((v * 120f).roundToInt())
-            }
+        syncMouseButtonState(event.buttonState)
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (v != 0f) R4Native.nativeMouseWheel((v * 120f).roundToInt())
         }
         return true
     }
@@ -504,8 +640,13 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             padConnected = true
             padLx = (event.getAxisValue(MotionEvent.AXIS_X) * 32767f).roundToInt().coerceIn(-32768, 32767)
             padLy = (-event.getAxisValue(MotionEvent.AXIS_Y) * 32767f).roundToInt().coerceIn(-32768, 32767)
-            val rx = event.getAxisValue(MotionEvent.AXIS_Z)
-            val ry = event.getAxisValue(MotionEvent.AXIS_RZ)
+            // Support both AXIS_Z/RZ (Xbox/Standard) and AXIS_RX/RY (PlayStation/Switch/HID) right sticks.
+            val zVal = event.getAxisValue(MotionEvent.AXIS_Z)
+            val rzVal = event.getAxisValue(MotionEvent.AXIS_RZ)
+            val rxFallback = event.getAxisValue(MotionEvent.AXIS_RX)
+            val ryFallback = event.getAxisValue(MotionEvent.AXIS_RY)
+            val rx = if (abs(zVal) >= abs(rxFallback)) zVal else rxFallback
+            val ry = if (abs(rzVal) >= abs(ryFallback)) rzVal else ryFallback
             padRx = (rx * 32767f).roundToInt().coerceIn(-32768, 32767)
             padRy = (-ry * 32767f).roundToInt().coerceIn(-32768, 32767)
             val lt = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE))
@@ -524,8 +665,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
         if ((src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
             when (event.actionMasked) {
-                MotionEvent.ACTION_HOVER_MOVE ->
+                MotionEvent.ACTION_HOVER_MOVE -> {
+                    updateMousePointerCapture()
                     R4Native.nativeMouseMove(event.x.roundToInt(), event.y.roundToInt(), false)
+                    syncMouseButtonState(event.buttonState)
+                }
+                MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    R4Native.nativeMouseMove(event.x.roundToInt(), event.y.roundToInt(), false)
+                    syncMouseButtonState(event.buttonState)
+                }
                 MotionEvent.ACTION_SCROLL -> {
                     val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
                     if (v != 0f) R4Native.nativeMouseWheel((v * 120f).roundToInt())
@@ -545,23 +693,71 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) {
             return super.dispatchKeyEvent(event)
         }
+        // Prevent right-click mouse button synthesized KEYCODE_BACK from opening Launcher Options.
+        if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+            (event.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+        ) {
+            return true
+        }
+        if (quickOptionsOverlay?.isShowing == true) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                event.keyCode == KeyEvent.KEYCODE_BUTTON_B ||
+                event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||
+                event.keyCode == KeyEvent.KEYCODE_BACK
+            ) {
+                if (down && event.repeatCount == 0) {
+                    quickOptionsOverlay?.dismiss()
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+        // Physical keyboard shortcut for Launcher Quick Options: Shift+Esc or F11 (plain Esc goes to Warband!).
+        if (down && event.repeatCount == 0 &&
+            ((event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.isShiftPressed) ||
+                event.keyCode == KeyEvent.KEYCODE_F11)
+        ) {
+            if (quickOptionsOverlay?.isShowing == true) {
+                quickOptionsOverlay?.dismiss()
+            } else {
+                showQuickDrawer()
+            }
+            return true
+        }
         val fromGamepad = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-        val padBit = if (fromGamepad && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            0x0020 // XINPUT_GAMEPAD_BACK
-        } else {
-            mapGamepadButton(event.keyCode)
-        }
-        if (padBit != 0 && fromGamepad) {
-            padConnected = true
-            padKeyButtons = if (down) (padKeyButtons or padBit) else (padKeyButtons and padBit.inv())
-            pushGamepadState()
-            return true
+        if (fromGamepad) {
+            // Digital L2/R2 trigger fallback for controllers that report key events instead of analog axes.
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
+                padConnected = true
+                padLt = if (down) 255 else 0
+                pushGamepadState()
+                return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_R2) {
+                padConnected = true
+                padRt = if (down) 255 else 0
+                pushGamepadState()
+                return true
+            }
+            val padBit = if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                0x0020 // XINPUT_GAMEPAD_BACK -> Launcher Quick Options
+            } else {
+                mapGamepadButton(event.keyCode)
+            }
+            if (padBit != 0) {
+                padConnected = true
+                padKeyButtons = if (down) (padKeyButtons or padBit) else (padKeyButtons and padBit.inv())
+                pushGamepadState()
+                return true
+            }
         }
         val dik = mapAndroidKeyToDik(event.keyCode)
         val vk = mapAndroidKeyToVk(event.keyCode)
         if (dik != 0 || vk != 0) {
-            R4Native.nativeKeyEvent(dik, vk, down)
+            if (!down || event.repeatCount == 0) {
+                R4Native.nativeKeyEvent(dik, vk, down)
+            }
             if (down && !event.isCtrlPressed) {
                 if (event.keyCode == KeyEvent.KEYCODE_DEL) {
                     R4Native.nativeTextInput("\b")
@@ -584,12 +780,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         R4Native.nativeGamepadState(
             0, padConnected, padKeyButtons or padHatButtons, padLt, padRt, padLx, padLy, padRx, padRy
         )
-    }
-
-    private fun mapMouseButton(btn: Int): Int = when (btn) {
-        MotionEvent.BUTTON_SECONDARY -> 1
-        MotionEvent.BUTTON_TERTIARY -> 2
-        else -> 0
     }
 
     private fun mapGamepadButton(keyCode: Int): Int = when (keyCode) {
@@ -621,7 +811,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         KeyEvent.KEYCODE_R -> 0x13; KeyEvent.KEYCODE_T -> 0x14; KeyEvent.KEYCODE_Y -> 0x15
         KeyEvent.KEYCODE_U -> 0x16; KeyEvent.KEYCODE_I -> 0x17; KeyEvent.KEYCODE_O -> 0x18
         KeyEvent.KEYCODE_P -> 0x19; KeyEvent.KEYCODE_LEFT_BRACKET -> 0x1A; KeyEvent.KEYCODE_RIGHT_BRACKET -> 0x1B
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x1C
+        KeyEvent.KEYCODE_ENTER -> 0x1C; KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x9C
         KeyEvent.KEYCODE_CTRL_LEFT -> 0x1D; KeyEvent.KEYCODE_CTRL_RIGHT -> 0x9D
         KeyEvent.KEYCODE_A -> 0x1E; KeyEvent.KEYCODE_S -> 0x1F
         KeyEvent.KEYCODE_D -> 0x20; KeyEvent.KEYCODE_F -> 0x21; KeyEvent.KEYCODE_G -> 0x22
@@ -632,16 +822,25 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         KeyEvent.KEYCODE_V -> 0x2F; KeyEvent.KEYCODE_B -> 0x30; KeyEvent.KEYCODE_N -> 0x31
         KeyEvent.KEYCODE_M -> 0x32; KeyEvent.KEYCODE_COMMA -> 0x33; KeyEvent.KEYCODE_PERIOD -> 0x34
         KeyEvent.KEYCODE_SLASH -> 0x35; KeyEvent.KEYCODE_SHIFT_RIGHT -> 0x36
+        KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 0x37
         KeyEvent.KEYCODE_ALT_LEFT -> 0x38; KeyEvent.KEYCODE_ALT_RIGHT -> 0xB8
-        KeyEvent.KEYCODE_SPACE -> 0x39
+        KeyEvent.KEYCODE_SPACE -> 0x39; KeyEvent.KEYCODE_CAPS_LOCK -> 0x3A
         KeyEvent.KEYCODE_F1 -> 0x3B; KeyEvent.KEYCODE_F2 -> 0x3C; KeyEvent.KEYCODE_F3 -> 0x3D
         KeyEvent.KEYCODE_F4 -> 0x3E; KeyEvent.KEYCODE_F5 -> 0x3F; KeyEvent.KEYCODE_F6 -> 0x40
         KeyEvent.KEYCODE_F7 -> 0x41; KeyEvent.KEYCODE_F8 -> 0x42; KeyEvent.KEYCODE_F9 -> 0x43
-        KeyEvent.KEYCODE_F10 -> 0x44; KeyEvent.KEYCODE_F11 -> 0x57; KeyEvent.KEYCODE_F12 -> 0x58
+        KeyEvent.KEYCODE_F10 -> 0x44; KeyEvent.KEYCODE_NUM_LOCK -> 0x45; KeyEvent.KEYCODE_SCROLL_LOCK -> 0x46
+        KeyEvent.KEYCODE_NUMPAD_7 -> 0x47; KeyEvent.KEYCODE_NUMPAD_8 -> 0x48; KeyEvent.KEYCODE_NUMPAD_9 -> 0x49
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 0x4A
+        KeyEvent.KEYCODE_NUMPAD_4 -> 0x4B; KeyEvent.KEYCODE_NUMPAD_5 -> 0x4C; KeyEvent.KEYCODE_NUMPAD_6 -> 0x4D
+        KeyEvent.KEYCODE_NUMPAD_ADD -> 0x4E
+        KeyEvent.KEYCODE_NUMPAD_1 -> 0x4F; KeyEvent.KEYCODE_NUMPAD_2 -> 0x50; KeyEvent.KEYCODE_NUMPAD_3 -> 0x51
+        KeyEvent.KEYCODE_NUMPAD_0 -> 0x52; KeyEvent.KEYCODE_NUMPAD_DOT -> 0x53
+        KeyEvent.KEYCODE_F11 -> 0x57; KeyEvent.KEYCODE_F12 -> 0x58
+        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 0xB5; KeyEvent.KEYCODE_SYSRQ -> 0xB7; KeyEvent.KEYCODE_BREAK -> 0xC5
         KeyEvent.KEYCODE_MOVE_HOME -> 0xC7; KeyEvent.KEYCODE_DPAD_UP -> 0xC8; KeyEvent.KEYCODE_PAGE_UP -> 0xC9
         KeyEvent.KEYCODE_DPAD_LEFT -> 0xCB; KeyEvent.KEYCODE_DPAD_RIGHT -> 0xCD
         KeyEvent.KEYCODE_MOVE_END -> 0xCF; KeyEvent.KEYCODE_DPAD_DOWN -> 0xD0; KeyEvent.KEYCODE_PAGE_DOWN -> 0xD1
-        KeyEvent.KEYCODE_FORWARD_DEL -> 0xD3
+        KeyEvent.KEYCODE_INSERT -> 0xD2; KeyEvent.KEYCODE_FORWARD_DEL -> 0xD3
         else -> 0
     }
 
@@ -652,16 +851,25 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> 0x10 // VK_SHIFT
         KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> 0x11   // VK_CONTROL
         KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> 0x12     // VK_MENU
+        KeyEvent.KEYCODE_BREAK -> 0x13        // VK_PAUSE
+        KeyEvent.KEYCODE_CAPS_LOCK -> 0x14    // VK_CAPITAL
         KeyEvent.KEYCODE_ESCAPE -> 0x1B       // VK_ESCAPE
         KeyEvent.KEYCODE_SPACE -> 0x20        // VK_SPACE
         KeyEvent.KEYCODE_PAGE_UP -> 0x21; KeyEvent.KEYCODE_PAGE_DOWN -> 0x22
         KeyEvent.KEYCODE_MOVE_END -> 0x23; KeyEvent.KEYCODE_MOVE_HOME -> 0x24
         KeyEvent.KEYCODE_DPAD_LEFT -> 0x25; KeyEvent.KEYCODE_DPAD_UP -> 0x26
         KeyEvent.KEYCODE_DPAD_RIGHT -> 0x27; KeyEvent.KEYCODE_DPAD_DOWN -> 0x28
+        KeyEvent.KEYCODE_SYSRQ -> 0x2C        // VK_SNAPSHOT
+        KeyEvent.KEYCODE_INSERT -> 0x2D       // VK_INSERT
         KeyEvent.KEYCODE_FORWARD_DEL -> 0x2E  // VK_DELETE
         in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 0x30 + (keyCode - KeyEvent.KEYCODE_0)
         in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 0x41 + (keyCode - KeyEvent.KEYCODE_A)
+        in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> 0x60 + (keyCode - KeyEvent.KEYCODE_NUMPAD_0)
+        KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 0x6A; KeyEvent.KEYCODE_NUMPAD_ADD -> 0x6B
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 0x6D; KeyEvent.KEYCODE_NUMPAD_DOT -> 0x6E
+        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 0x6F
         in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0x70 + (keyCode - KeyEvent.KEYCODE_F1)
+        KeyEvent.KEYCODE_NUM_LOCK -> 0x90; KeyEvent.KEYCODE_SCROLL_LOCK -> 0x91
         KeyEvent.KEYCODE_SEMICOLON -> 0xBA; KeyEvent.KEYCODE_EQUALS -> 0xBB
         KeyEvent.KEYCODE_COMMA -> 0xBC; KeyEvent.KEYCODE_MINUS -> 0xBD
         KeyEvent.KEYCODE_PERIOD -> 0xBE; KeyEvent.KEYCODE_SLASH -> 0xBF
@@ -729,20 +937,23 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     private fun pulseKey(dik: Int, vk: Int, ctrl: Boolean = false, alt: Boolean = false) {
         if (R4Native.loadError != null) return
-        if (ctrl) R4Native.nativeKeyEvent(0x1D, 0x11, true)
-        if (alt) R4Native.nativeKeyEvent(0x38, 0x12, true)
-        R4Native.nativeKeyEvent(dik, vk, true)
+        if (ctrl) R4Native.nativeVirtualKeyEvent(0x1D, 0x11, true)
+        if (alt) R4Native.nativeVirtualKeyEvent(0x38, 0x12, true)
+        R4Native.nativeVirtualKeyEvent(dik, vk, true)
         telemetryHandler.postDelayed({
             if (R4Native.loadError != null) return@postDelayed
-            R4Native.nativeKeyEvent(dik, vk, false)
-            if (alt) R4Native.nativeKeyEvent(0x38, 0x12, false)
-            if (ctrl) R4Native.nativeKeyEvent(0x1D, 0x11, false)
+            R4Native.nativeVirtualKeyEvent(dik, vk, false)
+            if (alt) R4Native.nativeVirtualKeyEvent(0x38, 0x12, false)
+            if (ctrl) R4Native.nativeVirtualKeyEvent(0x1D, 0x11, false)
         }, 55L)
     }
 
     private fun showSoftKeyboardDialog() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
+                surfaceView.releasePointerCapture()
+            }
             quickOptionsOverlay?.dismiss(notifyDismissed = false)
             if (keyboardOverlay?.isShowing == true) return@runOnUiThread
             val kbd = InGameKeyboardOverlay(
@@ -769,6 +980,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun showQuickDrawer() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
+                surfaceView.releasePointerCapture()
+            }
             keyboardOverlay?.dismiss()
             if (quickOptionsOverlay?.isShowing == true) return@runOnUiThread
             val cb = object : QuickOptionsOverlay.Callbacks {
@@ -802,6 +1016,21 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 override var lookSensitivity: Float
                     get() = this@RecompGameActivity.lookSensitivity
                     set(value) { this@RecompGameActivity.lookSensitivity = value }
+                override var showButtonLabels: Boolean
+                    get() = this@RecompGameActivity.showButtonLabels
+                    set(value) { this@RecompGameActivity.showButtonLabels = value }
+                override var reduceMapButtonsToGestures: Boolean
+                    get() = this@RecompGameActivity.reduceMapButtonsToGestures
+                    set(value) { this@RecompGameActivity.reduceMapButtonsToGestures = value }
+                override var tradeCtrlMode: Int
+                    get() = this@RecompGameActivity.tradeCtrlMode
+                    set(value) { this@RecompGameActivity.tradeCtrlMode = value }
+                override var gamepadEnabled: Boolean
+                    get() = this@RecompGameActivity.gamepadEnabled
+                    set(value) { this@RecompGameActivity.gamepadEnabled = value }
+                override var gamepadSensitivity: Float
+                    get() = this@RecompGameActivity.gamepadSensitivity
+                    set(value) { this@RecompGameActivity.gamepadSensitivity = value }
                 override var soundVolume: Float
                     get() = this@RecompGameActivity.soundVolume
                     set(value) { this@RecompGameActivity.soundVolume = value }
@@ -820,11 +1049,31 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 override var showFpsOverlay: Boolean
                     get() = this@RecompGameActivity.showFpsOverlay
                     set(value) { this@RecompGameActivity.showFpsOverlay = value }
+                override var fpsPillCompact: Boolean
+                    get() = this@RecompGameActivity.fpsPillCompact
+                    set(value) { this@RecompGameActivity.fpsPillCompact = value }
 
                 override fun onGraphicsChanged() = pushGraphicsConfig()
                 override fun onControlsChanged() = pushLiveConfig()
                 override fun onFpsOverlayChanged(show: Boolean) {
                     hudPill.visibility = if (show) View.VISIBLE else View.GONE
+                    getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("show_fps_overlay", show)
+                        .apply()
+                }
+                override fun onFpsCompactChanged(compact: Boolean) {
+                    fpsPillCompact = compact
+                    applyHudPillStyle()
+                    refreshHudPillText()
+                    savePrefs()
+                    hudPill.post { applyHudPillPosition() }
+                }
+                override fun onResetFpsPillPosition() {
+                    fpsPillXFrac = -1f
+                    fpsPillYFrac = -1f
+                    savePrefs()
+                    applyHudPillPosition()
                 }
                 override fun onOpenKeyboard() = showSoftKeyboardDialog()
                 override fun onEnterLayoutEdit() = enterLayoutEditMode()
@@ -900,6 +1149,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         aimHold = c.aimHold
         gyroEnabled = c.gyroEnabled
         showTouchControls = c.showTouchControls
+        showButtonLabels = c.showButtonLabels
+        reduceMapButtonsToGestures = c.reduceMapButtonsToGestures
+        tradeCtrlMode = c.tradeCtrlMode
+        gamepadEnabled = c.gamepadEnabled
+        gamepadDeadzone = c.gamepadDeadzone
+        gamepadSensitivity = c.gamepadSensitivity
+        fpsPillCompact = c.fpsPillCompact
+        fpsPillXFrac = c.fpsPillXFrac
+        fpsPillYFrac = c.fpsPillYFrac
         soundVolume = c.soundVolume
         hapticsEnabled = c.hapticsEnabled
         hapticWhenHit = c.hapticWhenHit
@@ -945,7 +1203,16 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 hapticsEnabled = hapticsEnabled,
                 hapticWhenHit = hapticWhenHit,
                 hapticWhenDealing = hapticWhenDealing,
-                hapticStrength = hapticStrength
+                hapticStrength = hapticStrength,
+                showButtonLabels = showButtonLabels,
+                reduceMapButtonsToGestures = reduceMapButtonsToGestures,
+                tradeCtrlMode = tradeCtrlMode,
+                gamepadEnabled = gamepadEnabled,
+                gamepadDeadzone = gamepadDeadzone,
+                gamepadSensitivity = gamepadSensitivity,
+                fpsPillCompact = fpsPillCompact,
+                fpsPillXFrac = fpsPillXFrac,
+                fpsPillYFrac = fpsPillYFrac
             )
         )
     }
@@ -997,8 +1264,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun pushLiveConfig() {
         savePrefs()
         if (R4Native.loadError != null) return
-        R4Native.nativeSetTouchConfig(
-            touchOpacity, buttonScale, lookSensitivity, aimHold, gyroEnabled, showTouchControls
+        R4Native.nativeSetTouchConfigEx(
+            touchOpacity, buttonScale, lookSensitivity, aimHold, gyroEnabled, showTouchControls,
+            showButtonLabels, reduceMapButtonsToGestures, tradeCtrlMode,
+            gamepadEnabled, gamepadDeadzone, gamepadSensitivity
         )
         R4Native.nativeSetAudioConfig(
             soundVolume, hapticsEnabled, hapticWhenHit, hapticWhenDealing, hapticStrength
@@ -1040,6 +1309,20 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         pushLiveConfig()
         ModuleProfileStore.loadTouchLayoutJson(filesDir, module)?.let { layoutJson ->
             R4Native.nativeImportTouchLayoutJson(layoutJson)
+        }
+        // Detect any controller already attached before launch so XInput is ready immediately.
+        val hasPad = InputDevice.getDeviceIds().any { id ->
+            val d = InputDevice.getDevice(id)
+            d != null && ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+        }
+        if (hasPad) {
+            padConnected = true
+            pushGamepadState()
+        }
+        if (customIconsView != null) {
+            telemetryHandler.removeCallbacks(customIconsRefresher)
+            telemetryHandler.postDelayed(customIconsRefresher, 100L)
         }
         telemetryHandler.postDelayed(batterySampler, 5_000L)
 
@@ -1126,14 +1409,129 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         finish()
     }
 
+    private fun applyHudPillStyle() {
+        if (fpsPillCompact) {
+            hudPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            hudPill.setPadding(dp(8), dp(3), dp(8), dp(3))
+            hudPill.alpha = 0.78f
+        } else {
+            hudPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            hudPill.setPadding(dp(12), dp(6), dp(12), dp(6))
+            hudPill.alpha = 1.0f
+        }
+    }
+
+    private fun applyHudPillPosition() {
+        val rw = rootContainer.width
+        val rh = rootContainer.height
+        val pw = hudPill.width
+        val ph = hudPill.height
+        if (rw <= 0 || rh <= 0 || pw <= 0 || ph <= 0) return
+        if (fpsPillXFrac >= 0f && fpsPillYFrac >= 0f) {
+            val minPad = dp(4).toFloat()
+            val maxX = (rw - pw - minPad).coerceAtLeast(minPad)
+            val maxY = (rh - ph - minPad).coerceAtLeast(minPad)
+            hudPill.x = (fpsPillXFrac * rw).coerceIn(minPad, maxX)
+            hudPill.y = (fpsPillYFrac * rh).coerceIn(minPad, maxY)
+        } else {
+            // Reset view translations so Gravity.TOP | CENTER_HORIZONTAL keeps the pill centered
+            // even as its text width changes between compact and expanded modes.
+            hudPill.translationX = 0f
+            hudPill.translationY = 0f
+        }
+    }
+
+    private fun formatCompactHud(full: String): String {
+        val fpsIdx = full.indexOf(" FPS")
+        if (fpsIdx > 0) {
+            val num = full.substring(0, fpsIdx).trim().toDoubleOrNull()
+            if (num != null) return "${num.roundToInt()} FPS"
+            return full.substring(0, fpsIdx + 4)
+        }
+        return full.take(16)
+    }
+
+    private fun refreshHudPillText() {
+        hudPill.text = if (fpsPillCompact && firstFrameShown.get()) {
+            formatCompactHud(lastHudText)
+        } else {
+            lastHudText.ifEmpty { "Starting the game…" }
+        }
+    }
+
     private fun updateHud(text: String) {
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 lastHudText = text
-                hudPill.text = text
+                refreshHudPillText()
                 if (!firstFrameShown.get()) {
                     loadingStatusText.text = text
                 }
+            }
+        }
+    }
+
+    /**
+     * Lightweight transparent overlay drawing user-picked external PNG icons clipped cleanly
+     * inside each custom button circle. Created ONLY when at least one custom icon file exists.
+     */
+    private class CustomButtonIconsView(
+        context: Context,
+        filesDir: java.io.File,
+        moduleName: String
+    ) : View(context) {
+        private data class DrawItem(val bmp: Bitmap, val cx: Float, val cy: Float, val r: Float, val alpha: Int)
+
+        private val bitmaps = HashMap<String, Bitmap>()
+        private val items = ArrayList<DrawItem>()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val dstRect = RectF()
+        private val clipPath = Path()
+        private var lastRaw = ""
+
+        init {
+            val dir = ModuleProfileStore.buttonIconsDir(filesDir, moduleName)
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(".png")) {
+                    val id = file.name.removeSuffix(".png")
+                    try {
+                        BitmapFactory.decodeFile(file.absolutePath)?.let { bitmaps[id] = it }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+
+        fun updatePositions(raw: String) {
+            if (raw == lastRaw) return
+            lastRaw = raw
+            items.clear()
+            if (raw.isNotEmpty() && bitmaps.isNotEmpty()) {
+                for (line in raw.lineSequence()) {
+                    if (line.isBlank()) continue
+                    val parts = line.split('\t')
+                    if (parts.size < 5) continue
+                    val bmp = bitmaps[parts[0]] ?: continue
+                    val cx = parts[1].toFloatOrNull() ?: continue
+                    val cy = parts[2].toFloatOrNull() ?: continue
+                    val r = parts[3].toFloatOrNull() ?: continue
+                    val a = ((parts[4].toFloatOrNull() ?: 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    items.add(DrawItem(bmp, cx, cy, r * 0.78f, a))
+                }
+            }
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            for (it in items) {
+                paint.alpha = it.alpha
+                dstRect.set(it.cx - it.r, it.cy - it.r, it.cx + it.r, it.cy + it.r)
+                canvas.save()
+                clipPath.reset()
+                clipPath.addCircle(it.cx, it.cy, it.r, Path.Direction.CW)
+                canvas.clipPath(clipPath)
+                canvas.drawBitmap(it.bmp, null, dstRect, paint)
+                canvas.restore()
             }
         }
     }

@@ -365,6 +365,8 @@ sealed interface LauncherEvent {
 
     data object PickSaveMirrorRequested : LauncherEvent
 
+    data class PickButtonIconRequested(val buttonId: String) : LauncherEvent
+
     data class LaunchGame(
         val runModule: Boolean,
         val treeUri: String,

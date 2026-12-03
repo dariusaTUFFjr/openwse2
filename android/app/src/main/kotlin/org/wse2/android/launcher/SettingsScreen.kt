@@ -1,8 +1,11 @@
 package org.wse2.android.launcher
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -73,7 +76,8 @@ fun SettingsScreen(
     pictureSharpen: Boolean = true,
     pictureFxaa: Boolean = false,
     onPictureSharpenChange: (Boolean) -> Unit = {},
-    onPictureFxaaChange: (Boolean) -> Unit = {}
+    onPictureFxaaChange: (Boolean) -> Unit = {},
+    onOpenControlsEditor: (() -> Unit)? = null
 ) {
     val perf = state.performance ?: SettingsPlaceholderPerformance
     val rgl = state.rglConfig
@@ -104,11 +108,14 @@ fun SettingsScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            val activeModLabel = selectedModule?.displayName?.ifBlank { null }
+                ?: selectedModule?.folderName?.ifBlank { null }
+                ?: "Native"
             WseScreenHeader(
                 title = "Settings",
                 trailing = {
                     WseStatusDot(
-                        text = if (state.rglConfigReady) "rgl_config.ini" else "Defaults",
+                        text = if (state.rglConfigReady) "$activeModLabel · Saved" else "$activeModLabel · Defaults",
                         tone = if (state.rglConfigReady) WseStatusTone.Ready else WseStatusTone.Neutral
                     )
                 }
@@ -159,7 +166,8 @@ fun SettingsScreen(
                     perfEnabled = enabled,
                     onGyroAimChange = onGyroAimChange,
                     onPinchZoomChange = onPinchZoomChange,
-                    onUpdateRgl = onUpdateRglConfig
+                    onUpdateRgl = onUpdateRglConfig,
+                    onOpenControlsEditor = onOpenControlsEditor
                 )
                 SettingsCategory.SYSTEM -> RglSystemSettingsSection(
                     state = state,
@@ -172,10 +180,13 @@ fun SettingsScreen(
     }
 
     if (showResetDialog) {
+        val activeModLabel = selectedModule?.displayName?.ifBlank { null }
+            ?: selectedModule?.folderName?.ifBlank { null }
+            ?: "Native"
         WseDialog(
-            title = "Reset game settings?",
-            text = "Every setting in rgl_config.ini goes back to WSE2's own default the next " +
-                "time the game starts, including ones changed in the game's Options menu. " +
+            title = "Reset $activeModLabel settings?",
+            text = "Every setting in $activeModLabel's rgl_config.ini goes back to WSE2's own default " +
+                "the next time the game starts, including ones changed in the game's Options menu. " +
                 "The old file is kept as rgl_config.ini.before_reset.",
             confirm = WseDialogAction("Reset") {
                 showResetDialog = false
@@ -275,42 +286,12 @@ private fun PerformanceSettingsSection(
                 onMaxTextureSizeChange(LauncherDefaults.TEXTURE_SIZE_VALUES[idx])
             }
         )
-        LauncherSectionDivider()
-
-        val modeIdx = state.presentModeKeys
-            .indexOf(perf.presentModeKey)
-            .coerceAtLeast(0)
-        ExposedDropdownListItem(
-            headline = "Present mode",
-            options = state.presentModeLabels,
-            selectedIndex = modeIdx,
-            enabled = enabled,
-            onSelected = { idx ->
-                onPresentModeChange(state.presentModeKeys[idx])
-            }
-        )
     }
 
-    LauncherSectionHeader(title = "Thermal management")
-    LauncherGroupedCard {
-        SwitchListItem(
-            headline = "Thermal headroom throttling",
-            supporting = "Adjusts LOD bias and FPS as the phone warms up",
-            checked = perf.thermalThrottlingEnabled,
-            enabled = enabled,
-            onCheckedChange = onThermalThrottlingChange
-        )
-        LauncherSectionDivider()
-        SwitchListItem(
-            headline = "LOD bias scaling under thermal load",
-            checked = perf.lodBiasScalingEnabled,
-            enabled = enabled,
-            onCheckedChange = onLodBiasScalingChange
-        )
-    }
-
-    LauncherSectionHeader(title = "Display & language")
-    LauncherGroupedCard {
+    ProgressiveDisclosureCard(
+        title = "Display & language",
+        subtitle = "UI aspect (${perf.uiAspectKey}), text scale (${perf.uiScalePercent}%), language (${perf.language})"
+    ) {
         val aspectIdx = LauncherDefaults.UI_ASPECT_KEYS
             .indexOf(perf.uiAspectKey)
             .coerceAtLeast(0)
@@ -347,6 +328,39 @@ private fun PerformanceSettingsSection(
                 onLanguageChange(langOptions[idx])
             },
             supporting = "Detected from the install's languages/ folder"
+        )
+    }
+
+    ProgressiveDisclosureCard(
+        title = "Advanced presentation & thermal",
+        subtitle = "Present mode, thermal throttling & LOD scaling"
+    ) {
+        val modeIdx = state.presentModeKeys
+            .indexOf(perf.presentModeKey)
+            .coerceAtLeast(0)
+        ExposedDropdownListItem(
+            headline = "Present mode",
+            options = state.presentModeLabels,
+            selectedIndex = modeIdx,
+            enabled = enabled,
+            onSelected = { idx ->
+                onPresentModeChange(state.presentModeKeys[idx])
+            }
+        )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = "Thermal headroom throttling",
+            supporting = "Adjusts LOD bias and FPS as the phone warms up",
+            checked = perf.thermalThrottlingEnabled,
+            enabled = enabled,
+            onCheckedChange = onThermalThrottlingChange
+        )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = "LOD bias scaling under thermal load",
+            checked = perf.lodBiasScalingEnabled,
+            enabled = enabled,
+            onCheckedChange = onLodBiasScalingChange
         )
     }
 }
@@ -403,7 +417,12 @@ private fun RglGraphicsSettingsSection(
             formatValue = { "${it.roundToInt()} m" },
             onCommitValue = { v -> onUpdate { it.copy(floraDegradeDistance = v) } }
         )
-        LauncherSectionDivider()
+    }
+
+    ProgressiveDisclosureCard(
+        title = "Advanced rendering & frame rate",
+        subtitle = "Gamma, on-demand textures, instancing & VSync"
+    ) {
         FloatSliderListItem(
             headline = "Gamma",
             persistedValue = rgl.gamma,
@@ -430,10 +449,7 @@ private fun RglGraphicsSettingsSection(
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(useInstancing = v) } }
         )
-    }
-
-    LauncherSectionHeader(title = "Frame rate")
-    LauncherGroupedCard {
+        LauncherSectionDivider()
         IntSliderListItem(
             headline = "Game frame-rate limit",
             supporting = "Follows the frame-rate cap under Performance",
@@ -486,27 +502,6 @@ private fun RglBattleSettingsSection(
             enabled = true,
             formatValue = { v -> "${rgl.copy(battleSize = v).battleSizeTroops(moduleRange)} soldiers" },
             onCommitValue = { v -> onUpdate { it.copy(battleSize = v) } }
-        )
-        LauncherSectionDivider()
-        // A value set in the file or the game itself (say 600) is shown as its own choice.
-        val maxValues = (RglConfigOptions.BATTLE_SIZE_MAX_VALUES + rgl.battleSizeMax).distinct().sorted()
-        val maxIdx = maxValues.indexOf(rgl.battleSizeMax)
-        TileGridListItem(
-            headline = "Largest battle",
-            supporting = if (moduleRange != null) {
-                "Used by modules that set no range of their own. Large battles are heavy on a phone."
-            } else {
-                "Large battles are heavy on a phone."
-            },
-            options = maxValues.map { it.toString() },
-            selectedIndex = maxIdx,
-            columns = 4,
-            valueReadout = "${rgl.battleSizeMax} soldiers",
-            enabled = true,
-            onSelected = { idx ->
-                val chosen = maxValues[idx]
-                onUpdate { it.copy(battleSizeMax = chosen, battleSizeMin = it.battleSizeMin.coerceAtMost(chosen)) }
-            }
         )
     }
 
@@ -608,8 +603,10 @@ private fun RglGameplaySettingsSection(
         )
     }
 
-    LauncherSectionHeader(title = "Screen & messages")
-    LauncherGroupedCard {
+    ProgressiveDisclosureCard(
+        title = "On-screen HUD & combat messages",
+        subtitle = "Crosshair, reticle, attack arrow & damage/XP feed"
+    ) {
         SwitchListItem(
             headline = "Crosshair",
             checked = rgl.showCrosshair,
@@ -669,7 +666,8 @@ private fun AudioInputSettingsSection(
     perfEnabled: Boolean,
     onGyroAimChange: (Boolean) -> Unit,
     onPinchZoomChange: (Boolean) -> Unit,
-    onUpdateRgl: ((RglConfigState) -> RglConfigState) -> Unit
+    onUpdateRgl: ((RglConfigState) -> RglConfigState) -> Unit,
+    onOpenControlsEditor: (() -> Unit)? = null
 ) {
     LauncherSectionHeader(title = "Audio")
     LauncherGroupedCard {
@@ -720,6 +718,21 @@ private fun AudioInputSettingsSection(
 
     LauncherSectionHeader(title = "Touch, sensors & controls")
     LauncherGroupedCard {
+        if (onOpenControlsEditor != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WseSecondaryButton(
+                    text = "Open Controls Editor (buttons, icons, colors & controller)",
+                    onClick = onOpenControlsEditor,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            LauncherSectionDivider()
+        }
         SwitchListItem(
             headline = "Opt-in gyro aiming (Mission)",
             supporting = if (state.hasPhoneGyro) {
@@ -785,7 +798,7 @@ private fun RglSystemSettingsSection(
     onRequestReset: () -> Unit
 ) {
     val colors = LocalWseColors.current
-    LauncherSectionHeader(title = "Cheats & editing")
+    LauncherSectionHeader(title = "Cheats")
     LauncherGroupedCard {
         SwitchListItem(
             headline = "Cheats",
@@ -794,7 +807,12 @@ private fun RglSystemSettingsSection(
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(cheatMode = v) } }
         )
-        LauncherSectionDivider()
+    }
+
+    ProgressiveDisclosureCard(
+        title = "Developer tools & config file",
+        subtitle = if (state.rglConfigReady) "Edit mode, render stats & reset (${rgl.ini.keyCount} keys)" else "Edit mode, render stats & reset"
+    ) {
         SwitchListItem(
             headline = "Edit mode",
             supporting = "Scene editing tools",
@@ -805,16 +823,12 @@ private fun RglSystemSettingsSection(
         LauncherSectionDivider()
         SwitchListItem(
             headline = "Rendering diagnostics",
-            supporting = "Shows the game's render statistics and lists, in rgl_log.txt, every model " +
-                "the game animates on the CPU. Turn on to help find floating armor, then off again",
+            supporting = "Shows the game's render statistics and lists CPU-skinned meshes in rgl_log.txt",
             checked = rgl.showRenderStats,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showRenderStats = v) } }
         )
-    }
-
-    LauncherSectionHeader(title = "Config file")
-    LauncherGroupedCard {
+        LauncherSectionDivider()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -824,8 +838,8 @@ private fun RglSystemSettingsSection(
             WseKeyValueGrid(
                 items = listOf(
                     WseMetricItem(
-                        label = "Config status",
-                        value = if (state.rglConfigReady) "Ready" else "Made on first start",
+                        label = "Module config",
+                        value = if (state.rglConfigReady) "Saved" else "Made on first start",
                         accentValue = state.rglConfigReady
                     ),
                     WseMetricItem(
@@ -841,10 +855,60 @@ private fun RglSystemSettingsSection(
                 color = colors.onSurfaceVariant
             )
             WseSecondaryButton(
-                text = "Reset game settings",
+                text = "Reset this module's settings",
                 onClick = onRequestReset,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+}
+
+@Composable
+internal fun ProgressiveDisclosureCard(
+    title: String,
+    subtitle: String? = null,
+    initiallyExpanded: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val colors = LocalWseColors.current
+    var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
+    LauncherGroupedCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+            Text(
+                text = if (expanded) "Hide ▴" else "Show ▾",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accent
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                LauncherSectionDivider()
+                content()
+            }
         }
     }
 }

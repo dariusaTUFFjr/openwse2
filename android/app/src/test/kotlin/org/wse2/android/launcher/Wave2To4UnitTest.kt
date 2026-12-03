@@ -315,4 +315,41 @@ class Wave2To4UnitTest {
         assertFalse(badRes.ok)
         assertFalse(badPgoDest.exists())
     }
+
+    @Test
+    fun controlsEditorCodecRoundTripsCustomNamesIconsThemeAndPreservesUnknownButtons() {
+        val seedJson = """
+            {
+              "version": 2,
+              "buttons": {
+                "mod_shield_bash": {"nx": 0.72, "ny": 0.44, "size": 0.11, "label": "Bash", "icon": "warcry"}
+              },
+              "meta": {"custom_extra": "keep_me"}
+            }
+        """.trimIndent()
+        val (initialBtns, _) = ControlsEditorCodec.parseLayout(seedJson)
+        val modified = initialBtns.map { b ->
+            if (b.id == "attack") {
+                b.copy(label = "Strike", icon = "warcry", customIcon = true, customFillHex = "#112233", customRimHex = "#DDEEFF")
+            } else {
+                b
+            }
+        }
+        val theme = ControlsEditorCodec.THEME_PRESETS[1] // Midnight
+        val json = ControlsEditorCodec.serializeLayout(modified, theme, existingJson = seedJson)
+        val (parsedBtns, parsedTheme) = ControlsEditorCodec.parseLayout(json)
+        val atk = parsedBtns.first { it.id == "attack" }
+        assertEquals("Strike", atk.label)
+        assertEquals("warcry", atk.icon)
+        assertTrue(atk.customIcon)
+        assertEquals("#112233", atk.customFillHex)
+        assertEquals("#DDEEFF", atk.customRimHex)
+        assertEquals(theme.fill, parsedTheme.fill)
+        assertEquals(theme.wheelActive, parsedTheme.wheelActive)
+        // Unknown buttons (like detected mod_* buttons) and unknown meta keys survive round-trip.
+        val root = org.json.JSONObject(json)
+        val modBtn = root.getJSONObject("buttons").optJSONObject("mod_shield_bash")
+        assertTrue(modBtn != null && modBtn.optString("label") == "Bash")
+        assertEquals("keep_me", root.getJSONObject("meta").optString("custom_extra"))
+    }
 }

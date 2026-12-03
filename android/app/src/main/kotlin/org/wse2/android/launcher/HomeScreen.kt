@@ -97,7 +97,8 @@ fun HomeScreen(
     selectedIndex: Int = -1,
     moduleArt: Map<String, ModuleArt> = emptyMap(),
     onSelectModule: (Int) -> Unit = {},
-    onOpenSaveManager: (() -> Unit)? = null
+    onOpenSaveManager: (() -> Unit)? = null,
+    onOpenControlsEditor: (() -> Unit)? = null
 ) {
     val hasFolder = state.installFolder.treeUri != null ||
         !state.installFolder.displayName.isNullOrBlank()
@@ -212,7 +213,8 @@ fun HomeScreen(
                         onChooseFolder = onChooseFolder,
                         onShowMissingFiles = onShowMissingFiles,
                         onPlay = onPlay,
-                        onOpenSaveManager = onOpenSaveManager
+                        onOpenSaveManager = onOpenSaveManager,
+                        onOpenControlsEditor = onOpenControlsEditor
                     )
                 }
             }
@@ -269,7 +271,8 @@ fun HomeScreen(
                         onChooseFolder = onChooseFolder,
                         onShowMissingFiles = onShowMissingFiles,
                         onPlay = onPlay,
-                        onOpenSaveManager = onOpenSaveManager
+                        onOpenSaveManager = onOpenSaveManager,
+                        onOpenControlsEditor = onOpenControlsEditor
                     )
                 }
             }
@@ -484,7 +487,8 @@ private fun HomeActionsPanel(
     onChooseFolder: () -> Unit,
     onShowMissingFiles: (ModuleChoice, List<String>) -> Unit,
     onPlay: () -> Unit,
-    onOpenSaveManager: (() -> Unit)? = null
+    onOpenSaveManager: (() -> Unit)? = null,
+    onOpenControlsEditor: (() -> Unit)? = null
 ) {
     val colors = LocalWseColors.current
     val haptic = LocalHapticFeedback.current
@@ -511,6 +515,14 @@ private fun HomeActionsPanel(
                 .fillMaxWidth()
                 .height(56.dp)
         )
+
+        if (onOpenControlsEditor != null) {
+            WseSecondaryButton(
+                text = "Controls Editor",
+                onClick = onOpenControlsEditor,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
 
         if (isReady) {
             WseStatusDot(

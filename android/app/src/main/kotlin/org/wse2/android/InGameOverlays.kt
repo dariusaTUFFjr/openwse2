@@ -339,16 +339,24 @@ internal class QuickOptionsOverlay(
         var touchOpacity: Float
         var buttonScale: Float
         var lookSensitivity: Float
+        var showButtonLabels: Boolean
+        var reduceMapButtonsToGestures: Boolean
+        var tradeCtrlMode: Int
+        var gamepadEnabled: Boolean
+        var gamepadSensitivity: Float
         var soundVolume: Float
         var hapticsEnabled: Boolean
         var hapticWhenHit: Boolean
         var hapticWhenDealing: Boolean
         var hapticStrength: Int
         var showFpsOverlay: Boolean
+        var fpsPillCompact: Boolean
 
         fun onGraphicsChanged()
         fun onControlsChanged()
         fun onFpsOverlayChanged(show: Boolean)
+        fun onFpsCompactChanged(compact: Boolean)
+        fun onResetFpsPillPosition()
         fun onOpenKeyboard()
         fun onEnterLayoutEdit()
         fun onSendEscape()
@@ -507,14 +515,14 @@ internal class QuickOptionsOverlay(
                 }
             )
             addView(
-                s.switchRow("Hold to zoom", initial = callbacks.aimHold) {
-                    callbacks.aimHold = it
+                s.switchRow("Show button names", initial = callbacks.showButtonLabels) {
+                    callbacks.showButtonLabels = it
                     callbacks.onControlsChanged()
                 }
             )
             addView(
-                s.switchRow("Gyro aiming while zooming", initial = callbacks.gyroEnabled) {
-                    callbacks.gyroEnabled = it
+                s.switchRow("Hold to zoom", initial = callbacks.aimHold) {
+                    callbacks.aimHold = it
                     callbacks.onControlsChanged()
                 }
             )
@@ -554,6 +562,71 @@ internal class QuickOptionsOverlay(
                     callbacks.onControlsChanged()
                 }
             )
+            addView(s.divider())
+            // Progressive disclosure: keep quick drawer clean; expand extra gestures, Ctrl mode & controller on tap.
+            val moreBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            lateinit var moreBtn: TextView
+            moreBtn = s.pillButton("More control options ▾", sp = 11.5f, padH = 10, padV = 7) {
+                val show = moreBox.visibility != View.VISIBLE
+                moreBox.visibility = if (show) View.VISIBLE else View.GONE
+                moreBtn.text = if (show) "Hide extra options ▴" else "More control options ▾"
+            }
+            addView(
+                moreBtn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = s.dp(6)
+                    bottomMargin = s.dp(4)
+                }
+            )
+            moreBox.addView(
+                s.switchRow(
+                    title = "Map gestures (fewer map buttons)",
+                    subtitle = "2-finger rotate/pinch & double-tap RMB; keeps battle buttons",
+                    initial = callbacks.reduceMapButtonsToGestures
+                ) {
+                    callbacks.reduceMapButtonsToGestures = it
+                    callbacks.onControlsChanged()
+                }
+            )
+            val ctrlLabels = listOf("Toggle", "Hold", "None (hold)")
+            moreBox.addView(
+                s.chipGroup(
+                    title = "Inventory Ctrl transfer",
+                    options = ctrlLabels,
+                    selectedIndex = callbacks.tradeCtrlMode.coerceIn(0, 2),
+                    valueReadout = { idx -> ctrlLabels[idx] }
+                ) { idx ->
+                    callbacks.tradeCtrlMode = idx
+                    callbacks.onControlsChanged()
+                }
+            )
+            moreBox.addView(
+                s.switchRow("Gyro aiming while zooming", initial = callbacks.gyroEnabled) {
+                    callbacks.gyroEnabled = it
+                    callbacks.onControlsChanged()
+                }
+            )
+            moreBox.addView(
+                s.switchRow("Controller support", initial = callbacks.gamepadEnabled) {
+                    callbacks.gamepadEnabled = it
+                    callbacks.onControlsChanged()
+                }
+            )
+            moreBox.addView(
+                s.sliderRow(
+                    title = "Controller sensitivity",
+                    minVal = 25,
+                    maxVal = 250,
+                    initialVal = (callbacks.gamepadSensitivity * 100f).roundToInt()
+                ) {
+                    callbacks.gamepadSensitivity = (it / 100f).coerceIn(0.25f, 2.5f)
+                    callbacks.onControlsChanged()
+                }
+            )
+            addView(moreBox)
         }
 
         fun buildAudioTab(): View = LinearLayout(activity).apply {
@@ -626,12 +699,35 @@ internal class QuickOptionsOverlay(
             addView(s.divider())
             addView(
                 s.switchRow(
-                    title = "Show FPS pill",
-                    subtitle = "Top-center performance indicator",
+                    title = "Show FPS stats",
+                    subtitle = "Drag to move · Tap to toggle compact mode",
                     initial = callbacks.showFpsOverlay
                 ) {
                     callbacks.showFpsOverlay = it
                     callbacks.onFpsOverlayChanged(it)
+                }
+            )
+            addView(
+                s.switchRow(
+                    title = "Compact FPS badge",
+                    subtitle = "Shows only FPS to save screen space",
+                    initial = callbacks.fpsPillCompact
+                ) {
+                    callbacks.fpsPillCompact = it
+                    callbacks.onFpsCompactChanged(it)
+                }
+            )
+            addView(
+                s.pillButton("Reset FPS badge position", sp = 11.5f, padH = 10, padV = 7) {
+                    callbacks.onResetFpsPillPosition()
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = s.dp(6)
+                }
+            )
+            addView(
+                s.label("Tip: Android Back opens this menu. Top-left Esc pauses Warband.", 11f, s.textMuted, s.manrope).apply {
+                    setPadding(0, s.dp(10), 0, 0)
                 }
             )
         }

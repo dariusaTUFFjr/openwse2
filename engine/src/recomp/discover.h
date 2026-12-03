@@ -140,6 +140,9 @@ bool is_self_contained(const DFunction& f);
 // rule works for any build.
 struct EhContinuations {
     std::map<std::uint64_t, std::set<std::uint64_t>> by_function;  // function entry -> continuations
+    // Functions whose FuncInfo try/catch map parsed completely and every catch funclet yielded at
+    // least one continuation in `by_function[fn]`.
+    std::set<std::uint64_t> complete_functions;
     std::size_t func_infos = 0;        // distinct FuncInfo records read
     std::size_t catch_handlers = 0;    // distinct catch funclets scanned
     std::size_t handlers_without = 0;  // catch funclets in which no continuation was found
@@ -154,6 +157,12 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
 // the body is only unwound through). Any other or unknown handler: false.
 bool handler_never_resumes(const ImageView& view, const PeImage& img, const PeFunctionRange& r,
                            const std::set<std::uint64_t>& gs_only, const std::set<std::uint64_t>& cxx_eh3);
+// True when the exception handler of `.pdata` entry `r` is a C++ EH3 handler in `cxx_eh3`
+// (`__CxxFrameHandler3` or `__GSHandlerCheck_EH`) with a valid `FuncInfo`: such a function only
+// resumes via `RtlUnwindEx` consolidation to its `catch` continuations (`find_eh_continuations`),
+// never to arbitrary call return addresses (unless it also calls `setjmp`/`RtlCaptureContext`).
+bool handler_is_cxx_eh3(const ImageView& view, const PeImage& img, const PeFunctionRange& r,
+                        const std::set<std::uint64_t>& cxx_eh3);
 
 // R4 (`docs/RECOMP_PLAN.md` "R4 design"): code reached only through a table of 16-bit offsets
 // from a function's start, which the program turns into addresses at run time and jumps through

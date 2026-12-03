@@ -53,6 +53,7 @@
 #include "wse/recomp/shim_strings.h"
 #include "wse/recomp/shim_system.h"
 #include "wse/recomp/shim_time.h"
+#include "wse/recomp/batch_budget.h"
 #include "wse/recomp/pgo_profile.h"
 #include "wse/recomp/wait_stats.h"
 #include "wse/recomp/shim_user32.h"
@@ -7348,18 +7349,223 @@ void test_r6_input_shims_and_adaptive_touch() {
         mhub.tick_frame();  // release frame 3
         mhub.fill_dinput_mouse_state(ms, sizeof(ms));
         expect(ms[12] == 0x00U, "R6 Tap Reliability: releases LMB cleanly on frame 3");
+
+        // 8. UI & Input Upgrades (contextual use/mount/dismount, aimable shield/zoom, map double-tap RMB,
+        //    ESC/TAB/trade Ctrl/removed dialog buttons, gesture mode, gamepad translator, v2 layout+theme JSON):
+        {
+            RecompInputHub uhub;
+            uhub.set_screen_size(2412, 1080);
+            uhub.set_surface_size(2412, 1080);
+            uhub.on_show_cursor(false);
+
+            auto find_btn = [](const std::vector<TouchButtonSpec>& v, std::string_view id) -> const TouchButtonSpec* {
+                for (const auto& b : v) {
+                    if (b.id == id) return &b;
+                }
+                return nullptr;
+            };
+
+            // (a) `use` is hidden by default when no interact/mount/dismount is available; ESC and holdable TAB exist!
+            auto bvis = uhub.visible_buttons_snapshot();
+            expect(find_btn(bvis, "use") == nullptr, "UI: interact/mount/dismount hidden when unavailable");
+            expect(find_btn(bvis, "game_esc") != nullptr && find_btn(bvis, "battle_tab") != nullptr,
+                   "UI: Battle has Esc menu button and holdable Tab map button");
+
+            // When riding, `kick` and `crouch` hide; when stopped on horse, `use` shows dismount icon.
+            BattleContextFlags ride_ctx{};
+            ride_ctx.known_mask = BattleContextFlags::kInteract | BattleContextFlags::kMount |
+                                  BattleContextFlags::kDismount | BattleContextFlags::kOnFoot |
+                                  BattleContextFlags::kRiding | BattleContextFlags::kCrouchAllowed;
+            ride_ctx.value_mask = BattleContextFlags::kRiding | BattleContextFlags::kDismount |
+                                  BattleContextFlags::kCrouchAllowed;
+            uhub.set_battle_context(ride_ctx);
+            bvis = uhub.visible_buttons_snapshot();
+            const auto* use_b = find_btn(bvis, "use");
+            expect(use_b != nullptr && use_b->icon == wse::platform::TouchIconId::horse_dismount,
+                   "UI: Use appears with Dismount icon when dismount is available");
+            expect(find_btn(bvis, "crouch") == nullptr && find_btn(bvis, "kick") == nullptr,
+                   "UI: Crouch and Kick hide while riding horseback");
+
+            // (b) Holding Shield (`defend`) and holding Zoom (`zoom`) are both aimable via drag!
+            const auto* def_b = find_btn(bvis, "defend");
+            const auto* zoom_b = find_btn(bvis, "zoom");
+            expect(def_b != nullptr && zoom_b != nullptr, "UI: Defend and Zoom buttons visible in battle");
+            std::uint8_t mbuf[20]{};
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));  // drain
+            if (def_b) {
+                const float dx0 = def_b->nx * 2412.0F, dy0 = def_b->ny * 1080.0F;
+                uhub.on_touch_event(51, 0, dx0, dy0);
+                uhub.on_touch_event(51, 2, dx0 + 40.0F, dy0 - 20.0F);
+                uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+                std::int32_t mdx = 0;
+                std::memcpy(&mdx, mbuf, 4U);
+                expect(mbuf[13] == 0x80U && mdx > 0, "UI: holding Shield (Defend) holds RMB and aims when dragged");
+                uhub.on_touch_event(51, 1, dx0 + 40.0F, dy0 - 20.0F);
+            }
+            if (zoom_b) {
+                const float zx0 = zoom_b->nx * 2412.0F, zy0 = zoom_b->ny * 1080.0F;
+                uhub.on_touch_event(52, 0, zx0, zy0);
+                uhub.on_touch_event(52, 2, zx0 - 35.0F, zy0 + 15.0F);
+                uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+                std::int32_t zdx = 0;
+                std::memcpy(&zdx, mbuf, 4U);
+                expect(zdx < 0, "UI: holding Zoom aims camera smoothly when dragged");
+                uhub.on_touch_event(52, 1, zx0 - 35.0F, zy0 + 15.0F);
+            }
+
+            // (c) World Map: Esc button present, gesture-mode hides map camera buttons (NOT battle buttons),
+            //     and double-tap triggers RMB without conflicting with single-tap LMB!
+            uhub.set_inferred_scene(TouchScene::campaign_map);
+            uhub.on_show_cursor(true);
+            auto mvis = uhub.visible_buttons_snapshot();
+            expect(find_btn(mvis, "game_esc") != nullptr, "UI: World Map has Esc button (no soft-lock)");
+            expect(find_btn(mvis, "map_look") != nullptr, "UI: World Map shows camera button by default");
+
+            auto gcfg2 = uhub.config();
+            gcfg2.reduce_map_buttons_to_gestures = true;
+            uhub.set_config(gcfg2);
+            mvis = uhub.visible_buttons_snapshot();
+            expect(find_btn(mvis, "map_look") == nullptr && find_btn(mvis, "map_camera") == nullptr,
+                   "UI: Map gesture mode hides World Map camera buttons");
+            uhub.on_show_cursor(false);
+            expect(find_btn(uhub.visible_buttons_snapshot(), "attack") != nullptr &&
+                       find_btn(uhub.visible_buttons_snapshot(), "defend") != nullptr,
+                   "UI: Map gesture mode NEVER hides battle buttons");
+
+            // Double-tap on World Map -> RMB!
+            uhub.set_inferred_scene(TouchScene::campaign_map);
+            uhub.on_show_cursor(true);
+            uhub.on_touch_event(60, 0, 1200.0F, 500.0F);
+            uhub.on_touch_event(60, 1, 1200.0F, 500.0F);
+            uhub.tick_frame();  // LMB down
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[12] == 0x80U && mbuf[13] == 0x00U, "UI: World Map single tap clicks LMB");
+            uhub.tick_frame();
+            uhub.tick_frame();  // LMB up
+            // Rapid second tap at same spot -> RMB!
+            uhub.on_touch_event(61, 0, 1205.0F, 504.0F);
+            uhub.on_touch_event(61, 1, 1205.0F, 504.0F);
+            uhub.tick_frame();
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[13] == 0x80U && mbuf[12] == 0x00U, "UI: World Map double-tap clicks RMB");
+            uhub.tick_frame();
+            uhub.tick_frame();
+
+            // (d) Dialog has no broken arrow/select buttons; Trade has configurable Ctrl button + double-tap Ctrl+Click when None!
+            uhub.set_inferred_scene(TouchScene::dialog);
+            auto dvis = uhub.visible_buttons_snapshot();
+            expect(find_btn(dvis, "dialog_up") == nullptr && find_btn(dvis, "dialog_select") == nullptr,
+                   "UI: Removed non-working dialog buttons");
+            uhub.set_inferred_scene(TouchScene::trade);
+            auto tvis = uhub.visible_buttons_snapshot();
+            expect(find_btn(tvis, "trade_take_all") == nullptr && find_btn(tvis, "trade_ctrl") != nullptr,
+                   "UI: Trade replaces broken Take/Give buttons with configurable Ctrl button");
+            gcfg2.trade_ctrl_mode = 2U;  // None -> press-and-hold item (>=220ms) sends Ctrl+Click cleanly
+            uhub.set_config(gcfg2);
+            expect(find_btn(uhub.visible_buttons_snapshot(), "trade_ctrl") == nullptr,
+                   "UI: Trade Ctrl button hidden when set to None");
+            // Quick tap in mode 2 sends normal LMB click (no Ctrl) without premature pickup.
+            uhub.on_touch_event(70, 0, 900.0F, 400.0F);
+            uhub.on_touch_event(70, 1, 900.0F, 400.0F);
+            uhub.tick_frame();
+            std::uint8_t tk[256]{};
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(tk[dik::kLCtrl] == 0x00U && mbuf[12] == 0x80U,
+                   "UI: Trade quick tap sends normal LMB click in mode 2");
+            uhub.tick_frame(); uhub.tick_frame(); uhub.tick_frame();
+            // Holding an item >=220ms in mode 2 fires Ctrl+Click cleanly without first picking up item.
+            uhub.on_touch_event(71, 0, 902.0F, 402.0F);
+            std::this_thread::sleep_for(std::chrono::milliseconds(235));
+            uhub.tick_frame();  // detects >=220ms hold and queues Ctrl+Click
+            uhub.tick_frame();  // asserts Ctrl + LMB
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(tk[dik::kLCtrl] == 0x80U && mbuf[12] == 0x80U,
+                   "UI: Trade hold-item sends Ctrl+Click when Ctrl button is hidden");
+            uhub.on_touch_event(71, 1, 902.0F, 402.0F);
+            uhub.tick_frame(); uhub.tick_frame(); uhub.tick_frame();
+
+            // (e) Full native controller (gamepad) translator in Battle & World Map, including LB zoom release
+            //     and automatic release when switching back to touch:
+            uhub.on_show_cursor(false);
+            XInputPadState gp{};
+            gp.connected = true;
+            gp.buttons = 0x0100U;  // LB zoom
+            gp.right_trigger = 200U;
+            gp.thumb_ly = 28000;
+            gp.thumb_rx = 24000;
+            uhub.update_gamepad(0U, gp);
+            uhub.tick_frame();
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            std::int32_t gmdx = 0;
+            std::memcpy(&gmdx, mbuf, 4U);
+            expect(tk[dik::kW] == 0x80U && tk[dik::kLShift] == 0x80U && mbuf[12] == 0x80U && gmdx > 0,
+                   "Gamepad: Battle translates LStick->W, LB->Zoom Shift, RT->LMB Attack, RStick->Camera");
+            gp.buttons = 0U;  // Release LB zoom -> Shift must release cleanly (not stick!)
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kLShift] == 0x00U,
+                   "Gamepad: releasing LB zoom clears DIK_LSHIFT cleanly");
+            // Switching back to touch releases held gamepad state (W & LMB) cleanly.
+            uhub.on_touch_event(79, 0, 10.0F, 10.0F);
+            uhub.on_touch_event(79, 1, 10.0F, 10.0F);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(tk[dik::kW] == 0x00U && mbuf[12] == 0x00U,
+                   "Gamepad: switching to touch releases held gamepad movement and triggers");
+
+            // (f) v2 Layout & Theme JSON round-trip (labels, icons, custom_icon, theme colors) + mod_* survival:
+            const std::string custom_json =
+                "{\"version\":2,\"buttons\":{\"attack\":[0.85,0.65,0.18,1],\"mod_bash\":[0.42,0.52,0.11,1]},"
+                "\"meta\":{\"attack\":{\"label\":\"Slash\",\"icon\":\"warcry\",\"custom_icon\":1,\"fill\":\"#112233\",\"rim\":\"#AABBCC\"},"
+                "\"mod_bash\":{\"label\":\"Bash!\",\"icon\":\"war_horn\",\"custom_icon\":0}},"
+                "\"theme\":{\"fill\":\"#101826\",\"rim\":\"#6EA4D8\",\"active_rim\":\"#66C2FF\"}}";
+            expect(uhub.import_layout_json(custom_json), "Layout v2: imports custom label, icon, custom_icon & theme");
+            wse::platform::DetectedModControls late_mod{};
+            wse::platform::DetectedModButton bash_btn{};
+            bash_btn.id = "mod_bash";
+            bash_btn.label = "Shield Bash";
+            bash_btn.dik_code = dik::kB;
+            bash_btn.icon = wse::platform::TouchIconId::shield_bash;
+            late_mod.buttons.push_back(bash_btn);
+            uhub.apply_detected_mod_controls(late_mod);
+            const std::string exported = uhub.export_layout_json();
+            expect(exported.find("\"Slash\"") != std::string::npos &&
+                       exported.find("\"Bash!\"") != std::string::npos &&
+                       exported.find("\"custom_icon\":1") != std::string::npos &&
+                       exported.find("#101826") != std::string::npos,
+                   "Layout v2: exports custom label, custom_icon, theme colors & preserves mod_* customizations");
+            uhub.on_touch_event(80, 0, 10.0F, 10.0F);
+            uhub.on_touch_event(80, 1, 10.0F, 10.0F);
+            const auto custom_circles = uhub.visible_custom_icon_buttons(1920U, 1080U);
+            expect(custom_circles.size() == 1U && custom_circles[0].id == "attack",
+                   "Layout v2: visible_custom_icon_buttons reports external-image button circle");
+        }
     }
 }
 
 void test_r6_mod_controls_detector_and_icons() {
     using namespace wse::platform;
 
-    // 1. Phantasy Calradia detection (module.ini + mission_templates key_clicked + strings)
+    // 0. Strict controls.dat gate: without controls.dat / module_controls.ini, NO mod buttons appear!
+    {
+        MemoryVfs vfs;
+        vfs.write_text("Modules/NoBind/module.ini", "can_crouch = 1\n");
+        vfs.write_text("Modules/NoBind/mission_templates.txt", "mst_lead_charge 71 1 48 71 1 49\n");
+        vfs.write_text("Modules/NoBind/strings.txt", "str_cast_spell Cast_Spell\nstr_blessing Divine_Blessing\n");
+        const DetectedModControls det = detect_mod_controls(vfs, "Modules/NoBind", "NoBind");
+        expect(det.buttons.empty(), "R6 ModDetect: zero mod buttons when controls.dat / module_controls.ini is absent");
+    }
+
+    // 1. Phantasy Calradia detection with controls.dat binding B (48) & N (49) only:
     {
         MemoryVfs vfs;
         vfs.write_text("Modules/Phantasy/module.ini", "can_crouch = 1\n");
         vfs.write_text("Modules/Phantasy/mission_templates.txt", "mst_lead_charge 71 1 48 71 1 49\n");
         vfs.write_text("Modules/Phantasy/strings.txt", "str_cast_spell Cast_Spell\nstr_blessing Divine_Blessing\n");
+        vfs.write_text("Modules/Phantasy/controls.dat", "Custom1[0]=48\nCustom2[0]=49\n");
         const DetectedModControls det = detect_mod_controls(vfs, "Modules/Phantasy", "Phantasy Calradia");
         expect(det.crouch_supported, "R6 ModDetect: can_crouch=1 enables Crouch");
         bool has_spells = false, has_blessings = false;
@@ -7367,19 +7573,26 @@ void test_r6_mod_controls_detector_and_icons() {
             if (b.id == "mod_spells" && b.dik_code == 0x30U && b.icon == TouchIconId::spell_spark) has_spells = true;
             if (b.id == "mod_blessings" && b.dik_code == 0x31U && b.icon == TouchIconId::sun_blessing) has_blessings = true;
         }
-        expect(has_spells && has_blessings, "R6 ModDetect: Phantasy Calradia activates Spells (B) & Blessings (N)");
+        expect(has_spells && has_blessings, "R6 ModDetect: Phantasy Calradia activates Spells (B) & Blessings (N) when bound in controls.dat");
     }
 
-    // 2. Warsword Conquest, World of Vasnar, 108 Heroes, and Viking Conquest/PBOD detection
+    // 2. Warsword / Vasnar / 108 Heroes / VC / PBOD + binary controls.dat + Custom slot emission:
     {
         MemoryVfs vfs;
         vfs.write_text("Modules/Omni/module.ini", "use_advanced_formation = 1\n");
         vfs.write_text("Modules/Omni/strings.txt",
                        "warsword focus_willpower drink_potion vasnar necromancy 108_heroes hero_skill "
                        "whistle_for_horse spear_bracing shield_bash warcry\n");
+        // Bind B(48), N(49), M(50), V(47), H(35), Q(16), T(20), K(37), plus Custom1=J(36)
+        vfs.write_text("Modules/Omni/module_controls.ini",
+                       "Spell=48\nMagicInfo=49\nFocus=50\nDarkArt=47\nPotion=35\nBash=16\nWarcry=20\nWall=37\nCustom1[0]=36\n");
         const DetectedModControls det = detect_mod_controls(vfs, "Modules/Omni", "OmniMod");
-        expect(det.advanced_formations && det.buttons.size() >= 6U,
-               "R6 ModDetect: detects Warsword, Vasnar, 108 Heroes, VC and PBOD hotkeys");
+        bool has_custom1 = false;
+        for (const auto& b : det.buttons) {
+            if (b.id == "mod_custom_1" && b.dik_code == 36U) has_custom1 = true;
+        }
+        expect(det.advanced_formations && det.buttons.size() >= 6U && has_custom1,
+               "R6 ModDetect: detects bound Warsword/Vasnar/VC/PBOD hotkeys + Custom1 slot");
     }
 
     // 2b. Vanilla Native with `prsnt_battle` does NOT false-trigger mod_tactical_map (M2)
@@ -7387,16 +7600,19 @@ void test_r6_mod_controls_detector_and_icons() {
         MemoryVfs vfs;
         vfs.write_text("Modules/Native/mission_templates.txt", "mst_lead_charge 71 1 15 71 1 14\n");
         vfs.write_text("Modules/Native/presentations.txt", "prsnt_battle 0 0\n");
+        vfs.write_text("Modules/Native/controls.dat", "Map=14\n");
         const DetectedModControls det = detect_mod_controls(vfs, "Modules/Native", "Native");
         expect(det.buttons.empty(), "R6 ModDetect M2: vanilla Native stays clean with zero mod false positives");
     }
 
-    // 3. Every simplistic procedural vector icon emits finite, in-bounds geometry
+    // 3. Every simplistic procedural vector icon & stroke label emits finite, in-bounds geometry
     GeometryFrame frame;
     for (int i = 1; i < static_cast<int>(TouchIconId::count_); ++i) {
+        const auto ic = static_cast<TouchIconId>(i);
+        expect(touch_icon_from_name(touch_icon_name(ic)) == ic, "R6 Icons: touch_icon_from_name round-trips every icon");
         frame.vertices.clear();
         frame.indices.clear();
-        emit_touch_icon(frame, 0U, static_cast<TouchIconId>(i), 100.0F, 100.0F, 24.0F, 1.0F, 1.0F, 1.0F, 1.0F);
+        emit_touch_icon(frame, 0U, ic, 100.0F, 100.0F, 24.0F, 1.0F, 1.0F, 1.0F, 1.0F);
         bool ok = !frame.vertices.empty() && !frame.indices.empty() && (frame.indices.size() % 3U == 0U);
         for (const auto idx : frame.indices) {
             if (idx < 0 || static_cast<std::size_t>(idx) >= frame.vertices.size()) ok = false;
@@ -7409,6 +7625,11 @@ void test_r6_mod_controls_detector_and_icons() {
             break;
         }
     }
+    frame.vertices.clear();
+    frame.indices.clear();
+    emit_touch_label(frame, 0U, "CHARGE 123", 100.0F, 100.0F, 10.0F, 1.0F, 1.0F, 1.0F, 1.0F);
+    expect(!frame.vertices.empty() && !frame.indices.empty() && (frame.indices.size() % 3U == 0U),
+           "R6 Icons: emit_touch_label produces valid vector stroke label geometry");
     expect(static_cast<int>(TouchIconId::count_) >= 60, "R6 Icons: full core + mod + extra icon catalog present");
 }
 
@@ -8483,6 +8704,93 @@ int run_recomp_suite(const char* fixture_path) {
                    "run_async_task_pool_end_batch safely ignores negative/out-of-bounds task index");
 
             (void)thr_test::call(s, "CloseHandle", {sem});
+        }
+        // Per-batch translation memory budget (`wse/recomp/batch_budget.h`): verify that no
+        // batch (including a synthetic `exe_hot_8` giant resumable function with 4,154 calls and
+        // 64 candidate inline leaves, or an even larger 8,000-call batch) can ever exceed the
+        // 1.5 GiB per-thread memory ceiling, while normal hot batches keep full -O3 + leaves.
+        {
+            using namespace wse::recomp;
+
+            // 1. Reproduces the 7e5c7d1 `exe_hot_8` OOM scenario (mbStatement::execute: 4,154 calls,
+            //    giant resumable, requested -O3, 64 small leaf candidates with high call-site counts).
+            BatchBudgetInput hot8;
+            hot8.optimized_calls = 4154;
+            hot8.max_fn_calls = 4154;
+            hot8.has_giant_resumable = true;
+            hot8.is_pgo_hot_batch = true;
+            hot8.requested_opt = 3;
+            for (std::size_t i = 0; i < 64; ++i) {
+                LeafCandidate c;
+                c.va = 0x140100000ULL + i * 0x20ULL;
+                c.pgo_hits = (i < 16) ? (1000ULL - i * 40ULL) : 0ULL;
+                c.call_sites_in_batch = (i < 4) ? 60U : 8U;  // first 4 would bloat CFG (>400 insns each)
+                c.insn_count = 16U;
+                hot8.leaf_candidates.push_back(c);
+            }
+            const std::uint64_t unbounded_rss =
+                estimate_batch_rss_bytes(hot8.optimized_calls, 0, 3, true, 64U * 20U * 16U);
+            expect(unbounded_rss > kPerThreadBatchRssBudgetBytes,
+                   "batch_budget: unbounded giant resumable -O3 + 64 leaves exceeds 1.5 GiB budget");
+
+            const BatchBudgetPlan p_hot8 = plan_batch_budget(hot8);
+            expect(p_hot8.opt_level == 2 && p_hot8.opt_downgraded && p_hot8.leaves_capped,
+                   "batch_budget: giant resumable exe_hot_8 downgrades -O3 -> -O2 and caps leaves");
+            expect(p_hot8.selected_leaves.size() <= kMaxLeavesGiantBatch && !p_hot8.selected_leaves.empty() &&
+                       p_hot8.expanded_insns <= kMaxLeafExpansionGiantInsns,
+                   "batch_budget: exe_hot_8 keeps bounded PGO-hot leaves within expansion cap");
+            expect(p_hot8.estimated_rss_bytes <= kPerThreadBatchRssBudgetBytes,
+                   "batch_budget: exe_hot_8 estimated RSS fits within 1.5 GiB per-thread budget");
+
+            // 2. Normal PGO-hot batch (<= 1,200 calls, non-giant) keeps full -O3 and hot leaves.
+            BatchBudgetInput normal_hot;
+            normal_hot.optimized_calls = 850;
+            normal_hot.max_fn_calls = 180;
+            normal_hot.has_giant_resumable = false;
+            normal_hot.is_pgo_hot_batch = true;
+            normal_hot.requested_opt = 3;
+            for (std::size_t i = 0; i < 20; ++i) {
+                normal_hot.leaf_candidates.push_back({0x140200000ULL + i * 0x20ULL, 50ULL + i, 4U, 12U});
+            }
+            const BatchBudgetPlan p_norm = plan_batch_budget(normal_hot);
+            expect(p_norm.opt_level == 3 && !p_norm.opt_downgraded && p_norm.selected_leaves.size() == 20 &&
+                       p_norm.estimated_rss_bytes <= kPerThreadBatchRssBudgetBytes,
+                   "batch_budget: normal hot batch keeps -O3 and leaves under 1.5 GiB budget");
+
+            // 3. Cold giant batch with light (-O0) rglConfig::load (exe_w38 shape: 3,755 light + 301 opt).
+            BatchBudgetInput cold_w38;
+            cold_w38.optimized_calls = 301;
+            cold_w38.light_calls = 3755;
+            cold_w38.max_fn_calls = 90;
+            cold_w38.has_giant_resumable = false;
+            cold_w38.is_pgo_hot_batch = false;
+            cold_w38.requested_opt = 2;
+            const BatchBudgetPlan p_w38 = plan_batch_budget(cold_w38);
+            expect(p_w38.opt_level == 2 && p_w38.estimated_rss_bytes <= kPerThreadBatchRssBudgetBytes,
+                   "batch_budget: exe_w38 with light rglConfig stays at -O2 well under 1.5 GiB");
+
+            // 4. Extreme pathological batch (7,000 optimized calls, giant resumable): steps down to -O1
+            //    with 0 leaves so no single batch can ever breach the per-thread RSS ceiling.
+            BatchBudgetInput extreme;
+            extreme.optimized_calls = 7000;
+            extreme.max_fn_calls = 7000;
+            extreme.has_giant_resumable = true;
+            extreme.is_pgo_hot_batch = true;
+            extreme.requested_opt = 3;
+            extreme.leaf_candidates.push_back({0x140300000ULL, 9999ULL, 2U, 8U});
+            const BatchBudgetPlan p_ext = plan_batch_budget(extreme);
+            expect(p_ext.opt_level <= 1 && p_ext.selected_leaves.empty() &&
+                       p_ext.estimated_rss_bytes <= kPerThreadBatchRssBudgetBytes,
+                   "batch_budget: extreme 7000-call batch steps down to -O1 and stays <= 1.5 GiB");
+
+            // 5. Full synthetic batch-plan sweep: assert EVERY batch stays <= per-thread RSS budget.
+            const std::vector<BatchBudgetPlan> all_plans = {p_hot8, p_norm, p_w38, p_ext};
+            bool all_under_budget = true;
+            for (const BatchBudgetPlan& bp : all_plans) {
+                if (bp.estimated_rss_bytes > kPerThreadBatchRssBudgetBytes) all_under_budget = false;
+            }
+            expect(all_under_budget,
+                   "batch_budget: every planned batch satisfies the 1.5 GiB per-thread RSS budget");
         }
     }
     if (g_failures == 0) {

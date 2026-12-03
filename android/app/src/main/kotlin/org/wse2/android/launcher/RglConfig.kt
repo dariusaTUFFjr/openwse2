@@ -385,15 +385,105 @@ internal enum class RglConfigSource { MISSING, LOADED, UNREADABLE }
 
 internal object RglConfigStore {
     private const val RELATIVE_PATH = "wse2/user/Documents/Mount&Blade Warband WSE2/rgl_config.ini"
+    private const val MODULE_FILE_NAME = "rgl_config.ini"
     private const val UNREADABLE_SUFFIX = ".unreadable"
     private const val RESET_SUFFIX = ".before_reset"
 
     fun configFile(filesDir: File): File = File(filesDir, RELATIVE_PATH)
 
-    // Reads the file; writes nothing unless migrating an existing legacy `recomp/r4/user` tree.
+    fun moduleConfigFile(filesDir: File, moduleName: String): File =
+        File(UserStorage.moduleProfileDir(filesDir, moduleName), MODULE_FILE_NAME)
+
+    // Reads the active file; writes nothing unless migrating an existing legacy `recomp/r4/user` tree.
     fun load(filesDir: File): Pair<RglConfigState, RglConfigSource> {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
-        val file = configFile(filesDir)
+        return loadFile(configFile(filesDir))
+    }
+
+    /**
+     * Loads the selected module's own `rgl_config.ini` under `profiles/<module>/rgl_config.ini`.
+     * On first migration from a legacy single-file install (when no module has its own config yet),
+     * seeds from the legacy global `rgl_config.ini` so existing settings are preserved.
+     */
+    fun loadForModule(filesDir: File, moduleName: String): Pair<RglConfigState, RglConfigSource> {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val modFile = moduleConfigFile(filesDir, moduleName)
+        if (modFile.exists()) {
+            return loadFile(modFile)
+        }
+        val activeFile = configFile(filesDir)
+        if (activeFile.exists() && !anyModuleConfigExists(filesDir)) {
+            if (copyAtomic(activeFile, modFile)) {
+                return loadFile(modFile)
+            }
+            return loadFile(activeFile)
+        }
+        return RglConfigState() to RglConfigSource.MISSING
+    }
+
+    fun save(filesDir: File, state: RglConfigState): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        return saveToFile(configFile(filesDir), state)
+    }
+
+    /** Saves to the selected module's `rgl_config.ini` and syncs to WSE2's active path. */
+    fun saveForModule(filesDir: File, moduleName: String, state: RglConfigState): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val modFile = moduleConfigFile(filesDir, moduleName)
+        if (!saveToFile(modFile, state)) return false
+        return copyAtomic(modFile, configFile(filesDir))
+    }
+
+    /**
+     * Prepares WSE2's active `rgl_config.ini` to match [moduleName] before launch or after module switch.
+     * If the module has its own config, copies it into WSE2's active path; otherwise removes any
+     * other module's stale active file so WSE2 initializes fresh defaults for [moduleName].
+     */
+    fun activateModuleConfig(filesDir: File, moduleName: String): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val modFile = moduleConfigFile(filesDir, moduleName)
+        val activeFile = configFile(filesDir)
+        if (modFile.isFile) {
+            return copyAtomic(modFile, activeFile)
+        }
+        if (activeFile.exists() && !anyModuleConfigExists(filesDir)) {
+            // Legacy upgrade: keep existing active config and seed this module with it.
+            return copyAtomic(activeFile, modFile)
+        }
+        return !activeFile.exists() || activeFile.delete()
+    }
+
+    /** Captures any changes WSE2 wrote to its active `rgl_config.ini` back into [moduleName]'s profile. */
+    fun captureActiveConfigForModule(filesDir: File, moduleName: String): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val activeFile = configFile(filesDir)
+        if (!activeFile.isFile) return false
+        return copyAtomic(activeFile, moduleConfigFile(filesDir, moduleName))
+    }
+
+    // WSE2 writes a complete file of its own defaults when none exists, so a reset moves the file
+    // aside (`rgl_config.ini.before_reset`, replacing an older one) instead of guessing defaults.
+    fun reset(filesDir: File): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        return resetFile(configFile(filesDir))
+    }
+
+    /** Resets only [moduleName]'s `rgl_config.ini` and clears the active copy so WSE2 writes fresh defaults. */
+    fun resetForModule(filesDir: File, moduleName: String): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val ok = resetFile(moduleConfigFile(filesDir, moduleName))
+        val active = configFile(filesDir)
+        if (active.exists()) active.delete()
+        return ok
+    }
+
+    private fun anyModuleConfigExists(filesDir: File): Boolean {
+        val profilesDir = UserStorage.profilesRoot(filesDir)
+        val children = profilesDir.listFiles() ?: return false
+        return children.any { it.isDirectory && File(it, MODULE_FILE_NAME).isFile }
+    }
+
+    private fun loadFile(file: File): Pair<RglConfigState, RglConfigSource> {
         if (!file.exists()) return RglConfigState() to RglConfigSource.MISSING
         return try {
             RglConfigCodec.parse(file.readText(Charsets.UTF_8)) to RglConfigSource.LOADED
@@ -402,10 +492,8 @@ internal object RglConfigStore {
         }
     }
 
-    fun save(filesDir: File, state: RglConfigState): Boolean {
-        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+    private fun saveToFile(file: File, state: RglConfigState): Boolean {
         return try {
-            val file = configFile(filesDir)
             file.parentFile?.mkdirs()
             if (file.exists() && !readable(file)) {
                 val kept = File(file.parentFile, file.name + UNREADABLE_SUFFIX)
@@ -424,16 +512,28 @@ internal object RglConfigStore {
         }
     }
 
-    // WSE2 writes a complete file of its own defaults when none exists, so a reset moves the file
-    // aside (`rgl_config.ini.before_reset`, replacing an older one) instead of guessing defaults.
-    fun reset(filesDir: File): Boolean {
-        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+    private fun resetFile(file: File): Boolean {
         return try {
-            val file = configFile(filesDir)
             if (!file.exists()) return true
             val kept = File(file.parentFile, file.name + RESET_SUFFIX)
             if (kept.exists() && !kept.deleteRecursively()) return false
             file.renameTo(kept)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun copyAtomic(src: File, dst: File): Boolean {
+        return try {
+            if (!src.isFile) return false
+            dst.parentFile?.mkdirs()
+            val tmp = File(dst.parentFile, "${dst.name}.tmp")
+            src.copyTo(tmp, overwrite = true)
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            true
         } catch (_: Throwable) {
             false
         }

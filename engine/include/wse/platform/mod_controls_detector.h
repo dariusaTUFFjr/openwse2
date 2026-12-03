@@ -182,13 +182,232 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     return false;
 }
 
+// Parsed keybinds from Warband `controls.dat` and/or WSE2 `module_controls.ini` / `controls.ini`.
+// Mod touch buttons are ONLY activated when their keybind is actually bound in `controls.dat` or
+// `module_controls.ini` (plus WSE2 Custom1..Custom20 bindings), preventing spurious buttons on
+// modules that have no keybind configured.
+struct ControlsDatBindings {
+    bool found_any_file = false;
+    std::array<bool, 256> bound_diks{};
+    struct CustomSlot {
+        int slot_index = 0;         // 1..20 (Custom1..Custom20)
+        std::string name;           // Optional display name if present in controls.dat / ini
+        std::uint8_t dik_code = 0U; // Primary DirectInput scan code (1..255)
+        bool need_ctrl = false;
+        bool need_shift = false;
+    };
+    std::vector<CustomSlot> custom_slots;
+
+    void mark_dik(std::uint32_t code) noexcept {
+        if (code > 0U && code < 256U) {
+            bound_diks[code] = true;
+        }
+    }
+
+    void add_or_update_custom(int slot_idx, std::uint8_t dik, std::string_view name = {},
+                              bool ctrl = false, bool shift = false) {
+        if (slot_idx < 1 || slot_idx > 20 || dik == 0U) return;
+        mark_dik(dik);
+        for (auto& cs : custom_slots) {
+            if (cs.slot_index == slot_idx) {
+                cs.dik_code = dik;
+                if (!name.empty()) cs.name = std::string(name);
+                cs.need_ctrl = ctrl;
+                cs.need_shift = shift;
+                return;
+            }
+        }
+        custom_slots.push_back(CustomSlot{
+            slot_idx,
+            name.empty() ? ("Custom " + std::to_string(slot_idx)) : std::string(name),
+            dik,
+            ctrl,
+            shift,
+        });
+    }
+};
+
+// Parses WSE2 `module_controls.ini` (`Custom1[0]=<dik>`, `Custom1[0][0]=<mod0>`, etc.) or
+// text-based `controls.dat` (`key_name = <dik>`).
+inline void parse_controls_ini_text(std::string_view text, ControlsDatBindings& out) {
+    std::size_t pos = 0U;
+    std::array<std::uint8_t, 21> custom_dik{};
+    std::array<bool, 21> custom_ctrl{};
+    std::array<bool, 21> custom_shift{};
+    while (pos < text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos) end = text.size();
+        std::string_view line = text.substr(pos, end - pos);
+        pos = (end < text.size()) ? end + 1U : end;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1U);
+        const std::size_t hash = line.find('#');
+        if (hash != std::string_view::npos) line = line.substr(0U, hash);
+        const std::size_t semi = line.find(';');
+        if (semi != std::string_view::npos) line = line.substr(0U, semi);
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1U);
+        const std::size_t eq = line.find('=');
+        if (eq == std::string_view::npos || eq == 0U) continue;
+        std::string_view lhs = line.substr(0U, eq);
+        while (!lhs.empty() && (lhs.back() == ' ' || lhs.back() == '\t')) lhs.remove_suffix(1U);
+        std::string_view rhs = line.substr(eq + 1U);
+        while (!rhs.empty() && (rhs.front() == ' ' || rhs.front() == '\t')) rhs.remove_prefix(1U);
+        while (!rhs.empty() && (rhs.back() == ' ' || rhs.back() == '\t')) rhs.remove_suffix(1U);
+
+        // Parse integer value (handles decimal or 0x hex, ignores -1 / 0).
+        int val = -1;
+        if (!rhs.empty()) {
+            bool neg = (rhs.front() == '-');
+            if (!neg) {
+                std::size_t p = 0U;
+                int base = 10;
+                if (rhs.size() > 2U && rhs[0] == '0' && (rhs[1] == 'x' || rhs[1] == 'X')) {
+                    base = 16;
+                    p = 2U;
+                }
+                int acc = 0;
+                bool any = false;
+                while (p < rhs.size()) {
+                    const char c = rhs[p++];
+                    int d = -1;
+                    if (c >= '0' && c <= '9') d = c - '0';
+                    else if (base == 16 && c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+                    else if (base == 16 && c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+                    else break;
+                    any = true;
+                    acc = acc * base + d;
+                    if (acc > 100000) break;
+                }
+                if (any) val = acc;
+            }
+        }
+        if (val <= 0 || val >= 256) continue;
+
+        const std::string lhs_low = to_lower_ascii(lhs);
+        if (lhs_low.rfind("custom", 0U) == 0U) {
+            // Match `custom<N>[0]` (primary key) or `custom<N>[0][0..1]` (modifiers).
+            std::size_t p = 6U;
+            int slot_no = 0;
+            while (p < lhs_low.size() && lhs_low[p] >= '0' && lhs_low[p] <= '9') {
+                slot_no = slot_no * 10 + (lhs_low[p++] - '0');
+            }
+            if (slot_no >= 1 && slot_no <= 20) {
+                const std::string_view tail = std::string_view(lhs_low).substr(p);
+                if (tail.empty() || tail == "[0]") {
+                    custom_dik[static_cast<std::size_t>(slot_no)] = static_cast<std::uint8_t>(val);
+                } else if (tail == "[0][0]" || tail == "[0][1]") {
+                    if (val == 0x1D || val == 0x9D) custom_ctrl[static_cast<std::size_t>(slot_no)] = true;
+                    if (val == 0x2A || val == 0x36) custom_shift[static_cast<std::size_t>(slot_no)] = true;
+                }
+            }
+        } else {
+            out.mark_dik(static_cast<std::uint32_t>(val));
+        }
+    }
+    for (int s = 1; s <= 20; ++s) {
+        const auto idx = static_cast<std::size_t>(s);
+        if (custom_dik[idx] != 0U) {
+            out.add_or_update_custom(s, custom_dik[idx], {}, custom_ctrl[idx], custom_shift[idx]);
+        }
+    }
+}
+
+// Parses Warband's binary `controls.dat` (little-endian uint32 header + key-code table, or text).
+// Standard Warband `controls.dat` starts with a binding count (typically 40..120) followed by
+// uint32 DirectInput key codes (slots 0..74 are core Warband keys; any extra custom slots >= 75
+// or explicit non-standard DIK bindings are recorded).
+inline void parse_controls_dat_bytes(const std::vector<std::uint8_t>& raw, ControlsDatBindings& out) {
+    if (raw.empty()) return;
+    // Detect text-based controls.dat (printable ASCII with '=' lines).
+    std::size_t eq_count = 0U;
+    std::size_t non_text = 0U;
+    const std::size_t sample_n = std::min<std::size_t>(raw.size(), 512U);
+    for (std::size_t i = 0U; i < sample_n; ++i) {
+        const std::uint8_t c = raw[i];
+        if (c == '=') ++eq_count;
+        if (c < 0x09U || (c > 0x0DU && c < 0x20U)) ++non_text;
+    }
+    if (eq_count > 0U && non_text == 0U) {
+        parse_controls_ini_text(std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()), out);
+        return;
+    }
+    // Binary controls.dat: uint32 count followed by `count` uint32 DIK scan codes (or pairs).
+    if (raw.size() < 8U) return;
+    auto read_u32 = [&](std::size_t off) noexcept -> std::uint32_t {
+        return static_cast<std::uint32_t>(raw[off]) |
+               (static_cast<std::uint32_t>(raw[off + 1U]) << 8U) |
+               (static_cast<std::uint32_t>(raw[off + 2U]) << 16U) |
+               (static_cast<std::uint32_t>(raw[off + 3U]) << 24U);
+    };
+    const std::uint32_t first = read_u32(0U);
+    std::size_t start_off = 0U;
+    std::size_t count = raw.size() / 4U;
+    if (first >= 16U && first <= 256U && (4U + static_cast<std::size_t>(first) * 4U) <= raw.size()) {
+        start_off = 4U;
+        count = first;
+    }
+    for (std::size_t i = 0U; i < count && (start_off + (i + 1U) * 4U) <= raw.size(); ++i) {
+        const std::uint32_t code = read_u32(start_off + i * 4U);
+        if (code > 0U && code < 256U) {
+            out.mark_dik(code);
+            if (i >= 75U && i < 95U) {
+                out.add_or_update_custom(static_cast<int>(i - 74U), static_cast<std::uint8_t>(code));
+            }
+        }
+    }
+}
+
+inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
+                                                      std::string_view module_dir,
+                                                      std::string_view module_name,
+                                                      Vfs* user_vfs) {
+    ControlsDatBindings b{};
+    std::string base(module_dir);
+    while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+    auto join = [&](std::string_view file) {
+        return base.empty() ? std::string(file) : (base + "/" + std::string(file));
+    };
+
+    auto try_dat = [&](Vfs& vfs, const std::string& path) {
+        std::vector<std::uint8_t> bytes;
+        if (vfs.read_file(path, bytes) && !bytes.empty()) {
+            b.found_any_file = true;
+            parse_controls_dat_bytes(bytes, b);
+        }
+    };
+    auto try_ini = [&](Vfs& vfs, const std::string& path) {
+        std::string txt;
+        if (vfs.read_text(path, txt) && !txt.empty()) {
+            b.found_any_file = true;
+            parse_controls_ini_text(txt, b);
+        }
+    };
+
+    // Module-scoped keybind files (checked first).
+    try_dat(install_vfs, join("controls.dat"));
+    try_ini(install_vfs, join("module_controls.ini"));
+    if (user_vfs != nullptr) {
+        if (!module_name.empty()) {
+            try_dat(*user_vfs, "Documents/Mount&Blade Warband/" + std::string(module_name) + "/controls.dat");
+            try_ini(*user_vfs, "Documents/Mount&Blade Warband WSE2/" + std::string(module_name) + "/module_controls.ini");
+            try_dat(*user_vfs, "profiles/" + std::string(module_name) + "/controls.dat");
+        }
+        try_dat(*user_vfs, "Documents/Mount&Blade Warband/controls.dat");
+        try_ini(*user_vfs, "Documents/Mount&Blade Warband WSE2/module_controls.ini");
+        try_ini(*user_vfs, "Documents/Mount&Blade Warband WSE2/controls.ini");
+    }
+    return b;
+}
+
 }  // namespace mod_detect_detail
 
 // Detects mod-specific touch controls from a module's directory inside `vfs` (for example
-// `module_dir = "Modules/Phantasy Calradia"`). Safe to call in the launcher or at game start.
+// `module_dir = "Modules/Phantasy Calradia"`). Mod buttons are strictly gated on keybinds actually
+// bound in `controls.dat` / `module_controls.ini` (plus WSE2 Custom1..Custom20 slots), so no
+// unbacked mod buttons appear when the keybind is absent.
 [[nodiscard]] inline DetectedModControls detect_mod_controls(Vfs& vfs,
                                                              std::string_view module_dir,
-                                                             std::string_view module_name = {}) {
+                                                             std::string_view module_name = {},
+                                                             Vfs* user_vfs = nullptr) {
     DetectedModControls out{};
     out.module_name = std::string(module_name);
     std::string base(module_dir);
@@ -209,6 +428,15 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
         if (mod_detect_detail::parse_ini_bool(ini_low, "use_advanced_formation", flag) && flag) {
             out.advanced_formations = true;
         }
+    }
+
+    const mod_detect_detail::ControlsDatBindings bindings =
+        mod_detect_detail::load_controls_dat_bindings(vfs, module_dir, module_name, user_vfs);
+
+    // If no controls.dat / module_controls.ini exists at all for this module, do not invent
+    // heuristic mod buttons (module buttons require a real keybind in controls.dat / module_controls.ini).
+    if (!bindings.found_any_file) {
+        return out;
     }
 
     std::array<bool, 256> mt_keys{};
@@ -248,17 +476,15 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     const auto add_unique = [&](DetectedModButton btn) {
         if (out.buttons.size() >= 10U) return;  // fits within the 10 assignable extra button slots
         for (const auto& existing : out.buttons) {
-            if (existing.id == btn.id) return;
+            if (existing.id == btn.id || existing.dik_code == btn.dik_code) return;
         }
         out.buttons.push_back(std::move(btn));
     };
 
-    // Many popular mods (PBOD, Phantasy, Warsword, Viking Conquest) store configurable hotkeys
-    // in global variables (`71 1 144115188075856xxx`), so immediate DIK literals are optional
-    // when a module's scripts/strings/presentations already confirm the mechanic.
-    const bool has_mt_keys = std::any_of(mt_keys.begin(), mt_keys.end(), [](bool v) { return v; });
-    const auto key_active = [&](std::uint8_t dik, bool confirmed_by_corpus = true) noexcept {
-        return confirmed_by_corpus || !has_mt_keys || mt_keys[dik];
+    // Strict keybind gate: a mod button is ONLY available if its DIK scan code is actually bound
+    // in `controls.dat` / `module_controls.ini`.
+    const auto key_active = [&](std::uint8_t dik, bool = true) noexcept {
+        return dik != 0U && bindings.bound_diks[dik];
     };
 
     // 1. Arcane Magic / Spells (Phantasy Calradia, Warsword Conquest, etc.)
@@ -364,7 +590,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     }
 
     // 5. Spear Bracing / Pike Wall (PBOD, Perisno, Floris, AWOIAF, BannerPage, PoP)
-    if (mod_detect_detail::contains_any(corpus, {"spear_bracing", "brace_spear", "pike_wall", "bracing_spear"})) {
+    if (mod_detect_detail::contains_any(corpus, {"spear_bracing", "brace_spear", "pike_wall", "bracing_spear"}) &&
+        key_active(mod_detect_detail::kDikB)) {
         const bool uses_b = mt_keys[mod_detect_detail::kDikB];
         add_unique(DetectedModButton{
             "mod_brace",
@@ -379,7 +606,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     }
 
     // 6. Shield Bash (Viking Conquest, Brytenwalda, Floris, AWOIAF, Perisno)
-    if (mod_detect_detail::contains_any(corpus, {"shield_bash", "bash_shield"})) {
+    if (mod_detect_detail::contains_any(corpus, {"shield_bash", "bash_shield"}) &&
+        key_active(mod_detect_detail::kDikQ)) {
         add_unique(DetectedModButton{
             "mod_shield_bash",
             "Bash",
@@ -395,35 +623,53 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     // 7. Warcry / Battle Shout / Taunt / Horn (VC, TLD, Perisno, Five Dynasties, 108 Heroes)
     if (mod_detect_detail::contains_any(corpus, {"warcry", "war_cry", "battle_cry", "taunt_enemy",
                                                  "battle_shout", "blow_horn"})) {
-        const std::uint8_t k = mt_keys[mod_detect_detail::kDikT] ? mod_detect_detail::kDikT
-                             : (mt_keys[mod_detect_detail::kDikU] ? mod_detect_detail::kDikU : mod_detect_detail::kDikV);
-        add_unique(DetectedModButton{
-            "mod_warcry",
-            "Warcry",
-            TouchIconId::war_horn,
-            k,
-            false,
-            false,
-            false,
-            "Warcry / battle shout detected in module",
-        });
+        std::uint8_t k = 0U;
+        for (std::uint8_t cand : {mod_detect_detail::kDikT, mod_detect_detail::kDikU, mod_detect_detail::kDikV}) {
+            if (mt_keys[cand] && key_active(cand)) { k = cand; break; }
+        }
+        if (k == 0U) {
+            for (std::uint8_t cand : {mod_detect_detail::kDikT, mod_detect_detail::kDikU, mod_detect_detail::kDikV}) {
+                if (key_active(cand)) { k = cand; break; }
+            }
+        }
+        if (k != 0U) {
+            add_unique(DetectedModButton{
+                "mod_warcry",
+                "Warcry",
+                TouchIconId::war_horn,
+                k,
+                false,
+                false,
+                false,
+                "Warcry / battle shout detected in module",
+            });
+        }
     }
 
     // 8. Hero Skills / Wuxia / Qi / Special Ability (108 Heroes, Five Dynasties, RPG mods)
     if (mod_detect_detail::contains_any(corpus, {"108_heroes", "108heroes", "five_dynasties", "fivedynasties",
                                                  "hero_skill", "special_ability", "mind_read", "qi_skill"})) {
-        const std::uint8_t k = mt_keys[mod_detect_detail::kDikV] ? mod_detect_detail::kDikV
-                             : (mt_keys[mod_detect_detail::kDikT] ? mod_detect_detail::kDikT : mod_detect_detail::kDikQ);
-        add_unique(DetectedModButton{
-            "mod_hero_skill",
-            "Hero Skill",
-            TouchIconId::yin_yang,
-            k,
-            false,
-            false,
-            false,
-            "Hero special skill detected in module",
-        });
+        std::uint8_t k = 0U;
+        for (std::uint8_t cand : {mod_detect_detail::kDikV, mod_detect_detail::kDikT, mod_detect_detail::kDikQ}) {
+            if (mt_keys[cand] && key_active(cand)) { k = cand; break; }
+        }
+        if (k == 0U) {
+            for (std::uint8_t cand : {mod_detect_detail::kDikV, mod_detect_detail::kDikT, mod_detect_detail::kDikQ}) {
+                if (key_active(cand)) { k = cand; break; }
+            }
+        }
+        if (k != 0U) {
+            add_unique(DetectedModButton{
+                "mod_hero_skill",
+                "Hero Skill",
+                TouchIconId::yin_yang,
+                k,
+                false,
+                false,
+                false,
+                "Hero special skill detected in module",
+            });
+        }
     }
 
     // 9. Formations (Shieldwall / Ranks / Wedge / Square — TLD, PBOD, VC, Floris, Five Dynasties)
@@ -432,19 +678,22 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
                                                  "motomataru", "pbod_formations", "formation_ranks"})) {
         const bool has_k = mt_keys[mod_detect_detail::kDikK];
         const bool has_j = mt_keys[mod_detect_detail::kDikJ];
-        if (has_k || !has_mt_keys) {
+        const std::uint8_t wall_dik = (has_k || key_active(mod_detect_detail::kDikK))
+                                          ? mod_detect_detail::kDikK
+                                          : mod_detect_detail::kDikF4;
+        if (key_active(wall_dik)) {
             add_unique(DetectedModButton{
                 "mod_shieldwall",
                 "Shieldwall",
                 TouchIconId::formation_wall,
-                has_k ? mod_detect_detail::kDikK : mod_detect_detail::kDikF4,
+                wall_dik,
                 false,
                 false,
                 false,
                 "Shieldwall / formation orders detected in module",
             });
         }
-        if (has_j && mt_keys[mod_detect_detail::kDikL]) {
+        if (has_j && mt_keys[mod_detect_detail::kDikL] && key_active(mod_detect_detail::kDikJ)) {
             add_unique(DetectedModButton{
                 "mod_ranks",
                 "Ranks",
@@ -456,7 +705,7 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
                 "Ranks formation detected in module",
             });
         }
-        if (mt_keys[mod_detect_detail::kDikO]) {
+        if (mt_keys[mod_detect_detail::kDikO] && key_active(mod_detect_detail::kDikO)) {
             add_unique(DetectedModButton{
                 "mod_weapon_order",
                 "Wep Order",
@@ -471,7 +720,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     }
 
     // 10. Sprint / Dodge Roll (Five Dynasties, BannerPage, Stamina mods)
-    if (mod_detect_detail::contains_any(corpus, {"dodge_roll", "sprint_stamina", "stamina_sprint", "combat_roll"})) {
+    if (mod_detect_detail::contains_any(corpus, {"dodge_roll", "sprint_stamina", "stamina_sprint", "combat_roll"}) &&
+        key_active(mod_detect_detail::kDikC)) {
         add_unique(DetectedModButton{
             "mod_sprint",
             "Sprint",
@@ -485,7 +735,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     }
 
     // 11. Volley Fire (PBOD, Gekokujo, Napoleonic / Firearms mods)
-    if (mod_detect_detail::contains_any(corpus, {"volley_fire", "fire_volley", "salvo_fire", "gekokujo"})) {
+    if (mod_detect_detail::contains_any(corpus, {"volley_fire", "fire_volley", "salvo_fire", "gekokujo"}) &&
+        key_active(mod_detect_detail::kDikF4)) {
         add_unique(DetectedModButton{
             "mod_volley",
             "Volley",
@@ -499,7 +750,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     }
 
     // 12. Naval / Ship Battles (Viking Conquest, AWOIAF)
-    if (mod_detect_detail::contains_any(corpus, {"sea_battle", "naval_battle", "ship_control", "viking_conquest"})) {
+    if (mod_detect_detail::contains_any(corpus, {"sea_battle", "naval_battle", "ship_control", "viking_conquest"}) &&
+        key_active(mod_detect_detail::kDikF4)) {
         add_unique(DetectedModButton{
             "mod_naval",
             "Helm",
@@ -513,7 +765,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
     }
 
     // 13. Rear Horse / Instant Stop (BannerPage)
-    if (mod_detect_detail::contains_any(corpus, {"bannerpage", "rear_horse"})) {
+    if (mod_detect_detail::contains_any(corpus, {"bannerpage", "rear_horse"}) &&
+        key_active(mod_detect_detail::kDikJ)) {
         add_unique(DetectedModButton{
             "mod_rear_horse",
             "Rear",
@@ -528,7 +781,8 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
 
     // 14. Crouch fallback from script corpus even if module.ini omitted `can_crouch`
     if (!out.crouch_supported &&
-        mod_detect_detail::contains_any(corpus, {"crouch_toggle", "agent_crouch", "pbod_crouch"})) {
+        mod_detect_detail::contains_any(corpus, {"crouch_toggle", "agent_crouch", "pbod_crouch"}) &&
+        key_active(mod_detect_detail::kDikZ)) {
         out.crouch_supported = true;
     }
 
@@ -546,6 +800,22 @@ inline bool contains_any(std::string_view haystack, std::initializer_list<std::s
             false,
             true,
             "Tactical battle map overlay detected in module",
+        });
+    }
+
+    // 16. Direct WSE2 Custom1..Custom20 keybinds from `controls.dat` / `module_controls.ini`.
+    // Emits any bound custom key not already claimed by a named module rule above.
+    for (const auto& cs : bindings.custom_slots) {
+        if (cs.dik_code == 0U) continue;
+        add_unique(DetectedModButton{
+            "mod_custom_" + std::to_string(cs.slot_index),
+            cs.name.empty() ? ("Key " + std::to_string(cs.slot_index)) : cs.name,
+            TouchIconId::star,
+            cs.dik_code,
+            cs.need_ctrl,
+            cs.need_shift,
+            false,
+            "Custom keybind in controls.dat / module_controls.ini",
         });
     }
 

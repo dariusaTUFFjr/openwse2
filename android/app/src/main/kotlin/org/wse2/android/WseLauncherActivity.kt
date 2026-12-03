@@ -112,6 +112,14 @@ class WseLauncherActivity : ComponentActivity() {
         viewModel.onSaveMirrorPicked(uri)
     }
 
+    private val pickButtonIconLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        viewModel.onButtonIconPicked(uri)
+    }
+
     // Android 13+: the R4 run's progress and result notifications need this; the run starts
     // whatever the answer (denied, the run still goes on in the background, silently).
     private val notificationPermission = registerForActivityResult(
@@ -189,7 +197,8 @@ class WseLauncherActivity : ComponentActivity() {
                     onLaunchRecompVulkan = { event -> launchRecompVulkanActivity(event) },
                     onImportSave = { openImportSavePicker() },
                     onExportSave = { slot -> openExportSavePicker(slot.fileName) },
-                    onPickSaveMirror = { openSaveMirrorPicker() }
+                    onPickSaveMirror = { openSaveMirrorPicker() },
+                    onPickButtonIcon = { openButtonIconPicker() }
                 )
             }
         }
@@ -291,6 +300,14 @@ class WseLauncherActivity : ComponentActivity() {
             )
         }
         pickSaveMirrorLauncher.launch(intent)
+    }
+
+    private fun openButtonIconPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        pickButtonIconLauncher.launch(intent)
     }
 
     // Highest refresh rate among the display's modes (60 when unknown).

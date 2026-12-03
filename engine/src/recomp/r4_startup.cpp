@@ -42,6 +42,7 @@
 #include "lift_r1.h"
 #include "recomp_llvm.h"
 #include "wse/platform/vfs.h"
+#include "wse/recomp/batch_budget.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/pdb_reader.h"
 #include "wse/recomp/pe_image.h"
@@ -302,9 +303,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     const int cold_opt = std::clamp(o.cold_opt, 0, o.opt);
     const int pgo_hot_opt = std::clamp(o.pgo_hot_opt, o.opt, 3);
     const std::string tso_tag = (o.strict_tso || m.tag == "lua5164") ? " tso=strict" : " tso=relaxed";
-    const std::string pgo_hot_key = cache_key(*m.file, pgo_hot_opt, batch, translator_fingerprint()) + tso_tag;
-    const std::string hot_key = cache_key(*m.file, o.opt, batch, translator_fingerprint()) + tso_tag;
-    const std::string cold_key = cache_key(*m.file, cold_opt, batch, translator_fingerprint()) + tso_tag;
+    std::array<std::string, 4> opt_keys;
+    for (int lv = 0; lv < 4; ++lv) {
+        opt_keys[static_cast<std::size_t>(lv)] = cache_key(*m.file, lv, batch, translator_fingerprint()) + tso_tag;
+    }
     // A batch's third key line: its backend key and the hash of its IR when it was translated.
     // After a translator change that leaves the backend alone, a batch is lifted again (seconds)
     // and kept, unoptimised, when its IR hashes the same: only batches whose code changed go
@@ -392,14 +394,19 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         if (p.name == "__CxxFrameHandler3" || p.name == "__GSHandlerCheck_EH") cxx_eh3.insert(va);
         if (abi::import_reads_context(p.name)) context_fns.insert(va);
     }
-    std::set<std::uint64_t> narrowed;  // handler functions taken out of `resumable`
+    std::set<std::uint64_t> narrowed;     // handler functions taken out of `resumable`
+    std::set<std::uint64_t> cxx_eh3_fns;  // C++ EH3 functions whose resume switch can narrow to catch continuations
     for (const PeFunctionRange& r : m.img.functions) {
         const std::uint8_t f = r.unwind < m.img.size_of_image ? static_cast<std::uint8_t>(m.mapped[r.unwind] >> 3) : 0;
         if ((f & 0x3) == 0 || (f & 0x4) != 0) continue;
+        const std::uint64_t fva = m.img.image_base + r.begin;
         if (handler_never_resumes(view, m.img, r, gs_only, cxx_eh3)) {
-            narrowed.insert(m.img.image_base + r.begin);
+            narrowed.insert(fva);
         } else {
-            info.resumable.insert(m.img.image_base + r.begin);
+            info.resumable.insert(fva);
+            if (handler_is_cxx_eh3(view, m.img, r, cxx_eh3)) {
+                cxx_eh3_fns.insert(fva);
+            }
         }
     }
     std::set<std::uint64_t> context_slots;  // IAT slots of imports that read the caller's registers
@@ -455,8 +462,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     // can split cleanly by call weight).
     std::map<std::uint64_t, std::array<std::size_t, 4>> sig;  // tables, targets, unresolved, function-bounded tables
     std::map<std::uint64_t, std::size_t> cost_of;               // call instructions per function (batch cost)
+    std::map<std::uint64_t, std::size_t> insn_count_of;         // discovered instructions per function
     std::set<std::uint64_t> small_leaf_vas;
     std::map<std::uint64_t, std::vector<std::uint64_t>> ext_call_targets;
+    std::map<std::uint64_t, std::map<std::uint64_t, std::size_t>> direct_call_sites;
     {
         Discoverer d0(view);
         d0.set_function_ranges(&m.img.functions);
@@ -466,6 +475,9 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             if (narrowed.count(e) != 0 && reads_context(f)) {
                 narrowed.erase(e);
                 info.resumable.insert(e);
+            } else if (eh.complete_functions.count(e) != 0 && cxx_eh3_fns.count(e) != 0 && !reads_context(f) &&
+                       cont != eh.by_function.end() && !cont->second.empty()) {
+                info.resume_targets[e] = cont->second;
             }
             add_interior_resumable(info, m.img.functions, m.mapped, m.img.size_of_image, f);
             std::array<std::size_t, 4> v{f.jump_tables.size(), 0, f.unresolved_indirect_jumps.size(), 0};
@@ -475,11 +487,21 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             }
             sig[e] = v;
             std::size_t calls = 0;
+            std::map<std::uint64_t, std::size_t> site_counts;
             for (const auto& [va, ins] : f.insns) {
                 (void)va;
-                if (ins.ins.mnemonic == ZYDIS_MNEMONIC_CALL) ++calls;
+                if (ins.ins.mnemonic == ZYDIS_MNEMONIC_CALL) {
+                    ++calls;
+                    if (ins.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                        std::uint64_t target = 0;
+                        if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ins.ins, &ins.ops[0], ins.va, &target))) {
+                            ++site_counts[target];
+                        }
+                    }
+                }
             }
             cost_of[e] = calls + 1;
+            insn_count_of[e] = f.insns.size();
             if (light.count(e) == 0 && is_fast_abi_eligible(f, info)) {
                 info.fast_abi_vas.insert(e);
                 if (f.insns.size() <= 24) small_leaf_vas.insert(e);
@@ -487,10 +509,14 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             if (!f.call_targets.empty()) {
                 ext_call_targets[e].assign(f.call_targets.begin(), f.call_targets.end());
             }
+            if (!site_counts.empty()) {
+                direct_call_sites[e] = std::move(site_counts);
+            }
         }
     }
-    out("%s: %zu fast-ABI functions (%zu small inlineable leaves)\n", m.tag.c_str(), info.fast_abi_vas.size(),
-        small_leaf_vas.size());
+    out("%s: %zu fast-ABI functions (%zu small inlineable leaves); %zu/%zu resumable narrowed to catch continuations\n",
+        m.tag.c_str(), info.fast_abi_vas.size(), small_leaf_vas.size(), info.resume_targets.size(),
+        info.resumable.size());
     // Batches are address windows of `batch` KiB of .text (named by window), except when a PGO
     // profile promotes the top ~5% hottest functions into dedicated `<tag>_hot_<k>` batches at -O3.
     const std::uint64_t window = static_cast<std::uint64_t>(batch) * 1024;
@@ -615,35 +641,61 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         }
     }
     std::vector<std::vector<std::uint64_t>> batch_inline_leaves(n_batches);
+    std::vector<std::uint64_t> batch_est_rss(n_batches, 0);
     const std::string hot_prefix = m.tag + "_hot_";
     for (std::size_t b = 0; b < n_batches; ++b) {
         const bool is_pgo_hot_batch = batch_name[b].rfind(hot_prefix, 0) == 0;
-        if (batch_opt[b] < 2 || (!is_pgo_hot_batch && weight[b] > 1200U)) continue;
+        BatchBudgetInput bin;
+        bin.is_pgo_hot_batch = is_pgo_hot_batch;
+        bin.requested_opt = batch_opt[b];
         std::set<std::uint64_t> in_batch(batch_vas[b].begin(), batch_vas[b].end());
-        std::set<std::uint64_t> candidates;
+        std::map<std::uint64_t, std::size_t> leaf_sites;
         for (const std::uint64_t va : batch_vas[b]) {
-            const auto it = ext_call_targets.find(va);
-            if (it == ext_call_targets.end()) continue;
-            for (const std::uint64_t t : it->second) {
-                if (in_batch.count(t) == 0 && small_leaf_vas.count(t) != 0 && hooked_vas.count(t) == 0) {
-                    candidates.insert(t);
+            const std::size_t w = cost_of[va];
+            if (light.count(va) != 0) {
+                bin.light_calls += w;
+                continue;
+            }
+            bin.optimized_calls += w;
+            bin.max_fn_calls = std::max(bin.max_fn_calls, w);
+            if (info.resumable.count(va) != 0 && w > kGiantResumableFnCalls) {
+                bin.has_giant_resumable = true;
+            }
+            const auto sit = direct_call_sites.find(va);
+            if (sit != direct_call_sites.end()) {
+                for (const auto& [target, sites] : sit->second) {
+                    if (in_batch.count(target) == 0 && small_leaf_vas.count(target) != 0 &&
+                        hooked_vas.count(target) == 0) {
+                        leaf_sites[target] += sites;
+                    }
                 }
             }
         }
-        std::vector<std::uint64_t> ordered(candidates.begin(), candidates.end());
-        if (ordered.size() > 64U) {
-            std::sort(ordered.begin(), ordered.end(), [&](std::uint64_t a, std::uint64_t c) {
-                const auto ia = pgo_hits.find(a);
-                const auto ic = pgo_hits.find(c);
-                const std::uint64_t ha = ia == pgo_hits.end() ? 0U : ia->second;
-                const std::uint64_t hc = ic == pgo_hits.end() ? 0U : ic->second;
-                if (ha != hc) return ha > hc;
-                return a < c;
-            });
-            ordered.resize(64U);
-            std::sort(ordered.begin(), ordered.end());
+        bin.leaf_candidates.reserve(leaf_sites.size());
+        for (const auto& [leaf_va, sites] : leaf_sites) {
+            const auto hit = pgo_hits.find(leaf_va);
+            const auto iit = insn_count_of.find(leaf_va);
+            LeafCandidate cand;
+            cand.va = leaf_va;
+            cand.pgo_hits = hit == pgo_hits.end() ? 0ULL : hit->second;
+            cand.call_sites_in_batch = std::max<std::size_t>(1, sites);
+            cand.insn_count = (iit == insn_count_of.end() || iit->second == 0) ? 1U : iit->second;
+            bin.leaf_candidates.push_back(cand);
         }
-        batch_inline_leaves[b] = std::move(ordered);
+        const BatchBudgetPlan plan = plan_batch_budget(bin);
+        if (plan.opt_downgraded || (plan.leaves_capped && is_pgo_hot_batch)) {
+            out("%s: batch %s bounded for %.0f MiB RSS budget: -O%d->-O%d, %zu/%zu leaves (%zu expanded insns, est %.0f MiB)\n",
+                m.tag.c_str(), batch_name[b].c_str(),
+                static_cast<double>(kPerThreadBatchRssBudgetBytes) / (1024.0 * 1024.0), bin.requested_opt,
+                plan.opt_level, plan.selected_leaves.size(), bin.leaf_candidates.size(), plan.expanded_insns,
+                static_cast<double>(plan.estimated_rss_bytes) / (1024.0 * 1024.0));
+        }
+        batch_opt[b] = plan.opt_level;
+        batch_inline_leaves[b] = std::move(plan.selected_leaves);
+        batch_est_rss[b] = plan.estimated_rss_bytes;
+        const std::size_t est_calls =
+            static_cast<std::size_t>((plan.estimated_rss_bytes + kBytesPerCall - 1) / kBytesPerCall);
+        weight[b] = std::max(weight[b], est_calls);
     }
     auto batch_hash = [&](std::size_t b) {
         std::uint64_t h = 0xCBF29CE484222325ULL;
@@ -696,9 +748,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         if (pruned != 0) out("%s: removed %zu files of batches that no longer exist\n", m.tag.c_str(), pruned);
     }
     auto key_for_opt = [&](int opt_lv) -> const std::string& {
-        if (opt_lv == pgo_hot_opt && pgo_hot_opt != o.opt) return pgo_hot_key;
-        if (opt_lv == o.opt) return hot_key;
-        return cold_key;
+        return opt_keys[static_cast<std::size_t>(std::clamp(opt_lv, 0, 3))];
     };
     std::vector<std::string> keep_ir(n_batches);  // the IR hash that keeps a batch's object
     for (std::size_t b = 0; b < n_batches; ++b) {
@@ -739,7 +789,9 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t c) { return weight[a] > weight[c]; });
         std::string heaviest;
         for (std::size_t k = 0; k < order.size() && k < 3; ++k) {
-            heaviest += (k == 0 ? "" : ", ") + batch_name[order[k]] + " " + std::to_string(weight[order[k]]);
+            const std::uint64_t est_mib = batch_est_rss[order[k]] / (1024ULL * 1024ULL);
+            heaviest += (k == 0 ? "" : ", ") + batch_name[order[k]] + " " + std::to_string(weight[order[k]]) +
+                        " (~" + std::to_string(est_mib) + " MiB)";
         }
         out("%s: costliest batches (calls): %s\n", m.tag.c_str(), heaviest.c_str());
     }

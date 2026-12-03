@@ -883,4 +883,153 @@ inline void emit_touch_icon(GeometryFrame& frame,
     }
 }
 
+[[nodiscard]] inline TouchIconId touch_icon_from_name(std::string_view name) noexcept {
+    if (name.empty() || name == "none") return TouchIconId::none;
+    for (int i = 1; i < static_cast<int>(TouchIconId::count_); ++i) {
+        const auto id = static_cast<TouchIconId>(i);
+        if (touch_icon_name(id) == name) return id;
+    }
+    // Defensive aliases matching enum spellings for backwards compatibility with saved layouts.
+    if (name == "jump_arrow") return TouchIconId::jump_arrow;
+    if (name == "boot_kick") return TouchIconId::boot_kick;
+    if (name == "hand_use") return TouchIconId::hand_use;
+    if (name == "horse_mount") return TouchIconId::horse_mount;
+    if (name == "horse_dismount") return TouchIconId::horse_dismount;
+    if (name == "crosshair") return TouchIconId::crosshair;
+    if (name == "switch_weapon") return TouchIconId::switch_weapon;
+    if (name == "drop_item") return TouchIconId::drop_item;
+    if (name == "eye_cam") return TouchIconId::eye_cam;
+    if (name == "banner_orders") return TouchIconId::banner_orders;
+    if (name == "pause_bars") return TouchIconId::pause_bars;
+    if (name == "hourglass") return TouchIconId::hourglass;
+    if (name == "fast_forward") return TouchIconId::fast_forward;
+    if (name == "compass_look") return TouchIconId::compass_look;
+    if (name == "ten_badge") return TouchIconId::ten_badge;
+    if (name == "spell_spark") return TouchIconId::spell_spark;
+    if (name == "flask_potion") return TouchIconId::flask_potion;
+    if (name == "war_horn") return TouchIconId::war_horn;
+    return TouchIconId::none;
+}
+
+// Compact procedural vector stroke font (uppercase ASCII A-Z, 0-9, +, -, /, .) for crisp small
+// radial-wheel labels and optional button names inside the single Vulkan touch overlay draw call.
+inline void emit_touch_label(GeometryFrame& frame,
+                             std::size_t base_vtx,
+                             std::string_view text,
+                             float cx,
+                             float cy,
+                             float char_h,
+                             float r,
+                             float g,
+                             float b,
+                             float a) {
+    if (text.empty() || char_h < 4.0F || a <= 0.01F) return;
+    const std::size_t n = std::min<std::size_t>(text.size(), 14U);
+    const float cw = char_h * 0.56F;
+    const float gap = char_h * 0.22F;
+    const float total_w = static_cast<float>(n) * cw + static_cast<float>(n > 0 ? n - 1U : 0U) * gap;
+    const float stroke = std::max(1.25F, char_h * 0.14F);
+    const float x_start = cx - total_w * 0.5F;
+    const float y_top = cy - char_h * 0.5F;
+
+    auto seg = [&](float x0, float y0, float x1, float y1) {
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1e-4F) return;
+        const float nx = (-dy / len) * (stroke * 0.5F);
+        const float ny = (dx / len) * (stroke * 0.5F);
+        auto push = [&](float px, float py) -> std::int32_t {
+            GeometryVertex v{};
+            v.x = px;
+            v.y = py;
+            v.r = r;
+            v.g = g;
+            v.b = b;
+            v.a = a;
+            const auto idx = static_cast<std::int32_t>(frame.vertices.size() - base_vtx);
+            frame.vertices.push_back(v);
+            return idx;
+        };
+        const std::int32_t v0 = push(x0 + nx, y0 + ny);
+        const std::int32_t v1 = push(x0 - nx, y0 - ny);
+        const std::int32_t v2 = push(x1 - nx, y1 - ny);
+        const std::int32_t v3 = push(x1 + nx, y1 + ny);
+        frame.indices.push_back(v0);
+        frame.indices.push_back(v1);
+        frame.indices.push_back(v2);
+        frame.indices.push_back(v0);
+        frame.indices.push_back(v2);
+        frame.indices.push_back(v3);
+    };
+
+    // Normalized [0..1] x [0..1] strokes per glyph.
+    for (std::size_t i = 0U; i < n; ++i) {
+        char ch = text[i];
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+        const float ox = x_start + static_cast<float>(i) * (cw + gap);
+        auto L = [&](float u0, float v0, float u1, float v1) {
+            seg(ox + u0 * cw, y_top + v0 * char_h, ox + u1 * cw, y_top + v1 * char_h);
+        };
+        switch (ch) {
+        case 'A': L(0, 1, 0.5F, 0); L(0.5F, 0, 1, 1); L(0.2F, 0.65F, 0.8F, 0.65F); break;
+        case 'B': L(0, 0, 0, 1); L(0, 0, 0.75F, 0); L(0.75F, 0, 0.9F, 0.22F); L(0.9F, 0.22F, 0.75F, 0.48F);
+                  L(0, 0.48F, 0.8F, 0.48F); L(0.8F, 0.48F, 1, 0.72F); L(1, 0.72F, 0.8F, 1); L(0, 1, 0.8F, 1); break;
+        case 'C': L(1, 0.15F, 0.75F, 0); L(0.75F, 0, 0.2F, 0); L(0.2F, 0, 0, 0.2F); L(0, 0.2F, 0, 0.8F);
+                  L(0, 0.8F, 0.2F, 1); L(0.2F, 1, 0.75F, 1); L(0.75F, 1, 1, 0.85F); break;
+        case 'D': L(0, 0, 0, 1); L(0, 0, 0.65F, 0); L(0.65F, 0, 1, 0.28F); L(1, 0.28F, 1, 0.72F);
+                  L(1, 0.72F, 0.65F, 1); L(0.65F, 1, 0, 1); break;
+        case 'E': L(0, 0, 0, 1); L(0, 0, 1, 0); L(0, 0.5F, 0.8F, 0.5F); L(0, 1, 1, 1); break;
+        case 'F': L(0, 0, 0, 1); L(0, 0, 1, 0); L(0, 0.5F, 0.8F, 0.5F); break;
+        case 'G': L(1, 0.15F, 0.7F, 0); L(0.7F, 0, 0.2F, 0); L(0.2F, 0, 0, 0.2F); L(0, 0.2F, 0, 0.8F);
+                  L(0, 0.8F, 0.2F, 1); L(0.2F, 1, 0.85F, 1); L(0.85F, 1, 1, 0.8F); L(1, 0.8F, 1, 0.52F); L(0.55F, 0.52F, 1, 0.52F); break;
+        case 'H': L(0, 0, 0, 1); L(1, 0, 1, 1); L(0, 0.5F, 1, 0.5F); break;
+        case 'I': L(0.5F, 0, 0.5F, 1); L(0.15F, 0, 0.85F, 0); L(0.15F, 1, 0.85F, 1); break;
+        case 'J': L(0.85F, 0, 0.85F, 0.8F); L(0.85F, 0.8F, 0.6F, 1); L(0.6F, 1, 0.2F, 1); L(0.2F, 1, 0, 0.75F); break;
+        case 'K': L(0, 0, 0, 1); L(1, 0, 0, 0.52F); L(0.25F, 0.42F, 1, 1); break;
+        case 'L': L(0, 0, 0, 1); L(0, 1, 1, 1); break;
+        case 'M': L(0, 1, 0, 0); L(0, 0, 0.5F, 0.55F); L(0.5F, 0.55F, 1, 0); L(1, 0, 1, 1); break;
+        case 'N': L(0, 1, 0, 0); L(0, 0, 1, 1); L(1, 1, 1, 0); break;
+        case 'O': L(0.2F, 0, 0.8F, 0); L(0.8F, 0, 1, 0.2F); L(1, 0.2F, 1, 0.8F); L(1, 0.8F, 0.8F, 1);
+                  L(0.8F, 1, 0.2F, 1); L(0.2F, 1, 0, 0.8F); L(0, 0.8F, 0, 0.2F); L(0, 0.2F, 0.2F, 0); break;
+        case 'P': L(0, 0, 0, 1); L(0, 0, 0.8F, 0); L(0.8F, 0, 1, 0.22F); L(1, 0.22F, 0.8F, 0.52F); L(0.8F, 0.52F, 0, 0.52F); break;
+        case 'Q': L(0.2F, 0, 0.8F, 0); L(0.8F, 0, 1, 0.2F); L(1, 0.2F, 1, 0.78F); L(1, 0.78F, 0.8F, 1);
+                  L(0.8F, 1, 0.2F, 1); L(0.2F, 1, 0, 0.78F); L(0, 0.78F, 0, 0.2F); L(0, 0.2F, 0.2F, 0); L(0.6F, 0.7F, 1, 1); break;
+        case 'R': L(0, 0, 0, 1); L(0, 0, 0.8F, 0); L(0.8F, 0, 1, 0.22F); L(1, 0.22F, 0.8F, 0.52F);
+                  L(0.8F, 0.52F, 0, 0.52F); L(0.45F, 0.52F, 1, 1); break;
+        case 'S': L(1, 0.14F, 0.78F, 0); L(0.78F, 0, 0.2F, 0); L(0.2F, 0, 0, 0.2F); L(0, 0.2F, 0.2F, 0.48F);
+                  L(0.2F, 0.48F, 0.8F, 0.52F); L(0.8F, 0.52F, 1, 0.76F); L(1, 0.76F, 0.8F, 1); L(0.8F, 1, 0.2F, 1); L(0.2F, 1, 0, 0.84F); break;
+        case 'T': L(0, 0, 1, 0); L(0.5F, 0, 0.5F, 1); break;
+        case 'U': L(0, 0, 0, 0.8F); L(0, 0.8F, 0.22F, 1); L(0.22F, 1, 0.78F, 1); L(0.78F, 1, 1, 0.8F); L(1, 0.8F, 1, 0); break;
+        case 'V': L(0, 0, 0.5F, 1); L(0.5F, 1, 1, 0); break;
+        case 'W': L(0, 0, 0.2F, 1); L(0.2F, 1, 0.5F, 0.45F); L(0.5F, 0.45F, 0.8F, 1); L(0.8F, 1, 1, 0); break;
+        case 'X': L(0, 0, 1, 1); L(1, 0, 0, 1); break;
+        case 'Y': L(0, 0, 0.5F, 0.5F); L(1, 0, 0.5F, 0.5F); L(0.5F, 0.5F, 0.5F, 1); break;
+        case 'Z': L(0, 0, 1, 0); L(1, 0, 0, 1); L(0, 1, 1, 1); break;
+        case '0': L(0.15F, 0, 0.85F, 0); L(0.85F, 0, 1, 0.2F); L(1, 0.2F, 1, 0.8F); L(1, 0.8F, 0.85F, 1);
+                  L(0.85F, 1, 0.15F, 1); L(0.15F, 1, 0, 0.8F); L(0, 0.8F, 0, 0.2F); L(0, 0.2F, 0.15F, 0); L(0.15F, 0.8F, 0.85F, 0.2F); break;
+        case '1': L(0.25F, 0.22F, 0.55F, 0); L(0.55F, 0, 0.55F, 1); L(0.2F, 1, 0.9F, 1); break;
+        case '2': L(0, 0.2F, 0.2F, 0); L(0.2F, 0, 0.8F, 0); L(0.8F, 0, 1, 0.22F); L(1, 0.22F, 0, 1); L(0, 1, 1, 1); break;
+        case '3': L(0, 0, 0.85F, 0); L(0.85F, 0, 1, 0.25F); L(1, 0.25F, 0.7F, 0.5F); L(0.3F, 0.5F, 0.7F, 0.5F);
+                  L(0.7F, 0.5F, 1, 0.75F); L(1, 0.75F, 0.85F, 1); L(0.85F, 1, 0, 1); break;
+        case '4': L(0.75F, 1, 0.75F, 0); L(0.75F, 0, 0, 0.65F); L(0, 0.65F, 1, 0.65F); break;
+        case '5': L(1, 0, 0, 0); L(0, 0, 0, 0.45F); L(0, 0.45F, 0.8F, 0.45F); L(0.8F, 0.45F, 1, 0.72F);
+                  L(1, 0.72F, 0.8F, 1); L(0.8F, 1, 0, 1); break;
+        case '6': L(0.85F, 0, 0.2F, 0); L(0.2F, 0, 0, 0.25F); L(0, 0.25F, 0, 0.8F); L(0, 0.8F, 0.2F, 1);
+                  L(0.2F, 1, 0.8F, 1); L(0.8F, 1, 1, 0.78F); L(1, 0.78F, 0.8F, 0.5F); L(0.8F, 0.5F, 0, 0.5F); break;
+        case '7': L(0, 0, 1, 0); L(1, 0, 0.35F, 1); break;
+        case '8': L(0.2F, 0, 0.8F, 0); L(0.8F, 0, 1, 0.22F); L(1, 0.22F, 0.8F, 0.48F); L(0.8F, 0.48F, 0.2F, 0.48F);
+                  L(0.2F, 0.48F, 0, 0.22F); L(0, 0.22F, 0.2F, 0); L(0.2F, 0.48F, 0, 0.76F); L(0, 0.76F, 0.2F, 1);
+                  L(0.2F, 1, 0.8F, 1); L(0.8F, 1, 1, 0.76F); L(1, 0.76F, 0.8F, 0.48F); break;
+        case '9': L(1, 0.5F, 0.2F, 0.5F); L(0.2F, 0.5F, 0, 0.25F); L(0, 0.25F, 0.2F, 0); L(0.2F, 0, 0.8F, 0);
+                  L(0.8F, 0, 1, 0.22F); L(1, 0.22F, 1, 0.8F); L(1, 0.8F, 0.8F, 1); L(0.8F, 1, 0.15F, 1); break;
+        case '+': L(0.5F, 0.2F, 0.5F, 0.8F); L(0.15F, 0.5F, 0.85F, 0.5F); break;
+        case '-': L(0.15F, 0.5F, 0.85F, 0.5F); break;
+        case '/': L(0.1F, 0.95F, 0.9F, 0.05F); break;
+        case '.': L(0.45F, 0.88F, 0.55F, 0.98F); break;
+        default: break;
+        }
+    }
+}
+
 }  // namespace wse::platform

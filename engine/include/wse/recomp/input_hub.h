@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -212,8 +213,8 @@ struct BattleContextFlags {
     static constexpr std::uint32_t kPartyMovable = 1U << 14;
 
     std::uint32_t value_mask = kOnFoot | kArmed | kHasWeapons | kHasShield | kHasTroops | kPartyMovable;
-    // Bits set in `known_mask` are authoritative; unset bits fall back gracefully to visible.
-    std::uint32_t known_mask = kCrouchAllowed | kMultiplayer;
+    // Bits set in `known_mask` are authoritative; unset bits fall back gracefully.
+    std::uint32_t known_mask = kInteract | kMount | kDismount | kCrouchAllowed | kMultiplayer;
 
     [[nodiscard]] bool test_or_default(std::uint32_t bit, bool fallback_if_unknown) const noexcept {
         if ((known_mask & bit) != 0U) {
@@ -221,6 +222,28 @@ struct BattleContextFlags {
         }
         return fallback_if_unknown;
     }
+};
+
+// Customizable touch overlay color theme (buttons, borders, highlights, icons/labels, radial wheel).
+struct TouchThemeColors {
+    float fill_r = 0.10F, fill_g = 0.11F, fill_b = 0.13F;
+    float rim_r = 0.74F, rim_g = 0.70F, rim_b = 0.64F;
+    float active_fill_r = 0.24F, active_fill_g = 0.19F, active_fill_b = 0.11F;
+    float active_rim_r = 0.92F, active_rim_g = 0.74F, active_rim_b = 0.30F;
+    float icon_r = 0.92F, icon_g = 0.90F, icon_b = 0.84F;
+    float active_icon_r = 0.98F, active_icon_g = 0.88F, active_icon_b = 0.58F;
+    float wheel_fill_r = 0.08F, wheel_fill_g = 0.09F, wheel_fill_b = 0.11F;
+    float wheel_active_r = 0.30F, wheel_active_g = 0.24F, wheel_active_b = 0.13F;
+    float wheel_rim_r = 0.78F, wheel_rim_g = 0.64F, wheel_rim_b = 0.36F;
+};
+
+// Screen-space circle for buttons that have a user-picked external PNG icon overlaid on Android.
+struct CustomIconButtonPos {
+    std::string id;
+    float cx = 0.0F;
+    float cy = 0.0F;
+    float radius = 0.0F;
+    float alpha = 1.0F;
 };
 
 struct TouchControlConfig {
@@ -234,6 +257,13 @@ struct TouchControlConfig {
     bool gyro_invert_y = false;
     bool show_touch_controls = true;
     bool cheats_enabled = false;     // Auto-enabled when `cheat_mode = 1` in rgl_config.txt
+    bool show_button_labels = false; // Draw crisp small names below touch buttons
+    bool reduce_map_buttons_to_gestures = false;  // Replace map camera buttons with 2-finger gestures (never hides battle buttons)
+    std::uint8_t trade_ctrl_mode = 0U;  // Inventory/Trade Ctrl: 0=toggle button, 1=hold button, 2=none (double-tap item = Ctrl+Click)
+    bool gamepad_enabled = true;     // Translate player-0 controller inputs into Warband battle/map/UI controls
+    float gamepad_deadzone = 0.18F;  // Analog stick deadzone (0.05..0.45)
+    float gamepad_sensitivity = 1.0F;// Controller camera & cursor speed multiplier (0.25..2.5)
+    TouchThemeColors theme{};
 };
 
 // Menu pinch-to-zoom viewport transform applied by Vulkan `Present()` in cursor scenes.
@@ -309,6 +339,10 @@ struct TouchButtonSpec {
     bool need_alt = false;  // Alt modifier (e.g. Ctrl+Alt+F4)
     bool is_cheat = false;  // Shown only when `cfg_.cheats_enabled` and cheat strip is open
     bool any_scene = false; // Shown in every scene (e.g. Cheats toggle / Console)
+    bool custom_icon = false;      // User-picked external image overlaid by Android UI
+    bool has_custom_color = false; // Per-button color override (otherwise follows `cfg_.theme`)
+    float custom_fill_r = 0.10F, custom_fill_g = 0.11F, custom_fill_b = 0.13F;
+    float custom_rim_r = 0.74F, custom_rim_g = 0.70F, custom_rim_b = 0.64F;
 };
 
 class RecompInputHub {
@@ -346,10 +380,26 @@ public:
     void set_config(const TouchControlConfig& cfg) {
         const std::lock_guard<std::mutex> lock(m_);
         cfg_ = cfg;
-        cfg_.opacity = std::clamp(cfg_.opacity, 0.15F, 1.0F);
-        cfg_.button_scale = std::clamp(cfg_.button_scale, 0.7F, 1.45F);
-        cfg_.look_sensitivity = std::clamp(cfg_.look_sensitivity, 0.25F, 3.0F);
-        cfg_.aim_sensitivity = std::clamp(cfg_.aim_sensitivity, 0.15F, 1.5F);
+        clamp_and_sync_config_locked();
+    }
+    template <typename Fn>
+    void update_config(Fn&& fn) {
+        const std::lock_guard<std::mutex> lock(m_);
+        fn(cfg_);
+        clamp_and_sync_config_locked();
+    }
+    void set_theme(const TouchThemeColors& theme) {
+        const std::lock_guard<std::mutex> lock(m_);
+        cfg_.theme = theme;
+    }
+    void set_gamepad_config(bool enabled, float deadzone, float sensitivity) {
+        const std::lock_guard<std::mutex> lock(m_);
+        cfg_.gamepad_enabled = enabled;
+        cfg_.gamepad_deadzone = std::clamp(deadzone, 0.05F, 0.45F);
+        cfg_.gamepad_sensitivity = std::clamp(sensitivity, 0.25F, 2.5F);
+        if (!enabled) {
+            release_gamepad_state_locked();
+        }
     }
     [[nodiscard]] TouchControlConfig config() const {
         const std::lock_guard<std::mutex> lock(m_);
@@ -423,8 +473,14 @@ public:
             tap_phase_ = TapPhase::idle;
             tap_release_queued_ = false;
             tap_hold_frames_ = 0;
+            tap_rmb_ = false;
+            tap_ctrl_ = false;
+            two_finger_rmb_ = false;
+            map_last_tap_valid_ = false;
+            release_gamepad_state_locked();
             radial_mode_ = RadialMode::none;
             radial_pointer_ = -1;
+            radial_open_ = false;
             radial_selected_ = -1;
             if (macro_active_dik_ != 0U) {
                 set_key_locked(macro_active_dik_, false);
@@ -470,77 +526,304 @@ public:
         edit_selected_btn_ = static_cast<std::size_t>(-1);
     }
 
-    // Serializes customized button coordinates/sizes/visibility to a compact flat JSON object:
-    // `{"version":1,"buttons":{"attack":[0.850,0.680,0.140,1],...}}`.
+    static void append_json_escaped(std::string& out, std::string_view s) {
+        out.push_back('"');
+        for (const char ch : s) {
+            if (ch == '"' || ch == '\\') out.push_back('\\');
+            else if (static_cast<unsigned char>(ch) < 0x20U) continue;
+            out.push_back(ch);
+        }
+        out.push_back('"');
+    }
+
+    static std::string rgb_to_hex(float r, float g, float b) {
+        auto to_u8 = [](float v) noexcept -> unsigned {
+            return static_cast<unsigned>(std::clamp(static_cast<int>(std::lround(v * 255.0F)), 0, 255));
+        };
+        char buf[10]{};
+        std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", to_u8(r), to_u8(g), to_u8(b));
+        return std::string(buf);
+    }
+
+    static bool hex_to_rgb(std::string_view s, float& out_r, float& out_g, float& out_b) noexcept {
+        if (!s.empty() && s.front() == '#') s.remove_prefix(1U);
+        if (s.size() != 6U) return false;
+        auto hex = [](char c) noexcept -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        const int r0 = hex(s[0]), r1 = hex(s[1]), g0 = hex(s[2]), g1 = hex(s[3]), b0 = hex(s[4]), b1 = hex(s[5]);
+        if (r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0) return false;
+        out_r = static_cast<float>((r0 << 4) | r1) / 255.0F;
+        out_g = static_cast<float>((g0 << 4) | g1) / 255.0F;
+        out_b = static_cast<float>((b0 << 4) | b1) / 255.0F;
+        return true;
+    }
+
+    static std::string extract_json_string_field(std::string_view obj, std::string_view key) {
+        const std::string needle = "\"" + std::string(key) + "\"";
+        std::size_t pos = obj.find(needle);
+        if (pos == std::string_view::npos) return {};
+        pos = obj.find(':', pos + needle.size());
+        if (pos == std::string_view::npos) return {};
+        ++pos;
+        while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t')) ++pos;
+        if (pos >= obj.size() || obj[pos] != '"') return {};
+        ++pos;
+        std::string val;
+        while (pos < obj.size() && obj[pos] != '"') {
+            if (obj[pos] == '\\' && pos + 1U < obj.size()) ++pos;
+            val.push_back(obj[pos++]);
+        }
+        return val;
+    }
+
+    static int extract_json_int_field(std::string_view obj, std::string_view key, int fallback) noexcept {
+        const std::string needle = "\"" + std::string(key) + "\"";
+        std::size_t pos = obj.find(needle);
+        if (pos == std::string_view::npos) return fallback;
+        pos = obj.find(':', pos + needle.size());
+        if (pos == std::string_view::npos) return fallback;
+        ++pos;
+        while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t')) ++pos;
+        if (pos >= obj.size()) return fallback;
+        if (obj.substr(pos, 4U) == "true") return 1;
+        if (obj.substr(pos, 5U) == "false") return 0;
+        int val = fallback;
+        (void)std::sscanf(std::string(obj.substr(pos, 16U)).c_str(), "%d", &val);
+        return val;
+    }
+
+    // Serializes customized button coordinates/sizes/visibility, per-button metadata (label/icon/
+    // custom_icon/colors), and global touch theme to JSON (v2, backward-compatible with v1).
     [[nodiscard]] std::string export_layout_json() const {
         const std::lock_guard<std::mutex> lock(m_);
-        std::string out = "{\"version\":1,\"buttons\":{";
+        std::string out = "{\"version\":2,\"buttons\":{";
         bool first = true;
         char buf[128]{};
         for (const auto& b : buttons_) {
             if (b.id.empty()) continue;
             if (!first) out.push_back(',');
             first = false;
-            out.push_back('"');
-            for (const char ch : b.id) {
-                if (ch == '"' || ch == '\\') out.push_back('\\');
-                out.push_back(ch);
-            }
-            std::snprintf(buf, sizeof(buf), "\":[%.4f,%.4f,%.4f,%d]",
+            append_json_escaped(out, b.id);
+            std::snprintf(buf, sizeof(buf), ":[%.4f,%.4f,%.4f,%d]",
                           static_cast<double>(b.nx), static_cast<double>(b.ny),
                           static_cast<double>(b.size_short), b.visible ? 1 : 0);
             out += buf;
         }
+        out += "},\"meta\":{";
+        bool first_meta = true;
+        for (const auto& b : buttons_) {
+            if (b.id.empty()) continue;
+            if (!first_meta) out.push_back(',');
+            first_meta = false;
+            append_json_escaped(out, b.id);
+            out += ":{\"label\":";
+            append_json_escaped(out, b.label);
+            out += ",\"icon\":";
+            append_json_escaped(out, wse::platform::touch_icon_name(b.icon));
+            if (b.custom_icon) {
+                out += ",\"custom_icon\":1";
+            }
+            if (b.has_custom_color) {
+                out += ",\"fill\":";
+                append_json_escaped(out, rgb_to_hex(b.custom_fill_r, b.custom_fill_g, b.custom_fill_b));
+                out += ",\"rim\":";
+                append_json_escaped(out, rgb_to_hex(b.custom_rim_r, b.custom_rim_g, b.custom_rim_b));
+            }
+            out.push_back('}');
+        }
+        out += "},\"theme\":{\"fill\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.fill_r, cfg_.theme.fill_g, cfg_.theme.fill_b));
+        out += ",\"rim\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.rim_r, cfg_.theme.rim_g, cfg_.theme.rim_b));
+        out += ",\"active_fill\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.active_fill_r, cfg_.theme.active_fill_g, cfg_.theme.active_fill_b));
+        out += ",\"active_rim\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.active_rim_r, cfg_.theme.active_rim_g, cfg_.theme.active_rim_b));
+        out += ",\"icon\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.icon_r, cfg_.theme.icon_g, cfg_.theme.icon_b));
+        out += ",\"active_icon\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.active_icon_r, cfg_.theme.active_icon_g, cfg_.theme.active_icon_b));
+        out += ",\"wheel_fill\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.wheel_fill_r, cfg_.theme.wheel_fill_g, cfg_.theme.wheel_fill_b));
+        out += ",\"wheel_active\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.wheel_active_r, cfg_.theme.wheel_active_g, cfg_.theme.wheel_active_b));
+        out += ",\"wheel_rim\":";
+        append_json_escaped(out, rgb_to_hex(cfg_.theme.wheel_rim_r, cfg_.theme.wheel_rim_g, cfg_.theme.wheel_rim_b));
         out += "}}";
         return out;
     }
 
-    // Restores button positions/sizes/visibility from `export_layout_json()` output.
+    // Restores button positions/sizes/visibility, per-button metadata, and theme from JSON (v1 or v2).
     bool import_layout_json(std::string_view json) {
         const std::lock_guard<std::mutex> lock(m_);
-        const std::size_t bpos = json.find("\"buttons\"");
-        if (bpos == std::string_view::npos) return false;
-        const std::size_t open = json.find('{', bpos);
-        if (open == std::string_view::npos) return false;
-        std::size_t pos = open + 1U;
+        last_layout_json_ = std::string(json);
+        return import_layout_json_locked(json);
+    }
+
+    bool import_layout_json_locked(std::string_view json) {
         std::size_t applied = 0U;
-        while (pos < json.size()) {
-            while (pos < json.size() && (json[pos] == ' ' || json[pos] == ',' || json[pos] == '\n' ||
-                                         json[pos] == '\r' || json[pos] == '\t')) {
-                ++pos;
+
+        auto find_button = [&](std::string_view id) -> TouchButtonSpec* {
+            std::string_view mapped = id;
+            if (mapped == "leave") mapped = "battle_tab";
+            else if (mapped == "pause_drawer") mapped = "game_esc";
+            for (auto& b : buttons_) {
+                if (b.id == mapped) return &b;
             }
-            if (pos >= json.size() || json[pos] == '}') break;
-            if (json[pos] != '"') break;
-            ++pos;
-            std::string id;
-            while (pos < json.size() && json[pos] != '"') {
-                if (json[pos] == '\\' && pos + 1U < json.size()) ++pos;
-                id.push_back(json[pos++]);
-            }
-            if (pos >= json.size()) break;
-            ++pos;  // closing quote
-            const std::size_t arr_open = json.find('[', pos);
-            const std::size_t arr_close = arr_open == std::string_view::npos ? std::string_view::npos
-                                                                             : json.find(']', arr_open);
-            if (arr_open == std::string_view::npos || arr_close == std::string_view::npos) break;
-            const std::string slice(json.substr(arr_open + 1U, arr_close - arr_open - 1U));
-            float nx = 0.0F, ny = 0.0F, sz = 0.0F;
-            int vis = 1;
-            if (std::sscanf(slice.c_str(), "%f,%f,%f,%d", &nx, &ny, &sz, &vis) >= 3) {
-                for (auto& b : buttons_) {
-                    if (b.id == id) {
-                        b.nx = std::clamp(nx, 0.03F, 0.97F);
-                        b.ny = std::clamp(ny, 0.04F, 0.96F);
-                        b.size_short = std::clamp(sz, 0.06F, 0.24F);
-                        b.visible = (vis != 0);
-                        ++applied;
-                        break;
+            return nullptr;
+        };
+
+        // 1. Parse `"buttons": { "id": [nx, ny, size, vis], ... }`
+        const std::size_t bpos = json.find("\"buttons\"");
+        if (bpos != std::string_view::npos) {
+            const std::size_t open = json.find('{', bpos);
+            if (open != std::string_view::npos) {
+                std::size_t pos = open + 1U;
+                while (pos < json.size()) {
+                    while (pos < json.size() && (json[pos] == ' ' || json[pos] == ',' || json[pos] == '\n' ||
+                                                 json[pos] == '\r' || json[pos] == '\t')) {
+                        ++pos;
                     }
+                    if (pos >= json.size() || json[pos] == '}') break;
+                    if (json[pos] != '"') break;
+                    ++pos;
+                    std::string id;
+                    while (pos < json.size() && json[pos] != '"') {
+                        if (json[pos] == '\\' && pos + 1U < json.size()) ++pos;
+                        id.push_back(json[pos++]);
+                    }
+                    if (pos >= json.size()) break;
+                    ++pos;
+                    const std::size_t arr_open = json.find('[', pos);
+                    const std::size_t arr_close = arr_open == std::string_view::npos ? std::string_view::npos
+                                                                                     : json.find(']', arr_open);
+                    if (arr_open == std::string_view::npos || arr_close == std::string_view::npos) break;
+                    const std::string slice(json.substr(arr_open + 1U, arr_close - arr_open - 1U));
+                    float nx = 0.0F, ny = 0.0F, sz = 0.0F;
+                    int vis = 1;
+                    if (std::sscanf(slice.c_str(), "%f,%f,%f,%d", &nx, &ny, &sz, &vis) >= 3) {
+                        if (TouchButtonSpec* b = find_button(id)) {
+                            b->nx = std::clamp(nx, 0.03F, 0.97F);
+                            b->ny = std::clamp(ny, 0.04F, 0.96F);
+                            b->size_short = std::clamp(sz, 0.06F, 0.24F);
+                            b->visible = (vis != 0);
+                            ++applied;
+                        }
+                    }
+                    pos = arr_close + 1U;
                 }
             }
-            pos = arr_close + 1U;
+        }
+
+        // 2. Parse optional `"meta": { "id": { "label": "...", "icon": "...", "custom_icon": 1, "fill": "#..", "rim": "#.." } }`
+        const std::size_t mpos = json.find("\"meta\"");
+        if (mpos != std::string_view::npos) {
+            const std::size_t open = json.find('{', mpos);
+            if (open != std::string_view::npos) {
+                std::size_t pos = open + 1U;
+                while (pos < json.size()) {
+                    while (pos < json.size() && (json[pos] == ' ' || json[pos] == ',' || json[pos] == '\n' ||
+                                                 json[pos] == '\r' || json[pos] == '\t')) {
+                        ++pos;
+                    }
+                    if (pos >= json.size() || json[pos] == '}') break;
+                    if (json[pos] != '"') break;
+                    ++pos;
+                    std::string id;
+                    while (pos < json.size() && json[pos] != '"') {
+                        if (json[pos] == '\\' && pos + 1U < json.size()) ++pos;
+                        id.push_back(json[pos++]);
+                    }
+                    if (pos >= json.size()) break;
+                    ++pos;
+                    const std::size_t obj_open = json.find('{', pos);
+                    const std::size_t obj_close = obj_open == std::string_view::npos ? std::string_view::npos
+                                                                                     : json.find('}', obj_open);
+                    if (obj_open == std::string_view::npos || obj_close == std::string_view::npos) break;
+                    const std::string_view entry = json.substr(obj_open + 1U, obj_close - obj_open - 1U);
+                    if (TouchButtonSpec* b = find_button(id)) {
+                        const std::string lbl = extract_json_string_field(entry, "label");
+                        if (!lbl.empty()) {
+                            b->label = lbl.substr(0U, 20U);
+                        }
+                        const std::string ic = extract_json_string_field(entry, "icon");
+                        if (!ic.empty()) {
+                            const auto parsed_ic = wse::platform::touch_icon_from_name(ic);
+                            if (parsed_ic != wse::platform::TouchIconId::none) {
+                                b->icon = parsed_ic;
+                            }
+                        }
+                        b->custom_icon = extract_json_int_field(entry, "custom_icon", 0) != 0;
+                        const std::string fill_hex = extract_json_string_field(entry, "fill");
+                        const std::string rim_hex = extract_json_string_field(entry, "rim");
+                        float fr = 0.0F, fg = 0.0F, fb = 0.0F, rr = 0.0F, rg = 0.0F, rb = 0.0F;
+                        if (hex_to_rgb(fill_hex, fr, fg, fb)) {
+                            b->has_custom_color = true;
+                            b->custom_fill_r = fr; b->custom_fill_g = fg; b->custom_fill_b = fb;
+                            if (hex_to_rgb(rim_hex, rr, rg, rb)) {
+                                b->custom_rim_r = rr; b->custom_rim_g = rg; b->custom_rim_b = rb;
+                            }
+                        } else {
+                            b->has_custom_color = false;
+                        }
+                        ++applied;
+                    }
+                    pos = obj_close + 1U;
+                }
+            }
+        }
+
+        // 3. Parse optional `"theme": { "fill": "#..", ... }`
+        const std::size_t tpos = json.find("\"theme\"");
+        if (tpos != std::string_view::npos) {
+            const std::size_t open = json.find('{', tpos);
+            const std::size_t close = open == std::string_view::npos ? std::string_view::npos : json.find('}', open);
+            if (open != std::string_view::npos && close != std::string_view::npos) {
+                const std::string_view tobj = json.substr(open + 1U, close - open - 1U);
+                auto load_rgb = [&](std::string_view k, float& r, float& g, float& b) {
+                    const std::string h = extract_json_string_field(tobj, k);
+                    if (!h.empty()) (void)hex_to_rgb(h, r, g, b);
+                };
+                load_rgb("fill", cfg_.theme.fill_r, cfg_.theme.fill_g, cfg_.theme.fill_b);
+                load_rgb("rim", cfg_.theme.rim_r, cfg_.theme.rim_g, cfg_.theme.rim_b);
+                load_rgb("active_fill", cfg_.theme.active_fill_r, cfg_.theme.active_fill_g, cfg_.theme.active_fill_b);
+                load_rgb("active_rim", cfg_.theme.active_rim_r, cfg_.theme.active_rim_g, cfg_.theme.active_rim_b);
+                load_rgb("icon", cfg_.theme.icon_r, cfg_.theme.icon_g, cfg_.theme.icon_b);
+                load_rgb("active_icon", cfg_.theme.active_icon_r, cfg_.theme.active_icon_g, cfg_.theme.active_icon_b);
+                load_rgb("wheel_fill", cfg_.theme.wheel_fill_r, cfg_.theme.wheel_fill_g, cfg_.theme.wheel_fill_b);
+                load_rgb("wheel_active", cfg_.theme.wheel_active_r, cfg_.theme.wheel_active_g, cfg_.theme.wheel_active_b);
+                load_rgb("wheel_rim", cfg_.theme.wheel_rim_r, cfg_.theme.wheel_rim_g, cfg_.theme.wheel_rim_b);
+                ++applied;
+            }
         }
         return applied > 0U;
+    }
+
+    // Returns live backbuffer-space circles for visible buttons using user-picked external PNG icons.
+    // Empty when touch controls are hidden or no button uses an external image.
+    [[nodiscard]] std::vector<CustomIconButtonPos> visible_custom_icon_buttons(std::uint32_t viewport_w,
+                                                                               std::uint32_t viewport_h) const {
+        std::vector<CustomIconButtonPos> out;
+        if (viewport_w == 0U || viewport_h == 0U) return out;
+        const std::lock_guard<std::mutex> lock(m_);
+        if (!cfg_.show_touch_controls || input_mode_ != ActiveInputMode::touch) return out;
+        const float w = static_cast<float>(viewport_w);
+        const float h = static_cast<float>(viewport_h);
+        const float idle_a = cfg_.opacity;
+        const float press_a = std::min(0.92F, cfg_.opacity + 0.30F);
+        for (const auto& b : buttons_) {
+            if (!b.custom_icon || !is_button_visible_locked(b)) continue;
+            float cx = 0.0F, cy = 0.0F, cr = 0.0F;
+            button_pixel_circle_locked(b, w, h, cx, cy, cr);
+            const bool hi = b.pressed || b.latched;
+            const float a = !b.enabled ? (idle_a * 0.32F) : (hi ? press_a : idle_a);
+            out.push_back(CustomIconButtonPos{b.id, cx, cy, cr, std::min(1.0F, a + 0.25F)});
+        }
+        return out;
     }
 
     // Applies automatically detected mod controls (from `detect_mod_controls`) into the
@@ -582,6 +865,9 @@ public:
             if (b.id == "mod_menu") {
                 b.latched = false;
             }
+        }
+        if (!last_layout_json_.empty()) {
+            (void)import_layout_json_locked(last_layout_json_);
         }
     }
 
@@ -673,12 +959,15 @@ public:
     }
 
     // ---- Physical Keyboard & Mouse (Desktop Mode / DeX / Host) ----
-    void inject_key(std::uint8_t dik_code, bool down, std::uint32_t vk_code = 0U) {
+    void inject_key(std::uint8_t dik_code, bool down, std::uint32_t vk_code = 0U, bool switch_input_mode = true) {
         record_session_input(SessionEventTag::input_key, static_cast<std::int32_t>(dik_code), down ? 1 : 0);
         PostWindowMsgFn sink;
         {
             const std::lock_guard<std::mutex> lock(m_);
-            input_mode_ = ActiveInputMode::keyboard_mouse;
+            if (switch_input_mode) {
+                if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
+                input_mode_ = ActiveInputMode::keyboard_mouse;
+            }
             if (dik_code == dik::kLCtrl) {
                 phys_ctrl_ = down;
                 recompute_modifiers_locked();
@@ -745,6 +1034,7 @@ public:
         int cy = 0;
         {
             const std::lock_guard<std::mutex> lock(m_);
+            if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
             input_mode_ = ActiveInputMode::keyboard_mouse;
             float bbx = static_cast<float>(x);
             float bby = static_cast<float>(y);
@@ -766,6 +1056,7 @@ public:
     void inject_mouse_delta(int dx, int dy) {
         record_session_input(SessionEventTag::input_mouse_delta, dx, dy);
         const std::lock_guard<std::mutex> lock(m_);
+        if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
         input_mode_ = ActiveInputMode::keyboard_mouse;
         mouse_dx_ += dx;
         mouse_dy_ += dy;
@@ -780,6 +1071,7 @@ public:
         int cy = 0;
         {
             const std::lock_guard<std::mutex> lock(m_);
+            if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
             input_mode_ = ActiveInputMode::keyboard_mouse;
             set_mouse_button_locked(button, down);
             cx = cursor_x_;
@@ -816,52 +1108,44 @@ public:
         }
     }
 
-    // ---- Gamepad (XInput + v4.3-style L1/L2/R2 map & party shortcuts) ----
+    // ---- Gamepad (XInput + full native Battle / Campaign Map / UI translation) ----
     void update_gamepad(std::uint32_t user_index, const XInputPadState& state) {
         if (user_index >= 4U) return;
-        const std::lock_guard<std::mutex> lock(m_);
-        const XInputPadState prev = pads_[user_index];
-        pads_[user_index] = state;
-        pads_[user_index].packet_number = prev.packet_number + 1U;
-        if (state.connected &&
-            (state.buttons != 0U || state.left_trigger > 20U || state.right_trigger > 20U ||
-             std::abs(state.thumb_lx) > 6000 || std::abs(state.thumb_ly) > 6000 ||
-             std::abs(state.thumb_rx) > 6000 || std::abs(state.thumb_ry) > 6000)) {
-            input_mode_ = ActiveInputMode::gamepad;
-        }
+        PostWindowMsgFn msg_sink;
+        UiActionFn ui_sink;
+        std::string triggered_ui_action;
+        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> queued_msgs;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            const XInputPadState prev = pads_[user_index];
+            pads_[user_index] = state;
+            pads_[user_index].packet_number = prev.packet_number + 1U;
+            const int dz_raw = static_cast<int>(cfg_.gamepad_deadzone * 32767.0F);
+            const bool pad_active = state.connected &&
+                (state.buttons != 0U || state.left_trigger > 24U || state.right_trigger > 24U ||
+                 std::abs(state.thumb_lx) > dz_raw || std::abs(state.thumb_ly) > dz_raw ||
+                 std::abs(state.thumb_rx) > dz_raw || std::abs(state.thumb_ry) > dz_raw);
+            if (pad_active) {
+                input_mode_ = ActiveInputMode::gamepad;
+            }
 
-        // Player 0 gamepad -> v4.3-style Warband QoL shortcuts when connected.
-        if (user_index == 0U) {
-            if (!state.connected) {
-                if (pad_ctrl_ || pad_shift_) {
-                    pad_ctrl_ = false;
-                    pad_shift_ = false;
-                    recompute_modifiers_locked();
-                }
-            } else {
-                constexpr std::uint16_t kBtnLb = 0x0100U;
-                bool want_ctrl = false;
-                bool want_shift = false;
-                // L1 (LB) on Campaign Map -> Fast Travel (Ctrl+Space)
-                if (scene_ == TouchScene::campaign_map) {
-                    const bool lb_now = (state.buttons & kBtnLb) != 0U;
-                    const bool lb_prev = (prev.buttons & kBtnLb) != 0U;
-                    want_ctrl = lb_now;
-                    if (lb_now != lb_prev) {
-                        set_key_locked(dik::kSpace, lb_now);
-                    }
-                }
-                // L2 / R2 on Party screen -> Move Stack (Ctrl) / Move 10 (Shift)
-                if (scene_ == TouchScene::party) {
-                    want_ctrl = state.left_trigger > 80U;
-                    want_shift = state.right_trigger > 80U;
-                }
-                if (want_ctrl != pad_ctrl_ || want_shift != pad_shift_) {
-                    pad_ctrl_ = want_ctrl;
-                    pad_shift_ = want_shift;
-                    recompute_modifiers_locked();
+            if (user_index == 0U) {
+                msg_sink = post_msg_;
+                ui_sink = on_ui_action_;
+                if (!state.connected || !cfg_.gamepad_enabled) {
+                    release_gamepad_state_locked();
+                } else {
+                    translate_gamepad_buttons_locked(prev, state, queued_msgs, triggered_ui_action);
                 }
             }
+        }
+        if (msg_sink) {
+            for (const auto& ev : queued_msgs) {
+                msg_sink(ev.first, ev.second.first, ev.second.second);
+            }
+        }
+        if (ui_sink && !triggered_ui_action.empty()) {
+            ui_sink(triggered_ui_action);
         }
     }
 
@@ -895,12 +1179,13 @@ public:
         std::string triggered_ui_action;
         int move_cx = -1;
         int move_cy = -1;
-        bool flush_lmb_up = false;
+        int flush_btn = -1;
         int flush_cx = 0;
         int flush_cy = 0;
 
         {
             const std::lock_guard<std::mutex> lock(m_);
+            if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
             input_mode_ = ActiveInputMode::touch;
             float bx = x_px;
             float by = y_px;
@@ -947,18 +1232,18 @@ public:
 
             if (action == 0) {  // DOWN
                 handle_pointer_down_locked(pointer_id, bx, by, nx, ny, triggered_ui_action,
-                                           move_cx, move_cy, flush_lmb_up, flush_cx, flush_cy);
+                                           move_cx, move_cy, flush_btn, flush_cx, flush_cy);
             } else if (action == 2) {  // MOVE
                 handle_pointer_move_locked(pointer_id, bx, by, nx, ny, move_cx, move_cy);
-            } else {  // UP or CANCEL
-                handle_pointer_up_locked(pointer_id, bx, by, move_cx, move_cy);
+            } else {  // UP (1) or CANCEL (3)
+                handle_pointer_up_locked(pointer_id, bx, by, action == 3, move_cx, move_cy);
             }
             msg_sink = post_msg_;
             ui_sink = on_ui_action_;
         }
 
-        if (msg_sink && flush_lmb_up) {
-            msg_sink(0x0202U, 0U, pack_lparam(flush_cx, flush_cy));
+        if (msg_sink && flush_btn >= 0) {
+            msg_sink(flush_btn == 1 ? 0x0205U : 0x0202U, 0U, pack_lparam(flush_cx, flush_cy));
         }
         if (msg_sink && move_cx >= 0 && move_cy >= 0) {
             msg_sink(0x0200U, 0U, pack_lparam(move_cx, move_cy));
@@ -977,18 +1262,51 @@ public:
             const std::lock_guard<std::mutex> lock(m_);
             sink = post_msg_;
 
-            // Reveal radial wheel automatically after holding Orders or Weapon button for >= 180 ms.
+            const std::uint32_t now = now_ms_locked();
+            float dt_scale = 1.0F;
+            if (last_tick_ms_ != 0U && now > last_tick_ms_) {
+                const float dt_sec = std::clamp(static_cast<float>(now - last_tick_ms_) * 0.001F, 0.004F, 0.050F);
+                dt_scale = dt_sec * 60.0F;
+            }
+            last_tick_ms_ = now;
+
+            // Reveal radial wheel automatically after holding Orders or Weapon button for >= 220 ms.
             if (radial_mode_ != RadialMode::none && !radial_open_ &&
-                (now_ms_locked() - radial_down_ms_) >= 180U) {
+                (now - radial_down_ms_) >= 220U) {
                 radial_open_ = true;
+            }
+
+            // Inventory / Trade mode 2 ("None (hold item)"): holding a stationary finger on an item
+            // for >= 220 ms fires a clean Ctrl+Click quick-transfer without first picking the item up!
+            if (scene_ == TouchScene::trade && cfg_.trade_ctrl_mode == 2U && !two_finger_gesture_active_ &&
+                tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 1U) {
+                for (auto& t : touches_) {
+                    if (t.is_cursor && t.defer_tap && !t.dragged && !t.long_press_fired &&
+                        (now - t.down_ms) >= 220U) {
+                        t.long_press_fired = true;
+                        map_screen_to_game_locked(t.start_x, t.start_y, cursor_x_, cursor_y_);
+                        tap_rmb_ = false;
+                        tap_ctrl_ = true;
+                        tap_phase_ = TapPhase::hover_then_down;
+                        tap_release_queued_ = true;
+                        break;
+                    }
+                }
             }
 
             // Two-phase menu tap: frame N moves cursor, frame N+1 clicks (held >=2 frames so
             // DirectInput polling & Warband UI click handlers never miss a fast tap), then releases.
+            // Supports LMB (default), RMB (campaign_map double-tap), and Ctrl+LMB (trade double-tap).
             if (tap_phase_ == TapPhase::hover_then_down) {
                 queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
-                set_mouse_button_locked(0, true);
-                queued_msgs.push_back({0x0201U, {1U, pack_lparam(cursor_x_, cursor_y_)}});
+                if (tap_ctrl_) {
+                    pulse_release_ctrl_ = true;
+                    recompute_modifiers_locked();
+                }
+                const int btn = tap_rmb_ ? 1 : 0;
+                const std::uint32_t down_msg = tap_rmb_ ? 0x0204U : 0x0201U;
+                set_mouse_button_locked(btn, true);
+                queued_msgs.push_back({down_msg, {tap_rmb_ ? 2U : 1U, pack_lparam(cursor_x_, cursor_y_)}});
                 if (tap_release_queued_) {
                     tap_phase_ = TapPhase::hold_then_up;
                     tap_hold_frames_ = 2;
@@ -1002,10 +1320,23 @@ public:
                     --tap_hold_frames_;
                 } else {
                     tap_hold_frames_ = 0;
-                    set_mouse_button_locked(0, false);
-                    queued_msgs.push_back({0x0202U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+                    const int btn = tap_rmb_ ? 1 : 0;
+                    const std::uint32_t up_msg = tap_rmb_ ? 0x0205U : 0x0202U;
+                    set_mouse_button_locked(btn, false);
+                    queued_msgs.push_back({up_msg, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+                    if (tap_ctrl_) {
+                        tap_ctrl_ = false;
+                        pulse_release_ctrl_ = false;
+                        recompute_modifiers_locked();
+                    }
+                    tap_rmb_ = false;
                     tap_phase_ = TapPhase::idle;
                 }
+            }
+
+            // Continuous gamepad stick translation (battle movement/aim + cursor/map camera/scroll).
+            if (cfg_.gamepad_enabled && input_mode_ == ActiveInputMode::gamepad && pads_[0].connected) {
+                tick_gamepad_locked(queued_msgs, dt_scale);
             }
 
             // Easy-dismount sequence: pitch down briefly, press F, release F.
@@ -1189,7 +1520,8 @@ public:
         const std::size_t base_vtx = out_frame.vertices.size();
         const std::size_t base_idx = out_frame.indices.size();
 
-        // P13 Iron-and-Gold translucent palette.
+        // Customizable touch theme palette.
+        const TouchThemeColors& th = cfg_.theme;
         const float idle_a = cfg_.opacity;
         const float press_a = std::min(0.92F, cfg_.opacity + 0.30F);
 
@@ -1200,16 +1532,20 @@ public:
             const float sr = short_side * 0.135F * cfg_.button_scale;
             const bool active = (stick_pointer_ >= 0);
             const float a = active ? press_a : idle_a;
-            emit_disc(out_frame, base_vtx, sx, sy, sr, 0.10F, 0.11F, 0.13F, a * 0.55F, 24);
+            emit_disc(out_frame, base_vtx, sx, sy, sr, th.fill_r, th.fill_g, th.fill_b, a * 0.55F, 24);
             emit_ring(out_frame, base_vtx, sx, sy, sr, 2.4F,
-                      active ? 0.85F : 0.72F, active ? 0.68F : 0.68F, active ? 0.30F : 0.62F, a * 0.90F, 24);
+                      active ? th.active_rim_r : th.rim_r,
+                      active ? th.active_rim_g : th.rim_g,
+                      active ? th.active_rim_b : th.rim_b, a * 0.90F, 24);
             const float kx = sx + stick_dx_ * sr * 0.72F;
             const float ky = sy + stick_dy_ * sr * 0.72F;
             emit_disc(out_frame, base_vtx, kx, ky, sr * 0.36F,
-                      active ? 0.88F : 0.78F, active ? 0.72F : 0.75F, active ? 0.35F : 0.68F, a * 0.88F, 18);
+                      active ? th.active_rim_r : th.icon_r,
+                      active ? th.active_rim_g : th.icon_g,
+                      active ? th.active_rim_b : th.icon_b, a * 0.88F, 18);
         }
 
-        // 2. Scene-filtered & context-gated touch buttons + simplistic vector icons.
+        // 2. Scene-filtered & context-gated touch buttons + vector icons & optional crisp names.
         for (const auto& btn : buttons_) {
             if (!is_button_visible_locked(btn)) {
                 continue;
@@ -1221,17 +1557,18 @@ public:
 
             const bool hi = btn.pressed || btn.latched;
             const bool gold_cheat = btn.is_cheat || btn.id == "cheat_menu";
-            const bool dialog_dimmed =
-                (scene_ == TouchScene::dialog && (btn.id == "dialog_up" || btn.id == "dialog_down") &&
-                 !battle_ctx_.test_or_default(BattleContextFlags::kDialogChoices, true));
-            const bool eff_enabled = btn.enabled && !dialog_dimmed;
+            const bool eff_enabled = btn.enabled;
             const float alpha = !eff_enabled ? (idle_a * 0.32F) : (hi ? press_a : idle_a);
-            const float fill_r = hi ? 0.24F : (gold_cheat ? 0.19F : 0.10F);
-            const float fill_g = hi ? 0.19F : (gold_cheat ? 0.14F : 0.11F);
-            const float fill_b = hi ? 0.11F : (gold_cheat ? 0.08F : 0.13F);
-            const float rim_r = (hi || gold_cheat) ? 0.92F : 0.74F;
-            const float rim_g = (hi || gold_cheat) ? 0.74F : 0.70F;
-            const float rim_b = (hi || gold_cheat) ? 0.30F : 0.64F;
+            float fill_r = hi ? th.active_fill_r : (gold_cheat ? 0.19F : th.fill_r);
+            float fill_g = hi ? th.active_fill_g : (gold_cheat ? 0.14F : th.fill_g);
+            float fill_b = hi ? th.active_fill_b : (gold_cheat ? 0.08F : th.fill_b);
+            float rim_r = (hi || gold_cheat) ? th.active_rim_r : th.rim_r;
+            float rim_g = (hi || gold_cheat) ? th.active_rim_g : th.rim_g;
+            float rim_b = (hi || gold_cheat) ? th.active_rim_b : th.rim_b;
+            if (btn.has_custom_color && !hi) {
+                fill_r = btn.custom_fill_r; fill_g = btn.custom_fill_g; fill_b = btn.custom_fill_b;
+                rim_r = btn.custom_rim_r; rim_g = btn.custom_rim_g; rim_b = btn.custom_rim_b;
+            }
 
             emit_disc(out_frame, base_vtx, bx, by, br, fill_r, fill_g, fill_b, alpha * 0.70F, 20);
             emit_ring(out_frame, base_vtx, bx, by, br, hi ? 2.8F : 2.0F, rim_r, rim_g, rim_b, alpha * 0.95F, 20);
@@ -1240,14 +1577,27 @@ public:
             if (btn.action == OverlayActionKind::slide_attack && attack_slide_active_) {
                 const float ax = bx + std::cos(attack_slide_angle_) * (br * 1.18F);
                 const float ay = by + std::sin(attack_slide_angle_) * (br * 1.18F);
-                emit_disc(out_frame, base_vtx, ax, ay, br * 0.22F, 0.95F, 0.78F, 0.32F, 0.95F, 12);
+                emit_disc(out_frame, base_vtx, ax, ay, br * 0.22F,
+                          th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F, 12);
             }
 
-            const wse::platform::TouchIconId icon = resolved_icon_locked(btn);
-            const float icon_r = br * 0.56F;
-            wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
-                                           hi ? 0.98F : 0.92F, hi ? 0.88F : 0.90F, hi ? 0.58F : 0.84F,
-                                           btn.enabled ? std::min(1.0F, alpha + 0.25F) : alpha);
+            const float icon_a = btn.enabled ? std::min(1.0F, alpha + 0.25F) : alpha;
+            const float ic_r = hi ? th.active_icon_r : th.icon_r;
+            const float ic_g = hi ? th.active_icon_g : th.icon_g;
+            const float ic_b = hi ? th.active_icon_b : th.icon_b;
+            if (!btn.custom_icon) {
+                const wse::platform::TouchIconId icon = resolved_icon_locked(btn);
+                const float icon_r = br * 0.56F;
+                wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
+                                               ic_r, ic_g, ic_b, icon_a);
+            }
+            if (cfg_.show_button_labels && !btn.label.empty()) {
+                const float ch = std::clamp(br * 0.26F, 8.0F, 14.0F);
+                const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
+                                                                   : (by - br - ch * 0.72F);
+                wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, ly, ch,
+                                                ic_r, ic_g, ic_b, std::min(0.95F, icon_a));
+            }
         }
 
         // 3. Minimal Iron & Gold hold-and-flick radial wheel (Orders 6-wedge or Weapon/Gear 4-wedge).
@@ -1299,6 +1649,9 @@ private:
         bool is_cursor = false;
         bool defer_tap = false;
         bool dragged = false;
+        bool is_double_tap = false;
+        bool long_press_fired = false;
+        std::uint32_t down_ms = 0U;
         float scroll_accum = 0.0F;
     };
 
@@ -1375,8 +1728,11 @@ private:
 
     [[nodiscard]] bool is_button_visible_locked(const TouchButtonSpec& b) const noexcept {
         if (!b.visible) return false;
-        // Global corner controls (pause/drawer & manual mode override).
-        if (b.id == "pause_drawer" || b.id == "scene_mode") {
+        // Warband ESC / Game Menu button: visible everywhere except Main Menu (Android Back opens Launcher Options).
+        if (b.id == "game_esc") {
+            return scene_ != TouchScene::main_menu;
+        }
+        if (b.id == "scene_mode") {
             return true;
         }
         if (b.id == "cheat_menu") {
@@ -1399,15 +1755,22 @@ private:
         if (b.scene != scene_) {
             return false;
         }
+        // In Edit HUD mode, expose contextual scene buttons (like Use/Crouch) so players can
+        // reposition them even when not actively standing next to a horse or door.
+        if (edit_mode_) {
+            return true;
+        }
         if (scene_ == TouchScene::battle) {
+            // Interact / Mount / Dismount: hidden unless the input is actually available in Warband.
             if (b.id == "use") {
-                return battle_ctx_.test_or_default(BattleContextFlags::kInteract, true) ||
+                return battle_ctx_.test_or_default(BattleContextFlags::kInteract, false) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kMount, false) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kDismount, false);
             }
+            // Kick & Crouch are unavailable while mounted on horseback.
             if (b.id == "kick") {
-                return battle_ctx_.test_or_default(BattleContextFlags::kOnFoot, true) ||
-                       battle_ctx_.test_or_default(BattleContextFlags::kRiding, false);
+                return battle_ctx_.test_or_default(BattleContextFlags::kOnFoot, true) &&
+                       !battle_ctx_.test_or_default(BattleContextFlags::kRiding, false);
             }
             if (b.id == "switch_weapon") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kHasWeapons, true);
@@ -1423,13 +1786,27 @@ private:
             }
             if (b.id == "crouch") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kCrouchAllowed, false) &&
-                       battle_ctx_.test_or_default(BattleContextFlags::kOnFoot, true);
+                       battle_ctx_.test_or_default(BattleContextFlags::kOnFoot, true) &&
+                       !battle_ctx_.test_or_default(BattleContextFlags::kRiding, false);
             }
             if (b.id == "orders" || b.id == "orders_more") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kHasTroops, true);
             }
             if (b.id == "chat") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kMultiplayer, false);
+            }
+        }
+        if (scene_ == TouchScene::campaign_map) {
+            // Optional gesture mode hides map camera buttons (2-finger drag/pinch + double-tap RMB replace them).
+            // Never hides battle buttons!
+            if (cfg_.reduce_map_buttons_to_gestures &&
+                (b.id == "map_look" || b.id == "map_camera")) {
+                return false;
+            }
+        }
+        if (scene_ == TouchScene::trade) {
+            if (b.id == "trade_ctrl") {
+                return cfg_.trade_ctrl_mode != 2U;  // mode 2 = None (double-tap item sends Ctrl+Click)
             }
         }
         if (scene_ == TouchScene::party) {
@@ -1450,10 +1827,6 @@ private:
             }
             return wse::platform::TouchIconId::hand_use;
         }
-        if (b.id == "kick" && battle_ctx_.test_or_default(BattleContextFlags::kRiding, false) &&
-            !battle_ctx_.test_or_default(BattleContextFlags::kOnFoot, true)) {
-            return wse::platform::TouchIconId::hand_use;
-        }
         if (b.id == "map_camera") {
             return map_look_mode_ ? wse::platform::TouchIconId::map_home : wse::platform::TouchIconId::map_follow;
         }
@@ -1472,7 +1845,7 @@ private:
 
     void handle_pointer_down_locked(int pointer_id, float x_px, float y_px, float, float,
                                     std::string& out_ui_action, int& out_move_cx, int& out_move_cy,
-                                    bool& out_flush_lmb_up, int& out_flush_cx, int& out_flush_cy) {
+                                    int& out_flush_btn, int& out_flush_cx, int& out_flush_cy) {
         const float w = static_cast<float>(screen_w_);
         const float h = static_cast<float>(screen_h_);
         const float short_side = std::min(w, h);
@@ -1504,6 +1877,8 @@ private:
                         radial_selected_ = -1;
                         radial_anchor_x_ = bx;
                         radial_anchor_y_ = by;
+                        radial_cursor_dx_ = 0.0F;
+                        radial_cursor_dy_ = 0.0F;
                     } else {
                         activate_button_down_locked(b, out_ui_action);
                     }
@@ -1540,16 +1915,33 @@ private:
         }
 
         // 4. In cursor scenes (Main Menu, Campaign Map, Party, Trade, Dialog, Screens):
-        //    Two fingers engage pinch-to-zoom / map camera pan; single finger starts two-phase tap!
+        //    Two fingers engage pinch-to-zoom / map camera rotate; single finger starts two-phase tap!
         t.is_cursor = true;
+        t.down_ms = now_ms_locked();
         touches_.push_back(t);
         if (count_cursor_touches_locked() >= 2U) {
-            // Cancel any pending single-finger tap when second finger lands for pinch/pan.
+            map_last_tap_valid_ = false;
+            two_finger_gesture_active_ = true;
+            // Cancel any pending single-finger tap cleanly when second finger lands for pinch/rotate.
             if (tap_phase_ == TapPhase::hover_then_down) {
                 tap_phase_ = TapPhase::idle;
-            } else if (tap_phase_ == TapPhase::holding) {
-                tap_phase_ = TapPhase::hold_then_up;
-                tap_hold_frames_ = 1;
+                tap_rmb_ = false;
+                tap_ctrl_ = false;
+            } else if (tap_phase_ == TapPhase::holding || tap_phase_ == TapPhase::hold_then_up) {
+                const int active_btn = tap_rmb_ ? 1 : 0;
+                set_mouse_button_locked(active_btn, false);
+                out_flush_btn = active_btn;
+                out_flush_cx = cursor_x_;
+                out_flush_cy = cursor_y_;
+                tap_phase_ = TapPhase::idle;
+                tap_release_queued_ = false;
+                tap_hold_frames_ = 0;
+                tap_rmb_ = false;
+                if (tap_ctrl_) {
+                    tap_ctrl_ = false;
+                    pulse_release_ctrl_ = false;
+                    recompute_modifiers_locked();
+                }
             }
             begin_two_finger_gesture_locked();
             return;
@@ -1557,27 +1949,58 @@ private:
 
         // Campaign Map in `Map Look` mode: single finger pans/rotates camera via RMB drag.
         if (scene_ == TouchScene::campaign_map && map_look_mode_) {
+            map_last_tap_valid_ = false;
             set_mouse_button_locked(1, true);
             return;
         }
 
-        // Two-phase menu tap:
-        // In scrollable list scenes (`dialog`, `screens`), defer LMB press until finger-up so
-        // dragging to scroll never accidentally clicks and commits a dialog/list choice!
-        // Flush any pending LMB release cleanly (including WM_LBUTTONUP) before a rapid second tap.
-        if (tap_phase_ == TapPhase::hold_then_up || mouse_buttons_[0] != 0U) {
-            set_mouse_button_locked(0, false);
-            out_flush_lmb_up = true;
+        // Flush any pending LMB/RMB release cleanly (including WM_LBUTTONUP / WM_RBUTTONUP) before a rapid second tap.
+        if (tap_phase_ == TapPhase::hold_then_up || mouse_buttons_[0] != 0U || (tap_rmb_ && mouse_buttons_[1] != 0U)) {
+            const int active_btn = tap_rmb_ ? 1 : 0;
+            set_mouse_button_locked(active_btn, false);
+            out_flush_btn = active_btn;
             out_flush_cx = cursor_x_;
             out_flush_cy = cursor_y_;
             tap_phase_ = TapPhase::idle;
             tap_release_queued_ = false;
             tap_hold_frames_ = 0;
+            tap_rmb_ = false;
+            if (tap_ctrl_) {
+                tap_ctrl_ = false;
+                pulse_release_ctrl_ = false;
+                recompute_modifiers_locked();
+            }
         }
+
+        const std::uint32_t now = t.down_ms;
+        const float dtap_r = std::max(48.0F, short_side * 0.055F);
+
+        // World Map double-tap -> Right Click (RMB), without conflicting with single tap or 2-finger rotate!
+        if (scene_ == TouchScene::campaign_map && map_last_tap_valid_ &&
+            (now - map_last_tap_ms_) <= 300U) {
+            const float ddx = x_px - map_last_tap_x_;
+            const float ddy = y_px - map_last_tap_y_;
+            if (ddx * ddx + ddy * ddy <= dtap_r * dtap_r) {
+                map_last_tap_valid_ = false;
+                map_screen_to_game_locked(x_px, y_px, cursor_x_, cursor_y_);
+                out_move_cx = cursor_x_;
+                out_move_cy = cursor_y_;
+                touches_.back().is_double_tap = true;
+                tap_rmb_ = true;
+                tap_ctrl_ = false;
+                tap_phase_ = TapPhase::hover_then_down;
+                tap_release_queued_ = false;
+                return;
+            }
+        }
+
         map_screen_to_game_locked(x_px, y_px, cursor_x_, cursor_y_);
         out_move_cx = cursor_x_;
         out_move_cy = cursor_y_;
-        if (scene_ == TouchScene::dialog || scene_ == TouchScene::screens) {
+        tap_rmb_ = false;
+        tap_ctrl_ = false;
+        if (scene_ == TouchScene::dialog || scene_ == TouchScene::screens ||
+            (scene_ == TouchScene::trade && cfg_.trade_ctrl_mode == 2U)) {
             touches_.back().defer_tap = true;
         } else {
             tap_phase_ = TapPhase::hover_then_down;
@@ -1620,24 +2043,41 @@ private:
                 if (radial_pointer_ == pointer_id && radial_mode_ != RadialMode::none) {
                     const float total_dx = x_px - t->start_x;
                     const float total_dy = y_px - t->start_y;
+                    radial_cursor_dx_ = total_dx;
+                    radial_cursor_dy_ = total_dy;
                     const float dist = std::sqrt(total_dx * total_dx + total_dy * total_dy);
-                    if (!radial_open_ && (dist >= 22.0F || (now_ms_locked() - radial_down_ms_) >= 180U)) {
+                    const float open_r = std::max(36.0F, short_side * 0.048F);
+                    if (!radial_open_ && (dist >= open_r || (now_ms_locked() - radial_down_ms_) >= 220U)) {
                         radial_open_ = true;
                     }
                     if (radial_open_) {
-                        const float dead_r = std::max(24.0F, short_side * 0.042F);
-                        if (dist < dead_r) {
+                        const float dead_r = std::max(26.0F, short_side * 0.036F);
+                        const float exit_dead_r = (radial_selected_ >= 0) ? (dead_r * 0.80F) : dead_r;
+                        if (dist < exit_dead_r) {
                             radial_selected_ = -1;
                         } else {
-                            // Angle from -pi/2 (straight up), clockwise in [0, 2*pi).
+                            // Angle from -pi/2 (straight up), clockwise in [0, 2*pi), with 12% hysteresis.
                             constexpr float kPi = 3.14159265358979323846F;
                             constexpr float kTwoPi = 6.28318530717958647692F;
                             const int wedges = (radial_mode_ == RadialMode::orders) ? 6 : 4;
                             const float step = kTwoPi / static_cast<float>(wedges);
-                            float a = std::atan2(total_dy, total_dx) + (kPi * 0.5F) + (step * 0.5F);
+                            const float raw_angle = std::atan2(total_dy, total_dx);
+                            float a = raw_angle + (kPi * 0.5F) + (step * 0.5F);
                             while (a < 0.0F) a += kTwoPi;
                             while (a >= kTwoPi) a -= kTwoPi;
-                            radial_selected_ = std::clamp(static_cast<int>(a / step), 0, wedges - 1);
+                            const int cand = std::clamp(static_cast<int>(a / step), 0, wedges - 1);
+                            if (radial_selected_ < 0 || radial_selected_ == cand) {
+                                radial_selected_ = cand;
+                            } else {
+                                // Only switch wedge when clearly past boundary (0.56 * step from current center).
+                                const float cur_center = -kPi * 0.5F + static_cast<float>(radial_selected_) * step;
+                                float diff = raw_angle - cur_center;
+                                while (diff > kPi) diff -= kTwoPi;
+                                while (diff < -kPi) diff += kTwoPi;
+                                if (std::fabs(diff) > step * 0.56F) {
+                                    radial_selected_ = cand;
+                                }
+                            }
                         }
                     }
                 }
@@ -1651,6 +2091,13 @@ private:
                     attack_slide_angle_ = std::atan2(total_dy, total_dx);
                 }
                 const float sens = 0.65F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
+                add_mouse_delta_float_locked(dx * sens, dy * sens);
+                return;
+            }
+            // Holding Shield (Defend / RMB in battle) and holding Zoom are both smoothly aimable!
+            if ((b.action == OverlayActionKind::mouse_button && b.mouse_btn == 1U && scene_ == TouchScene::battle) ||
+                b.action == OverlayActionKind::zoom_hold) {
+                const float sens = 0.72F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
                 add_mouse_delta_float_locked(dx * sens, dy * sens);
             }
             return;
@@ -1667,12 +2114,15 @@ private:
                 update_two_finger_gesture_locked();
                 return;
             }
+            if (two_finger_gesture_active_) {
+                return;
+            }
             if (scene_ == TouchScene::campaign_map && map_look_mode_) {
                 add_mouse_delta_float_locked(dx * 0.8F, dy * 0.8F);
                 return;
             }
             // Resolution-aware touch slop (~34 px on 1080p) so normal thumb wobble never
-            // swallows taps in Dialog / Screens, while deliberate vertical drags scroll smoothly.
+            // swallows taps in Dialog / Screens, while deliberate drags scroll/drag smoothly.
             const float slop = std::max(28.0F, short_side * 0.032F);
             const float total_dx = x_px - t->start_x;
             const float total_dy = y_px - t->start_y;
@@ -1684,7 +2134,12 @@ private:
                     }
                 } else if (dist_sq > slop * slop) {
                     t->dragged = true;
+                    map_last_tap_valid_ = false;
                 }
+            }
+            if (t->is_double_tap && scene_ == TouchScene::campaign_map && t->dragged) {
+                add_mouse_delta_float_locked(dx * 0.8F, dy * 0.8F);
+                return;
             }
             if (t->dragged && (scene_ == TouchScene::dialog || scene_ == TouchScene::screens)) {
                 t->scroll_accum += dy;
@@ -1709,7 +2164,8 @@ private:
         }
     }
 
-    void handle_pointer_up_locked(int pointer_id, float x_px, float y_px, int& out_move_cx, int& out_move_cy) {
+    void handle_pointer_up_locked(int pointer_id, float x_px, float y_px, bool canceled,
+                                  int& out_move_cx, int& out_move_cy) {
         for (auto it = touches_.begin(); it != touches_.end(); ++it) {
             if (it->pointer_id != pointer_id) continue;
             const ActiveTouch t = *it;
@@ -1724,16 +2180,58 @@ private:
                 TouchButtonSpec& b = buttons_[static_cast<std::size_t>(t.button_index)];
                 b.pressed = false;
                 if (radial_pointer_ == pointer_id && radial_mode_ != RadialMode::none) {
-                    finish_radial_release_locked();
+                    if (canceled) {
+                        radial_mode_ = RadialMode::none;
+                        radial_pointer_ = -1;
+                        radial_open_ = false;
+                        radial_selected_ = -1;
+                        radial_cursor_dx_ = 0.0F;
+                        radial_cursor_dy_ = 0.0F;
+                    } else {
+                        finish_radial_release_locked();
+                    }
                 } else {
                     activate_button_up_locked(b);
                 }
                 return;
             }
             if (t.is_cursor) {
+                if (two_finger_rmb_ && count_cursor_touches_locked() < 2U) {
+                    set_mouse_button_locked(1, false);
+                    two_finger_rmb_ = false;
+                }
+                if (two_finger_gesture_active_) {
+                    if (count_cursor_touches_locked() == 0U) {
+                        two_finger_gesture_active_ = false;
+                    }
+                    return;
+                }
                 if (scene_ == TouchScene::campaign_map && map_look_mode_) {
                     set_mouse_button_locked(1, false);
                     return;
+                }
+                if (canceled) {
+                    if (tap_phase_ == TapPhase::hover_then_down) {
+                        tap_phase_ = TapPhase::idle;
+                        tap_rmb_ = false;
+                        tap_ctrl_ = false;
+                    } else if (tap_phase_ == TapPhase::holding) {
+                        tap_phase_ = TapPhase::hold_then_up;
+                        tap_hold_frames_ = 0;
+                    }
+                    return;
+                }
+                if (t.long_press_fired) {
+                    return;
+                }
+                // Record clean single taps for double-tap RMB detection on World Map.
+                if (!t.dragged && !t.is_double_tap) {
+                    if (scene_ == TouchScene::campaign_map) {
+                        map_last_tap_ms_ = now_ms_locked();
+                        map_last_tap_x_ = t.start_x;
+                        map_last_tap_y_ = t.start_y;
+                        map_last_tap_valid_ = true;
+                    }
                 }
                 // Keep quick taps anchored to touch-down coords so finger-lift roll doesn't miss
                 // small Warband buttons; dragged items drop at the final lift position.
@@ -1743,8 +2241,10 @@ private:
                 out_move_cx = cursor_x_;
                 out_move_cy = cursor_y_;
                 if (t.defer_tap) {
-                    // Only click if the user tapped without scrolling the list!
+                    // Only click if the user tapped cleanly without scrolling/dragging or triggering hold-Ctrl!
                     if (!t.dragged) {
+                        tap_rmb_ = false;
+                        tap_ctrl_ = false;
                         tap_phase_ = TapPhase::hover_then_down;
                         tap_release_queued_ = true;
                     }
@@ -1958,9 +2458,18 @@ private:
         }
         if (next != TouchScene::campaign_map) {
             map_look_mode_ = false;
+            map_last_tap_valid_ = false;
+            if (two_finger_rmb_) {
+                set_mouse_button_locked(1, false);
+                two_finger_rmb_ = false;
+            }
             for (auto& b : buttons_) {
                 if (b.action == OverlayActionKind::map_look_toggle) b.latched = false;
             }
+        }
+        two_finger_gesture_active_ = false;
+        if (input_mode_ == ActiveInputMode::gamepad) {
+            release_gamepad_state_locked();
         }
         recompute_modifiers_locked();
     }
@@ -2047,7 +2556,7 @@ private:
         return n;
     }
 
-    void begin_two_finger_gesture_locked() noexcept {
+    void begin_two_finger_gesture_locked() {
         const ActiveTouch* p0 = nullptr;
         const ActiveTouch* p1 = nullptr;
         for (const auto& t : touches_) {
@@ -2064,9 +2573,11 @@ private:
         pinch_prev_dist_ = std::max(10.0F, std::sqrt(dx * dx + dy * dy));
         pinch_prev_mid_x_ = 0.5F * (p0->last_x + p1->last_x);
         pinch_prev_mid_y_ = 0.5F * (p0->last_y + p1->last_y);
+        pinch_start_mid_x_ = pinch_prev_mid_x_;
+        pinch_start_mid_y_ = pinch_prev_mid_y_;
     }
 
-    void update_two_finger_gesture_locked() noexcept {
+    void update_two_finger_gesture_locked() {
         const ActiveTouch* p0 = nullptr;
         const ActiveTouch* p1 = nullptr;
         for (const auto& t : touches_) {
@@ -2088,15 +2599,23 @@ private:
         const float delta_my = mid_y - pinch_prev_mid_y_;
 
         if (scene_ == TouchScene::campaign_map) {
-            // Campaign Map: two-finger pinch -> zoom (wheel), two-finger drag -> rotate/pan.
+            // Campaign Map: two-finger pinch -> zoom (wheel); engage RMB camera rotate only once
+            // midpoint actually moves >= 10 px so pure pinch-to-zoom never triggers an RMB popup!
             if (std::fabs(delta_dist) >= 12.0F) {
                 const int wheel = (delta_dist > 0.0F) ? 120 : -120;
                 mouse_dz_ += wheel;
                 push_mouse_event_locked(8U, static_cast<std::uint32_t>(wheel));
                 pinch_prev_dist_ = dist;
             }
-            mouse_dx_ += static_cast<int>(std::lround(delta_mx * 0.75F));
-            mouse_dy_ += static_cast<int>(std::lround(delta_my * 0.75F));
+            const float total_mx = mid_x - pinch_start_mid_x_;
+            const float total_my = mid_y - pinch_start_mid_y_;
+            if (!two_finger_rmb_ && (total_mx * total_mx + total_my * total_my) >= 100.0F) {
+                set_mouse_button_locked(1, true);
+                two_finger_rmb_ = true;
+            }
+            if (two_finger_rmb_) {
+                add_mouse_delta_float_locked(delta_mx * 0.85F, delta_my * 0.85F);
+            }
         } else {
             // Readable Menus (P14.5): pinch zooms and pans the rendered frame cleanly in Present().
             if (pinch_prev_dist_ > 1.0F) {
@@ -2233,9 +2752,10 @@ private:
         using Icon = wse::platform::TouchIconId;
         constexpr float kPi = 3.14159265358979323846F;
         constexpr float kTwoPi = 6.28318530717958647692F;
+        const TouchThemeColors& th = cfg_.theme;
         const bool is_orders = (radial_mode_ == RadialMode::orders);
         const int wedges = is_orders ? 6 : 4;
-        const float r_out = short_side * (is_orders ? 0.21F : 0.165F);
+        const float r_out = short_side * (is_orders ? 0.195F : 0.160F);
         const float r_in = r_out * 0.34F;
         const float cx = std::clamp(radial_anchor_x_, r_out + 12.0F, w - r_out - 12.0F);
         const float cy = std::clamp(radial_anchor_y_, r_out + 12.0F, h - r_out - 12.0F);
@@ -2250,12 +2770,21 @@ private:
             Icon::crosshair,      // 4: Bottom-Left - Archers (2)
             Icon::formation_wall, // 5: Top-Left - Infantry (1)
         };
+        static constexpr const char* kOrdersLabels[6] = {
+            "CHARGE", "FOLLOW", "HOLD", "CAV", "ARCH", "INF"
+        };
         static constexpr Icon kWeaponIcons[4] = {
             Icon::weapon_mode,    // 0: Top - Weapon Mode (X)
             Icon::boot_kick,      // 1: Right - Kick (E)
             Icon::drop_item,      // 2: Bottom - Drop Weapon (G)
             Icon::next_shield,    // 3: Left - Next Shield (wheel-)
         };
+        static constexpr const char* kWeaponLabels[4] = {
+            "MODE", "KICK", "DROP", "SHIELD"
+        };
+
+        const float ring_thick = r_out - r_in;
+        const float label_h = std::clamp(ring_thick * 0.155F, 7.5F, 12.0F);
 
         for (int i = 0; i < wedges; ++i) {
             const float center_a = -kPi * 0.5F + static_cast<float>(i) * step;
@@ -2263,25 +2792,49 @@ private:
             const float a1 = center_a + step * 0.5F - gap;
             const bool sel = (radial_selected_ == i);
             emit_radial_wedge(out_frame, base_vtx, cx, cy, r_in, r_out, a0, a1,
-                              sel ? 0.30F : 0.08F, sel ? 0.24F : 0.09F, sel ? 0.13F : 0.11F,
-                              sel ? 0.88F : 0.72F, 10);
+                              sel ? th.wheel_active_r : th.wheel_fill_r,
+                              sel ? th.wheel_active_g : th.wheel_fill_g,
+                              sel ? th.wheel_active_b : th.wheel_fill_b,
+                              sel ? 0.90F : 0.74F, 10);
             const float mid_r = 0.5F * (r_in + r_out);
             const float ix = cx + std::cos(center_a) * mid_r;
             const float iy = cy + std::sin(center_a) * mid_r;
             const Icon ic = is_orders ? kOrdersIcons[i] : kWeaponIcons[i];
-            wse::platform::emit_touch_icon(out_frame, base_vtx, ic, ix, iy, (r_out - r_in) * 0.32F,
-                                           sel ? 1.0F : 0.90F, sel ? 0.88F : 0.88F, sel ? 0.52F : 0.82F,
-                                           sel ? 0.98F : 0.86F);
+            const char* lbl = is_orders ? kOrdersLabels[i] : kWeaponLabels[i];
+            const float fg_r = sel ? th.active_icon_r : th.icon_r;
+            const float fg_g = sel ? th.active_icon_g : th.icon_g;
+            const float fg_b = sel ? th.active_icon_b : th.icon_b;
+            const float fg_a = sel ? 0.98F : 0.88F;
+            wse::platform::emit_touch_icon(out_frame, base_vtx, ic, ix, iy - label_h * 0.65F,
+                                           ring_thick * 0.24F, fg_r, fg_g, fg_b, fg_a);
+            wse::platform::emit_touch_label(out_frame, base_vtx, lbl, ix, iy + ring_thick * 0.22F,
+                                            label_h, fg_r, fg_g, fg_b, fg_a);
         }
-        emit_ring(out_frame, base_vtx, cx, cy, r_out, 2.2F, 0.78F, 0.64F, 0.36F, 0.80F, 36);
+        emit_ring(out_frame, base_vtx, cx, cy, r_out, 2.2F, th.wheel_rim_r, th.wheel_rim_g, th.wheel_rim_b, 0.82F, 36);
         const bool center_sel = (radial_selected_ == -1);
         emit_disc(out_frame, base_vtx, cx, cy, r_in * 0.92F,
-                  center_sel ? 0.24F : 0.10F, center_sel ? 0.20F : 0.11F, center_sel ? 0.12F : 0.13F,
-                  0.85F, 20);
-        emit_ring(out_frame, base_vtx, cx, cy, r_in * 0.92F, 2.0F, 0.86F, 0.70F, 0.36F, 0.90F, 20);
+                  center_sel ? th.active_fill_r : th.fill_r,
+                  center_sel ? th.active_fill_g : th.fill_g,
+                  center_sel ? th.active_fill_b : th.fill_b,
+                  0.86F, 20);
+        emit_ring(out_frame, base_vtx, cx, cy, r_in * 0.92F, 2.0F,
+                  th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.90F, 20);
         wse::platform::emit_touch_icon(out_frame, base_vtx,
                                        is_orders ? Icon::banner_orders : Icon::switch_weapon,
-                                       cx, cy, r_in * 0.48F, 0.95F, 0.85F, 0.56F, 0.95F);
+                                       cx, cy - label_h * 0.55F, r_in * 0.34F,
+                                       th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.95F);
+        wse::platform::emit_touch_label(out_frame, base_vtx, is_orders ? "CANCEL" : "NEXT",
+                                        cx, cy + r_in * 0.42F, std::max(7.0F, label_h * 0.85F),
+                                        th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.92F);
+
+        // Live thumb indicator dot inside the wheel showing exact flick direction from start.
+        const float cur_len = std::sqrt(radial_cursor_dx_ * radial_cursor_dx_ + radial_cursor_dy_ * radial_cursor_dy_);
+        const float max_len = r_out * 0.86F;
+        const float scale = (cur_len > max_len && cur_len > 1.0F) ? (max_len / cur_len) : 1.0F;
+        const float px = cx + radial_cursor_dx_ * scale;
+        const float py = cy + radial_cursor_dy_ * scale;
+        emit_disc(out_frame, base_vtx, px, py, std::max(5.0F, short_side * 0.008F),
+                  th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F, 12);
     }
 
     void enqueue_key_macro_locked(std::uint8_t k1, std::uint8_t k2 = 0U) {
@@ -2297,6 +2850,8 @@ private:
         radial_pointer_ = -1;
         radial_open_ = false;
         radial_selected_ = -1;
+        radial_cursor_dx_ = 0.0F;
+        radial_cursor_dy_ = 0.0F;
 
         if (mode == RadialMode::orders) {
             if (!opened) {
@@ -2313,7 +2868,7 @@ private:
             case 3: enqueue_key_macro_locked(dik::k3); break;             // Cavalry
             case 4: enqueue_key_macro_locked(dik::k2); break;             // Archers
             case 5: enqueue_key_macro_locked(dik::k1); break;             // Infantry
-            default: enqueue_key_macro_locked(dik::k0); break;            // Everyone
+            default: break;                                               // Center = Cancel
             }
             return;
         }
@@ -2337,13 +2892,293 @@ private:
         }
     }
 
+    void sync_trade_ctrl_mode_locked() {
+        bool cleared_latch = false;
+        for (auto& b : buttons_) {
+            if (b.id == "trade_ctrl") {
+                b.action = (cfg_.trade_ctrl_mode == 1U) ? OverlayActionKind::key_hold
+                                                        : OverlayActionKind::key_toggle;
+                if (cfg_.trade_ctrl_mode != 0U && b.latched) {
+                    b.latched = false;
+                    cleared_latch = true;
+                }
+                break;
+            }
+        }
+        if (cleared_latch) {
+            recompute_modifiers_locked();
+        }
+    }
+
+    void clamp_and_sync_config_locked() {
+        cfg_.opacity = std::clamp(cfg_.opacity, 0.15F, 1.0F);
+        cfg_.button_scale = std::clamp(cfg_.button_scale, 0.7F, 1.45F);
+        cfg_.look_sensitivity = std::clamp(cfg_.look_sensitivity, 0.25F, 3.0F);
+        cfg_.aim_sensitivity = std::clamp(cfg_.aim_sensitivity, 0.15F, 1.5F);
+        cfg_.trade_ctrl_mode = static_cast<std::uint8_t>(std::min<unsigned>(cfg_.trade_ctrl_mode, 2U));
+        cfg_.gamepad_deadzone = std::clamp(cfg_.gamepad_deadzone, 0.05F, 0.45F);
+        cfg_.gamepad_sensitivity = std::clamp(cfg_.gamepad_sensitivity, 0.25F, 2.5F);
+        sync_trade_ctrl_mode_locked();
+        if (!cfg_.gamepad_enabled) {
+            release_gamepad_state_locked();
+        }
+    }
+
+    void release_gamepad_state_locked() {
+        const std::uint8_t pad_diks[] = {
+            dik::kW, dik::kA, dik::kS, dik::kD,
+            dik::kSpace, dik::kF, dik::kE, dik::kX, dik::kR, dik::kTab,
+            dik::kEscape, dik::kReturn, dik::kHome,
+            dik::kF1, dik::kF2, dik::kF3, dik::k0,
+        };
+        bool mod_dirty = false;
+        if (pad_any_held_) {
+            for (const std::uint8_t k : pad_diks) {
+                set_key_locked(k, false);
+            }
+            if (pad_lmb_) { set_mouse_button_locked(0, false); pad_lmb_ = false; }
+            if (pad_rmb_) { set_mouse_button_locked(1, false); pad_rmb_ = false; }
+            if (pad_zoom_) { zoom_active_ = false; pad_zoom_ = false; mod_dirty = true; }
+            pad_any_held_ = false;
+        } else if (pad_zoom_) {
+            zoom_active_ = false;
+            pad_zoom_ = false;
+            mod_dirty = true;
+        }
+        if (pad_ctrl_ || pad_shift_ || mod_dirty) {
+            pad_ctrl_ = false;
+            pad_shift_ = false;
+            recompute_modifiers_locked();
+        }
+        pad_cursor_rem_x_ = 0.0F;
+        pad_cursor_rem_y_ = 0.0F;
+        pad_scroll_accum_ = 0.0F;
+    }
+
+    void translate_gamepad_buttons_locked(
+        const XInputPadState& prev,
+        const XInputPadState& cur,
+        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>& queued_msgs,
+        std::string& out_ui_action) {
+        constexpr std::uint16_t kDpadUp = 0x0001U, kDpadDown = 0x0002U, kDpadLeft = 0x0004U, kDpadRight = 0x0008U;
+        constexpr std::uint16_t kStart = 0x0010U, kBack = 0x0020U, kL3 = 0x0040U, kR3 = 0x0080U;
+        constexpr std::uint16_t kLb = 0x0100U, kRb = 0x0200U;
+        constexpr std::uint16_t kA = 0x1000U, kB = 0x2000U, kX = 0x4000U, kY = 0x8000U;
+
+        auto btn = [&](std::uint16_t m) noexcept { return (cur.buttons & m) != 0U; };
+        auto prev_btn = [&](std::uint16_t m) noexcept { return (prev.buttons & m) != 0U; };
+        auto edge_down = [&](std::uint16_t m) noexcept { return btn(m) && !prev_btn(m); };
+        auto sync_key = [&](std::uint16_t m, std::uint8_t k) {
+            if (btn(m) != prev_btn(m)) {
+                set_key_locked(k, btn(m));
+                if (btn(m)) pad_any_held_ = true;
+            }
+        };
+
+        // Back / View button opens Launcher Quick Options from any scene.
+        if (edge_down(kBack)) {
+            out_ui_action = "pause_drawer";
+        }
+        // Start button pauses / opens Warband Game Menu (Esc) in every scene.
+        sync_key(kStart, dik::kEscape);
+
+        bool want_ctrl = false;
+        bool want_shift = false;
+        bool zoom_changed = false;
+
+        if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
+            const bool rt_now = cur.right_trigger > 64U;
+            const bool rt_prev = prev.right_trigger > 64U;
+            if (rt_now != rt_prev) {
+                set_mouse_button_locked(0, rt_now);
+                pad_lmb_ = rt_now;
+                if (rt_now) pad_any_held_ = true;
+            }
+            const bool lt_now = cur.left_trigger > 64U;
+            const bool lt_prev = prev.left_trigger > 64U;
+            if (lt_now != lt_prev) {
+                set_mouse_button_locked(1, lt_now);
+                pad_rmb_ = lt_now;
+                if (lt_now) pad_any_held_ = true;
+            }
+            if (edge_down(kRb)) {
+                mouse_dz_ += 120;
+                push_mouse_event_locked(8U, 120U);
+            }
+            const bool lb_now = btn(kLb);
+            if (lb_now != pad_zoom_) {
+                pad_zoom_ = lb_now;
+                zoom_active_ = lb_now;
+                zoom_changed = true;
+                if (lb_now) pad_any_held_ = true;
+            }
+            sync_key(kA, dik::kSpace);     // Jump
+            sync_key(kX, dik::kF);         // Use / Mount / Dismount
+            sync_key(kB, dik::kE);         // Kick
+            sync_key(kY, dik::kX);         // Toggle Weapon Mode
+            sync_key(kL3, dik::kR);        // 1st/3rd Person Camera
+            sync_key(kR3, dik::kTab);      // Battle Map / Leave
+            sync_key(kDpadUp, dik::kF1);   // Movement Orders
+            sync_key(kDpadDown, dik::kF2); // Formation Orders
+            sync_key(kDpadLeft, dik::kF3); // Firing Orders
+            sync_key(kDpadRight, dik::k0); // Select Everyone
+        } else {
+            // Cursor scenes (Campaign Map, Inventory/Trade, Party, Dialog, Menus, Screens).
+            const bool a_now = btn(kA);
+            const bool a_prev = prev_btn(kA);
+            if (a_now != a_prev) {
+                set_mouse_button_locked(0, a_now);
+                pad_lmb_ = a_now;
+                if (a_now) pad_any_held_ = true;
+                queued_msgs.push_back({a_now ? 0x0201U : 0x0202U, {a_now ? 1U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
+            }
+            const bool x_now = btn(kX);
+            const bool x_prev = prev_btn(kX);
+            if (x_now != x_prev) {
+                set_mouse_button_locked(1, x_now);
+                pad_rmb_ = x_now;
+                if (x_now) pad_any_held_ = true;
+                queued_msgs.push_back({x_now ? 0x0204U : 0x0205U, {x_now ? 2U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
+            }
+            sync_key(kB, dik::kEscape);
+
+            if (scene_ == TouchScene::campaign_map) {
+                // LB = Fast Travel (Ctrl+Space), RB = Home (Center Party), Y = Space (Rest/Pause)
+                const bool lb_now = btn(kLb);
+                const bool lb_prev = prev_btn(kLb);
+                want_ctrl = lb_now;
+                if (lb_now != lb_prev) {
+                    set_key_locked(dik::kSpace, lb_now);
+                    if (lb_now) pad_any_held_ = true;
+                }
+                sync_key(kRb, dik::kHome);
+                if (!lb_now) sync_key(kY, dik::kSpace);
+            } else if (scene_ == TouchScene::trade) {
+                // LB = Hold Ctrl, Y = Quick-Transfer (Ctrl + Click)
+                want_ctrl = btn(kLb);
+                if (edge_down(kY)) {
+                    tap_rmb_ = false;
+                    tap_ctrl_ = true;
+                    tap_phase_ = TapPhase::hover_then_down;
+                    tap_release_queued_ = true;
+                }
+            } else if (scene_ == TouchScene::party) {
+                // LT or LB = Move Stack (Ctrl), RT or RB = Move 10 (Shift)
+                want_ctrl = (cur.left_trigger > 80U) || btn(kLb);
+                want_shift = (cur.right_trigger > 80U) || btn(kRb);
+            } else {
+                sync_key(kY, dik::kReturn);
+            }
+        }
+
+        if (want_ctrl != pad_ctrl_ || want_shift != pad_shift_ || zoom_changed) {
+            pad_ctrl_ = want_ctrl;
+            pad_shift_ = want_shift;
+            if (pad_ctrl_ || pad_shift_) pad_any_held_ = true;
+            recompute_modifiers_locked();
+        }
+    }
+
+    void tick_gamepad_locked(
+        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>& queued_msgs,
+        float dt_scale) {
+        const XInputPadState& pad = pads_[0];
+        const float dz = cfg_.gamepad_deadzone;
+        auto norm_axis = [dz](std::int16_t raw) noexcept -> float {
+            const float f = std::clamp(static_cast<float>(raw) / 32767.0F, -1.0F, 1.0F);
+            const float mag = std::fabs(f);
+            if (mag <= dz) return 0.0F;
+            const float scaled = (mag - dz) / std::max(0.05F, 1.0F - dz);
+            return (f < 0.0F) ? -scaled : scaled;
+        };
+
+        const float lx = norm_axis(pad.thumb_lx);
+        const float ly = norm_axis(pad.thumb_ly);  // XInput: +Y is UP
+        const float rx = norm_axis(pad.thumb_rx);
+        const float ry = norm_axis(pad.thumb_ry);  // XInput: +Y is UP
+
+        if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
+            const bool w_on = ly > 0.15F;
+            const bool s_on = ly < -0.15F;
+            const bool a_on = lx < -0.15F;
+            const bool d_on = lx > 0.15F;
+            set_key_locked(dik::kW, w_on);
+            set_key_locked(dik::kS, s_on);
+            set_key_locked(dik::kA, a_on);
+            set_key_locked(dik::kD, d_on);
+            if (w_on || s_on || a_on || d_on) pad_any_held_ = true;
+
+            if (rx != 0.0F || ry != 0.0F) {
+                const float r_mag = std::min(1.0F, std::sqrt(rx * rx + ry * ry));
+                const float curve = 0.35F + 0.65F * r_mag;
+                const float sens = 22.0F * cfg_.gamepad_sensitivity * dt_scale * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
+                add_mouse_delta_float_locked(rx * curve * sens, -ry * curve * sens);
+            }
+        } else {
+            // Virtual cursor driven smoothly by Left Stick.
+            if (lx != 0.0F || ly != 0.0F) {
+                const float speed = std::max(10.0F, static_cast<float>(std::min(screen_w_, screen_h_)) * 0.018F) *
+                                    cfg_.gamepad_sensitivity * dt_scale;
+                pad_cursor_rem_x_ += lx * speed;
+                pad_cursor_rem_y_ += -ly * speed;
+                const int dx = static_cast<int>(std::trunc(pad_cursor_rem_x_));
+                const int dy = static_cast<int>(std::trunc(pad_cursor_rem_y_));
+                if (dx != 0 || dy != 0) {
+                    pad_cursor_rem_x_ -= static_cast<float>(dx);
+                    pad_cursor_rem_y_ -= static_cast<float>(dy);
+                    cursor_x_ = std::clamp(cursor_x_ + dx, 0, screen_w_ - 1);
+                    cursor_y_ = std::clamp(cursor_y_ + dy, 0, screen_h_ - 1);
+                    queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+                }
+            }
+            if (scene_ == TouchScene::campaign_map) {
+                // Right stick rotates/pans map camera via RMB.
+                const bool rs_active = (rx != 0.0F || ry != 0.0F);
+                if (rs_active) {
+                    if (!pad_rmb_) {
+                        set_mouse_button_locked(1, true);
+                        pad_rmb_ = true;
+                        pad_any_held_ = true;
+                    }
+                    const float sens = 18.0F * cfg_.gamepad_sensitivity * dt_scale;
+                    add_mouse_delta_float_locked(rx * sens, -ry * sens);
+                } else if (pad_rmb_ && (pad.buttons & 0x4000U) == 0U) {
+                    set_mouse_button_locked(1, false);
+                    pad_rmb_ = false;
+                }
+                // LT/RT zoom world map out/in cleanly at ~10 steps/sec.
+                const std::uint32_t now = now_ms_locked();
+                if ((pad.right_trigger > 80U || pad.left_trigger > 80U) && (now - pad_zoom_last_ms_) >= 100U) {
+                    const int dz_step = (pad.right_trigger > 80U) ? 120 : -120;
+                    mouse_dz_ += dz_step;
+                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(dz_step));
+                    pad_zoom_last_ms_ = now;
+                }
+            } else if (ry != 0.0F) {
+                // Right stick vertical scrolls lists/dialogs/inventory smoothly.
+                pad_scroll_accum_ += ry * 14.0F * cfg_.gamepad_sensitivity * dt_scale;
+                while (pad_scroll_accum_ >= 36.0F) {
+                    mouse_dz_ += 120;
+                    push_mouse_event_locked(8U, 120U);
+                    pad_scroll_accum_ -= 36.0F;
+                }
+                while (pad_scroll_accum_ <= -36.0F) {
+                    mouse_dz_ -= 120;
+                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
+                    pad_scroll_accum_ += 36.0F;
+                }
+            }
+        }
+    }
+
     void init_default_buttons() {
         using Icon = wse::platform::TouchIconId;
         buttons_.clear();
         auto add = [&](TouchButtonSpec b) { buttons_.push_back(std::move(b)); };
 
-        // Global corner buttons (compact, unobstructed; debug scene-mode hidden by default)
-        add({"pause_drawer", "Menu", TouchScene::battle, Icon::pause_bars, OverlayActionKind::pause_drawer, 0, 0, false, false, 0.045F, 0.095F, 0.092F});
+        // Global corner buttons: top-left pauses / opens Warband's actual ESC game menu
+        // (Launcher Quick Options moved to Android Back button).
+        add({"game_esc", "Esc", TouchScene::battle, Icon::pause_bars, OverlayActionKind::key_hold, dik::kEscape, 0, false, false, 0.045F, 0.095F, 0.092F});
         add({"scene_mode", "Mode", TouchScene::battle, Icon::compass_look, OverlayActionKind::scene_cycle, 0, 0, false, false, 0.105F, 0.095F, 0.085F, false});
         add({"cheat_menu", "Cheats", TouchScene::battle, Icon::cheat_menu, OverlayActionKind::cheat_menu_toggle, 0, 0, false, false, 0.045F, 0.340F, 0.092F, true, true, false, false, false, false, false, true});
         add({"soft_keyboard", "Keyboard", TouchScene::main_menu, Icon::keyboard, OverlayActionKind::soft_keyboard, 0, 0, false, false, 0.945F, 0.095F, 0.095F});
@@ -2398,10 +3233,9 @@ private:
         add_cheat("cheat_dialog_xp", "+1000 XP", TouchScene::dialog, Icon::cheat_xp, OverlayActionKind::cheat_chord_pulse, dik::kX, true, false, false, 0.045F, 0.460F);
 
         // Battle controls — minimalistic ergonomic 20:9 layout:
-        // Core 6-button right arc + 3-button top-left strip + Leave.
-        // Secondary gear/combat actions (Next Shield, Weapon Mode, Kick, Drop) are folded into
-        // `switch_weapon`'s hold-and-flick radial; tactical troop commands fold into `orders`'s
-        // hold-and-flick radial; auto-detected mod buttons fold behind `mod_menu`.
+        // Core right arc + top-left strip + holdable TAB Battle Map.
+        // Secondary gear/combat actions fold into `switch_weapon`'s radial; troop commands fold into
+        // `orders`'s radial; auto-detected mod buttons (strictly gated by controls.dat) fold behind `mod_menu`.
         add({"attack", "Attack", TouchScene::battle, Icon::sword, OverlayActionKind::slide_attack, 0, 0, false, false, 0.905F, 0.71F, 0.165F});
         add({"defend", "Defend", TouchScene::battle, Icon::shield, OverlayActionKind::mouse_button, 0, 1, false, false, 0.785F, 0.74F, 0.130F});
         add({"jump", "Jump", TouchScene::battle, Icon::jump_arrow, OverlayActionKind::key_hold, dik::kSpace, 0, false, false, 0.910F, 0.49F, 0.110F});
@@ -2414,10 +3248,11 @@ private:
         add({"drop", "Drop", TouchScene::battle, Icon::drop_item, OverlayActionKind::key_hold, dik::kG, 0, false, false, 0.610F, 0.80F, 0.088F, false});
         add({"crouch", "Crouch", TouchScene::battle, Icon::crouch, OverlayActionKind::key_toggle, dik::kZ, 0, false, false, 0.065F, 0.44F, 0.098F});
         add({"camera", "Camera", TouchScene::battle, Icon::eye_cam, OverlayActionKind::key_hold, dik::kR, 0, false, false, 0.112F, 0.095F, 0.090F});
-        add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_radial, 0, 0, false, false, 0.179F, 0.095F, 0.095F});
+        add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_radial, 0, 0, false, false, 0.179F, 0.155F, 0.095F});
         add({"mod_menu", "Mods", TouchScene::battle, Icon::star, OverlayActionKind::mod_menu_toggle, 0, 0, false, false, 0.246F, 0.095F, 0.090F});
         add({"orders_more", "More", TouchScene::battle, Icon::orders_more, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.325F, 0.095F, 0.088F, false});
-        add({"leave", "Leave", TouchScene::battle, Icon::door_exit, OverlayActionKind::key_hold, dik::kTab, 0, false, false, 0.945F, 0.095F, 0.092F});
+        // Holdable TAB button to view the Battle Map / retreat overview.
+        add({"battle_tab", "Tab", TouchScene::battle, Icon::tactical_map, OverlayActionKind::key_hold, dik::kTab, 0, false, false, 0.945F, 0.095F, 0.092F});
         add({"chat", "Chat", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kT, 0, false, false, 0.315F, 0.095F, 0.088F});
 
         // Orders 4-button sub-pad (replaces battle action clutter when issuing troop commands)
@@ -2435,20 +3270,11 @@ private:
         // Party controls (vertical right-margin rail so troop lists and bottom Done/Cancel stay clear)
         add({"party_stack", "Stack", TouchScene::party, Icon::stack_all, OverlayActionKind::key_toggle, dik::kLCtrl, 0, false, false, 0.935F, 0.42F, 0.108F});
         add({"party_ten", "10", TouchScene::party, Icon::ten_badge, OverlayActionKind::key_toggle, dik::kLShift, 0, false, false, 0.935F, 0.58F, 0.108F});
-        add({"party_back", "Back", TouchScene::party, Icon::cancel_x, OverlayActionKind::key_hold, dik::kEscape, 0, false, false, 0.935F, 0.74F, 0.104F});
 
-        // Trade / Looting controls (vertical right-margin rail so merchant/loot & player grids stay clear)
-        add({"trade_take_all", "Take All", TouchScene::trade, Icon::stack_all, OverlayActionKind::trade_take_all, 0, 0, false, false, 0.935F, 0.42F, 0.108F});
-        add({"trade_give_all", "Give All", TouchScene::trade, Icon::give_all, OverlayActionKind::trade_give_all, 0, 0, false, false, 0.935F, 0.58F, 0.108F});
-        add({"trade_cancel", "Cancel", TouchScene::trade, Icon::cancel_x, OverlayActionKind::key_hold, dik::kEscape, 0, false, false, 0.935F, 0.74F, 0.104F});
-
-        // Dialog / Conversation controls (right margin outside the dialog box)
-        add({"dialog_up", "Up", TouchScene::dialog, Icon::arrow_up, OverlayActionKind::key_hold, dik::kUp, 0, false, false, 0.935F, 0.42F, 0.104F});
-        add({"dialog_select", "Select", TouchScene::dialog, Icon::check_select, OverlayActionKind::key_hold, dik::kReturn, 0, false, false, 0.935F, 0.58F, 0.112F});
-        add({"dialog_down", "Down", TouchScene::dialog, Icon::arrow_down, OverlayActionKind::key_hold, dik::kDown, 0, false, false, 0.935F, 0.74F, 0.104F});
-
-        // General UI screens (right margin)
-        add({"screen_back", "Back", TouchScene::screens, Icon::cancel_x, OverlayActionKind::key_hold, dik::kEscape, 0, false, false, 0.935F, 0.74F, 0.104F});
+        // Inventory / Trade / Collect: clean configurable Ctrl quick-transfer button
+        // (non-working take-all/give-all/cancel & dialog buttons removed; touch screen handles menus directly).
+        add({"trade_ctrl", "Ctrl", TouchScene::trade, Icon::stack_all, OverlayActionKind::key_toggle, dik::kLCtrl, 0, false, false, 0.935F, 0.56F, 0.108F});
+        sync_trade_ctrl_mode_locked();
 
         // 10 Assignable Extra / Auto-Detected Mod Button Slots (hidden by default until detected or enabled).
         // Placed cleanly below the top bar (left & upper-right arcs) so the top-center kill feed and HUD stay clear.
@@ -2489,6 +3315,14 @@ private:
     bool phys_alt_ = false;
     bool pad_ctrl_ = false;
     bool pad_shift_ = false;
+    bool pad_any_held_ = false;
+    bool pad_lmb_ = false;
+    bool pad_rmb_ = false;
+    bool pad_zoom_ = false;
+    float pad_cursor_rem_x_ = 0.0F;
+    float pad_cursor_rem_y_ = 0.0F;
+    float pad_scroll_accum_ = 0.0F;
+    std::uint32_t pad_zoom_last_ms_ = 0U;
     bool cursor_visible_ = true;
     bool manual_scene_override_ = false;
     TouchScene scene_ = TouchScene::main_menu;
@@ -2525,6 +3359,14 @@ private:
     TapPhase tap_phase_ = TapPhase::idle;
     bool tap_release_queued_ = false;
     int tap_hold_frames_ = 0;
+    bool tap_rmb_ = false;
+    bool tap_ctrl_ = false;
+    bool two_finger_rmb_ = false;
+    bool two_finger_gesture_active_ = false;
+    bool map_last_tap_valid_ = false;
+    std::uint32_t map_last_tap_ms_ = 0U;
+    float map_last_tap_x_ = 0.0F;
+    float map_last_tap_y_ = 0.0F;
     int dismount_frames_ = 0;
     std::uint8_t pulse_release_dik_ = 0U;
     bool pulse_release_ctrl_ = false;
@@ -2540,6 +3382,8 @@ private:
     int radial_selected_ = -1;
     float radial_anchor_x_ = 0.0F;
     float radial_anchor_y_ = 0.0F;
+    float radial_cursor_dx_ = 0.0F;
+    float radial_cursor_dy_ = 0.0F;
     std::deque<std::uint8_t> macro_keys_;
     std::uint8_t macro_active_dik_ = 0U;
     int macro_hold_frames_ = 0;
@@ -2547,6 +3391,10 @@ private:
     float pinch_prev_dist_ = 0.0F;
     float pinch_prev_mid_x_ = 0.0F;
     float pinch_prev_mid_y_ = 0.0F;
+    float pinch_start_mid_x_ = 0.0F;
+    float pinch_start_mid_y_ = 0.0F;
+    std::uint32_t last_tick_ms_ = 0U;
+    std::string last_layout_json_;
     bool edit_mode_ = false;
     int edit_drag_pointer_ = -1;
     std::size_t edit_selected_btn_ = static_cast<std::size_t>(-1);

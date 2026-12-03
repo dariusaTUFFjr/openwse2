@@ -368,6 +368,8 @@ std::FILE* g_report = nullptr;
 std::string g_progress_path;
 std::atomic<std::uint64_t> g_va_game_screen{0U};
 std::atomic<std::uint64_t> g_va_cheat_mode{0U};
+std::atomic<std::uint64_t> g_va_mission{0U};
+std::atomic<bool> g_crouch_mod_supported{false};
 
 // Battle/scene-only PGO recording (2026-11-29). `run_startup` arms a 1 kHz `ITIMER_PROF` for the
 // whole run when a profile is recorded; the frame callback turns it off while no battle or scene
@@ -395,15 +397,23 @@ void set_pgo_sampling(bool on) noexcept {
     if (setitimer(ITIMER_PROF, &itv, nullptr) == 0) g_pgo_armed = on;
 }
 
-// Polls Warband's live `g_gameScreen->m_openWindows` and `rglConfig::General::bCheatMode`
-// from fixed-address guest memory (resolved from the user's PDB at startup) to drive automatic
-// per-scene touch layouts and live cheat-menu visibility.
+inline bool looks_like_guest_ptr(std::uint64_t ptr) noexcept {
+    // Android 11+ ARM64 Scudo heap allocations carry an 8-bit TBI tag in bits [63:56] (e.g. 0xb4...).
+    // Strip the TBI tag before validating canonical user-space address range and 8-byte alignment.
+    const std::uint64_t untagged = ptr & 0x00FFFFFFFFFFFFFFULL;
+    return untagged >= 0x10000ULL && (untagged & 7ULL) == 0ULL && untagged < 0x0000800000000000ULL;
+}
+
+// Polls Warband's live `g_gameScreen->m_openWindows`, `rglConfig::General::bCheatMode`,
+// `mbTacticalWindow` use-object state (verified from `mbTacticalWindow::updateUse`), and
+// `g_mission` player/horse agent state (verified from `mbMission::getAgent`) to drive automatic
+// per-scene touch layouts, contextual interact/mount/dismount visibility, and cheat-menu state.
 void poll_guest_scene_and_cheats() noexcept {
+    auto& hub = wse::recomp::shim::RecompInputHub::shared();
     const std::uint64_t cheat_va = g_va_cheat_mode.load(std::memory_order_acquire);
     if (cheat_va >= 0x10000000ULL) {
         const auto* p_cheat = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(cheat_va));
         const bool live_cheat = (*p_cheat != 0U);
-        auto& hub = wse::recomp::shim::RecompInputHub::shared();
         if (hub.cheats_enabled() != live_cheat) {
             hub.set_cheats_enabled(live_cheat);
         }
@@ -414,16 +424,132 @@ void poll_guest_scene_and_cheats() noexcept {
         set_pgo_sampling(false);
         return;
     }
+    const auto* gs_bytes = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(gs_va));
     // `g_gameScreen->m_openWindows` (+0x130) and the window slots: input_hub.h, with the evidence.
-    const std::int32_t top = wse::recomp::shim::top_open_window(
-        reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(gs_va)));
+    const std::int32_t top = wse::recomp::shim::top_open_window(gs_bytes);
     if (top < 0) {
         set_pgo_sampling(false);
         return;
     }
     const auto scene = wse::recomp::shim::scene_for_open_window(top);
     set_pgo_sampling(scene == wse::recomp::shim::TouchScene::battle);
-    wse::recomp::shim::RecompInputHub::shared().set_inferred_scene(scene);
+    hub.set_inferred_scene(scene);
+
+    if (scene == wse::recomp::shim::TouchScene::battle) {
+        using Ctx = wse::recomp::shim::BattleContextFlags;
+        Ctx ctx{};
+        // Only mark Interact/Mount/Dismount/Multiplayer as known once their underlying guest
+        // pointers validate, so a transient null/unmapped pointer never permanently hides Use.
+        ctx.known_mask = Ctx::kCrouchAllowed;
+        ctx.value_mask = Ctx::kOnFoot | Ctx::kArmed | Ctx::kHasWeapons | Ctx::kHasShield | Ctx::kHasTroops | Ctx::kPartyMovable;
+        if (g_crouch_mod_supported.load(std::memory_order_relaxed)) {
+            ctx.value_mask |= Ctx::kCrouchAllowed;
+        }
+
+        // `g_gameScreen.m_windows[10]` (+0x50) -> `mbTacticalWindow*`:
+        // +0x3f0 m_useObjectType (1 = ui_mount horse), +0x3f4 m_useObjectNo, +0x3f8 m_useObjectInRange.
+        std::uint64_t tac_ptr = 0U;
+        std::memcpy(&tac_ptr, gs_bytes + 0x50U, sizeof(tac_ptr));
+        if (looks_like_guest_ptr(tac_ptr)) {
+            const auto* tac = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(tac_ptr));
+            std::int32_t use_type = -1;
+            std::int32_t use_no = -1;
+            std::int32_t use_in_range = 0;
+            std::memcpy(&use_type, tac + 0x3f0U, sizeof(use_type));
+            std::memcpy(&use_no, tac + 0x3f4U, sizeof(use_no));
+            std::memcpy(&use_in_range, tac + 0x3f8U, sizeof(use_in_range));
+            ctx.known_mask |= Ctx::kInteract | Ctx::kMount;
+            if (use_in_range == 1 && use_no >= 0 && use_type >= 0 && use_type <= 16) {
+                if (use_type == 1) {
+                    ctx.value_mask |= Ctx::kMount;
+                } else {
+                    ctx.value_mask |= Ctx::kInteract;
+                }
+            }
+        }
+
+        // `g_mission` (`mbMission*`): +0x0c m_agents.m_size, +0x28 m_agents.m_chunks (begin/end, 16/chunk, stride 0x9620),
+        // +0xc0 m_playerAgentNo, +0xa001 m_isMultiplayer.
+        const std::uint64_t mission_va = g_va_mission.load(std::memory_order_acquire);
+        if (mission_va >= 0x10000000ULL) {
+            std::uint64_t mptr = 0U;
+            std::memcpy(&mptr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(mission_va)), sizeof(mptr));
+            if (looks_like_guest_ptr(mptr)) {
+                const auto* mission = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(mptr));
+                std::uint8_t is_mp = 0U;
+                std::memcpy(&is_mp, mission + 0xa001U, sizeof(is_mp));
+                ctx.known_mask |= Ctx::kMultiplayer;
+                if (is_mp != 0U) ctx.value_mask |= Ctx::kMultiplayer;
+
+                std::int32_t agent_size = 0;
+                std::uint64_t chunks_ptr = 0U;
+                std::uint64_t chunks_end = 0U;
+                std::int32_t player_no = -1;
+                std::memcpy(&agent_size, mission + 0x0cU, sizeof(agent_size));
+                std::memcpy(&chunks_ptr, mission + 0x28U, sizeof(chunks_ptr));
+                std::memcpy(&chunks_end, mission + 0x30U, sizeof(chunks_end));
+                std::memcpy(&player_no, mission + 0xc0U, sizeof(player_no));
+
+                const std::uint64_t chunks_ptr_u = chunks_ptr & 0x00FFFFFFFFFFFFFFULL;
+                const std::uint64_t chunks_end_u = chunks_end & 0x00FFFFFFFFFFFFFFULL;
+                auto get_agent = [&](std::int32_t no) noexcept -> const std::uint8_t* {
+                    if (no < 0 || no >= agent_size || agent_size > 16384 || !looks_like_guest_ptr(chunks_ptr) ||
+                        chunks_end_u <= chunks_ptr_u) {
+                        return nullptr;
+                    }
+                    const std::size_t cidx = static_cast<std::size_t>(no >> 4);
+                    if ((cidx + 1U) * 8U > static_cast<std::size_t>(chunks_end_u - chunks_ptr_u)) {
+                        return nullptr;
+                    }
+                    std::uint64_t chunk = 0U;
+                    std::memcpy(&chunk, reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(chunks_ptr)) + cidx * 8U,
+                                sizeof(chunk));
+                    if (!looks_like_guest_ptr(chunk)) return nullptr;
+                    return reinterpret_cast<const std::uint8_t*>(
+                        static_cast<std::uintptr_t>(chunk) + static_cast<std::size_t>(no & 0xf) * 0x9620U);
+                };
+
+                if (const std::uint8_t* player = get_agent(player_no)) {
+                    std::int32_t horse_no = -1;
+                    std::memcpy(&horse_no, player + 0x110U, sizeof(horse_no));
+                    ctx.known_mask |= Ctx::kOnFoot | Ctx::kRiding | Ctx::kDismount;
+                    if (horse_no >= 0) {
+                        ctx.value_mask &= ~Ctx::kOnFoot;
+                        ctx.value_mask |= Ctx::kRiding;
+                        bool can_dismount = true;
+                        if (const std::uint8_t* horse = get_agent(horse_no)) {
+                            float spd[2]{};
+                            std::memcpy(spd, horse + 0x2ecU, sizeof(spd));
+                            if (std::isfinite(spd[0]) && std::isfinite(spd[1])) {
+                                can_dismount = (spd[0] * spd[0] + spd[1] * spd[1]) < 4.5F;
+                            }
+                        }
+                        if (can_dismount) {
+                            ctx.value_mask |= Ctx::kDismount;
+                        }
+                    } else {
+                        ctx.value_mask |= Ctx::kOnFoot;
+                        ctx.value_mask &= ~Ctx::kRiding;
+                    }
+
+                    std::int32_t wielded[2]{-1, -1};
+                    std::int32_t alt_usages[4]{};
+                    std::memcpy(wielded, player + 0xa78U, sizeof(wielded));
+                    std::memcpy(alt_usages, player + 0xa8cU, sizeof(alt_usages));
+                    ctx.known_mask |= Ctx::kArmed | Ctx::kHasAltMode;
+                    if (wielded[0] >= 0 || wielded[1] >= 0) ctx.value_mask |= Ctx::kArmed;
+                    else ctx.value_mask &= ~Ctx::kArmed;
+                    bool has_alt = false;
+                    for (int i = 0; i < 4; ++i) {
+                        if (alt_usages[i] > 0) has_alt = true;
+                    }
+                    if (has_alt) ctx.value_mask |= Ctx::kHasAltMode;
+                    else ctx.value_mask &= ~Ctx::kHasAltMode;
+                }
+            }
+        }
+        hub.set_battle_context(ctx);
+    }
 }
 
 void report(const std::string& text) {
@@ -911,7 +1037,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     }
 
     const std::string resolved_mod = module_name.empty() ? std::string("Native") : module_name;
-    const auto detected_mods = wse::platform::detect_mod_controls(*game_install, "Modules/" + resolved_mod, resolved_mod);
+    const auto detected_mods = wse::platform::detect_mod_controls(*game_install, "Modules/" + resolved_mod, resolved_mod, &user);
+    g_crouch_mod_supported.store(detected_mods.crouch_supported, std::memory_order_release);
     if (!detected_mods.buttons.empty() || detected_mods.crouch_supported) {
         report("mod-controls: " + detected_mods.summary_text() + "\n");
     }
@@ -1005,6 +1132,10 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             if (auto va = wse::recomp::pdb_public_va(publics, "?bCheatMode@General@rglConfig@@2_NA",
                                                      pe.sections, pe.image_base)) {
                 g_va_cheat_mode.store(*va, std::memory_order_release);
+            }
+            if (auto va = wse::recomp::pdb_public_va(publics, "?g_mission@@3PEAVmbMission@@EA",
+                                                     pe.sections, pe.image_base)) {
+                g_va_mission.store(*va, std::memory_order_release);
             }
         }
     }
@@ -1924,7 +2055,13 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeKeyEvent(
     JNIEnv*, jclass, jint dik_code, jint vk_code, jboolean down) {
     wse::recomp::shim::RecompInputHub::shared().inject_key(
-        static_cast<std::uint8_t>(dik_code & 0xFF), down == JNI_TRUE, static_cast<std::uint32_t>(vk_code));
+        static_cast<std::uint8_t>(dik_code & 0xFF), down == JNI_TRUE, static_cast<std::uint32_t>(vk_code), true);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeVirtualKeyEvent(
+    JNIEnv*, jclass, jint dik_code, jint vk_code, jboolean down) {
+    wse::recomp::shim::RecompInputHub::shared().inject_key(
+        static_cast<std::uint8_t>(dik_code & 0xFF), down == JNI_TRUE, static_cast<std::uint32_t>(vk_code), false);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeTextInput(
@@ -1995,14 +2132,57 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetTouchConfig(
     JNIEnv*, jclass, jfloat opacity, jfloat button_scale, jfloat look_sens, jboolean aim_hold,
     jboolean gyro_enabled, jboolean show_touch) {
-    auto cfg = wse::recomp::shim::RecompInputHub::shared().config();
-    cfg.opacity = static_cast<float>(opacity);
-    cfg.button_scale = static_cast<float>(button_scale);
-    cfg.look_sensitivity = static_cast<float>(look_sens);
-    cfg.aim_hold = (aim_hold == JNI_TRUE);
-    cfg.gyro_enabled = (gyro_enabled == JNI_TRUE);
-    cfg.show_touch_controls = (show_touch == JNI_TRUE);
-    wse::recomp::shim::RecompInputHub::shared().set_config(cfg);
+    wse::recomp::shim::RecompInputHub::shared().update_config([&](auto& cfg) {
+        cfg.opacity = static_cast<float>(opacity);
+        cfg.button_scale = static_cast<float>(button_scale);
+        cfg.look_sensitivity = static_cast<float>(look_sens);
+        cfg.aim_hold = (aim_hold == JNI_TRUE);
+        cfg.gyro_enabled = (gyro_enabled == JNI_TRUE);
+        cfg.show_touch_controls = (show_touch == JNI_TRUE);
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetTouchConfigEx(
+    JNIEnv*, jclass, jfloat opacity, jfloat button_scale, jfloat look_sens, jboolean aim_hold,
+    jboolean gyro_enabled, jboolean show_touch, jboolean show_button_labels,
+    jboolean reduce_map_buttons_to_gestures, jint trade_ctrl_mode, jboolean gamepad_enabled,
+    jfloat gamepad_deadzone, jfloat gamepad_sensitivity) {
+    wse::recomp::shim::RecompInputHub::shared().update_config([&](auto& cfg) {
+        cfg.opacity = static_cast<float>(opacity);
+        cfg.button_scale = static_cast<float>(button_scale);
+        cfg.look_sensitivity = static_cast<float>(look_sens);
+        cfg.aim_hold = (aim_hold == JNI_TRUE);
+        cfg.gyro_enabled = (gyro_enabled == JNI_TRUE);
+        cfg.show_touch_controls = (show_touch == JNI_TRUE);
+        cfg.show_button_labels = (show_button_labels == JNI_TRUE);
+        cfg.reduce_map_buttons_to_gestures = (reduce_map_buttons_to_gestures == JNI_TRUE);
+        cfg.trade_ctrl_mode = static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(trade_ctrl_mode), 0, 2));
+        cfg.gamepad_enabled = (gamepad_enabled == JNI_TRUE);
+        cfg.gamepad_deadzone = static_cast<float>(gamepad_deadzone);
+        cfg.gamepad_sensitivity = static_cast<float>(gamepad_sensitivity);
+    });
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_wse2_android_launcher_R4Native_nativeGetCustomIconButtons(
+    JNIEnv* env, jclass, jint viewport_w, jint viewport_h) {
+    if (viewport_w <= 0 || viewport_h <= 0) {
+        return utf8_to_jstring(env, "");
+    }
+    const auto items = wse::recomp::shim::RecompInputHub::shared().visible_custom_icon_buttons(
+        static_cast<std::uint32_t>(viewport_w), static_cast<std::uint32_t>(viewport_h));
+    if (items.empty()) {
+        return utf8_to_jstring(env, "");
+    }
+    std::string out;
+    char buf[128]{};
+    for (const auto& it : items) {
+        out += it.id;
+        std::snprintf(buf, sizeof(buf), "\t%.1f\t%.1f\t%.1f\t%.3f\n",
+                      static_cast<double>(it.cx), static_cast<double>(it.cy),
+                      static_cast<double>(it.radius), static_cast<double>(it.alpha));
+        out += buf;
+    }
+    return utf8_to_jstring(env, out);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetAudioConfig(

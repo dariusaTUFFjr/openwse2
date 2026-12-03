@@ -105,6 +105,9 @@ object R4Native {
     external fun nativeKeyEvent(dikCode: Int, vkCode: Int, down: Boolean)
 
     @JvmStatic
+    external fun nativeVirtualKeyEvent(dikCode: Int, vkCode: Int, down: Boolean)
+
+    @JvmStatic
     external fun nativeTextInput(utf8: String)
 
     @JvmStatic
@@ -147,6 +150,25 @@ object R4Native {
         gyroEnabled: Boolean,
         showTouch: Boolean
     )
+
+    @JvmStatic
+    external fun nativeSetTouchConfigEx(
+        opacity: Float,
+        buttonScale: Float,
+        lookSensitivity: Float,
+        aimHold: Boolean,
+        gyroEnabled: Boolean,
+        showTouch: Boolean,
+        showButtonLabels: Boolean,
+        reduceMapButtonsToGestures: Boolean,
+        tradeCtrlMode: Int,
+        gamepadEnabled: Boolean,
+        gamepadDeadzone: Float,
+        gamepadSensitivity: Float
+    )
+
+    @JvmStatic
+    external fun nativeGetCustomIconButtons(viewportW: Int, viewportH: Int): String
 
     @JvmStatic
     external fun nativeSetAudioConfig(
