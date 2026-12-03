@@ -54,6 +54,7 @@
 #include "wse/recomp/shim_crt.h"
 #include "wse/recomp/shim_strings.h"
 #include "wse/recomp/teb.h"
+#include "wse/recomp/wait_stats.h"
 
 namespace wse::recomp::shim {
 
@@ -802,6 +803,7 @@ private:
     // Checked on Windows: trailing separator on a file path fails with ERROR_INVALID_NAME (123);
     // incompatible access/dwShareMode against an open handle fails with ERROR_SHARING_VIOLATION (32).
     void create_file(CpuState& s, const std::string& path) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::CreateFile);
         const auto access = static_cast<std::uint32_t>(win64_arg(s, 1));
         const auto share = static_cast<std::uint32_t>(win64_arg(s, 2));
         const auto disposition = static_cast<std::uint32_t>(win64_arg(s, 4));
@@ -910,6 +912,7 @@ private:
 
     // ReadFile(handle, buffer, count, *read, overlapped).
     void read_file(CpuState& s) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::ReadFile);
         std::shared_ptr<OpenFile> f = file_of(s, win64_arg(s, 0));
         if (!f) return win64_return(s, 0);
         const std::uint64_t buf = win64_arg(s, 1);
@@ -937,6 +940,7 @@ private:
 
     // WriteFile(handle, buffer, count, *written, overlapped).
     void write_file(CpuState& s) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::WriteFile);
         std::shared_ptr<OpenFile> f = file_of(s, win64_arg(s, 0));
         if (!f) return win64_return(s, 0);
         const std::uint64_t buf = win64_arg(s, 1);

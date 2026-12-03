@@ -4217,6 +4217,61 @@ void test_r5a_vulkan_d3d9_backend() {
                                     near(rgba[mid], 220, 12) && near(rgba[mid + 1], 40, 12) && near(rgba[mid + 2], 20, 12);
                 expect(tr_green && tr_blue && tr_reused && tr_masked && tr_red,
                        "tracked D3d9DrawState gen fast paths (system): texture swap, PS UBO reuse, pipeline_gen and sampler_gen invalidation");
+
+                // 6. Dynamic VB/IB Lock(DISCARD) rename with warm 1-slot vb0/ib pointer cache (blood particle pattern):
+                //    draw left-half quad, rename dynamic VB/IB via Lock(DISCARD) to right-half quad in the
+                //    same frame, and confirm both halves render with non-collapsed geometry.
+                bk.create_buffer(91, false, static_cast<std::uint32_t>(sizeof(full_white)), true, 100);
+                bk.create_buffer(92, true, static_cast<std::uint32_t>(sizeof(indices)), true, 101);
+                const std::array<QuadVtx, 4> left_quad{{
+                    {-1.0F, -1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 0.0F, -1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 0.0F,  1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F,  1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                }};
+                const std::array<QuadVtx, 4> right_quad{{
+                    { 0.0F, -1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    { 0.0F,  1.0F, 0.0F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                }};
+                void* pvb = bk.lock_buffer(91, 0, sizeof(left_quad), 0x2000U);
+                void* pib = bk.lock_buffer(92, 0, sizeof(indices), 0x2000U);
+                expect(pvb != nullptr && pib != nullptr, "dynamic particle VB/IB (system): initial Lock(DISCARD)");
+                if (pvb != nullptr) {
+                    std::memcpy(pvb, left_quad.data(), sizeof(left_quad));
+                    bk.unlock_buffer(91, 0, sizeof(left_quad), 0x2000U);
+                }
+                if (pib != nullptr) {
+                    std::memcpy(pib, indices.data(), sizeof(indices));
+                    bk.unlock_buffer(92, 0, sizeof(indices), 0x2000U);
+                }
+                tst.streams[0] = {91, 0, sizeof(QuadVtx), 1};
+                tst.indices = 92;
+                tst.textures[0] = 10;  // green on left
+                tst.pipeline_gen = 4U;
+                bk.clear(tst, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);
+
+                // Rename dynamic VB/IB mid-frame via Lock(DISCARD) while last_vb0_buf/last_ib_buf point to 91/92.
+                pvb = bk.lock_buffer(91, 0, sizeof(right_quad), 0x2000U);
+                pib = bk.lock_buffer(92, 0, sizeof(indices), 0x2000U);
+                if (pvb != nullptr) {
+                    std::memcpy(pvb, right_quad.data(), sizeof(right_quad));
+                    bk.unlock_buffer(91, 0, sizeof(right_quad), 0x2000U);
+                }
+                if (pib != nullptr) {
+                    std::memcpy(pib, indices.data(), sizeof(indices));
+                    bk.unlock_buffer(92, 0, sizeof(indices), 0x2000U);
+                }
+                tst.textures[0] = 14;  // red on right
+                bk.draw_indexed(tst, 4, 0, 0, 4, 0, 2);
+                const std::size_t px_left = (32U * 64U + 16U) * 4U;
+                const std::size_t px_right = (32U * 64U + 48U) * 4U;
+                const bool dyn_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                    near(rgba[px_left], 0, 12) && near(rgba[px_left + 1], 220, 12) && near(rgba[px_left + 2], 40, 12) &&
+                                    near(rgba[px_right], 220, 12) && near(rgba[px_right + 1], 40, 12) && near(rgba[px_right + 2], 20, 12);
+                expect(dyn_ok, "dynamic particle VB/IB Lock(DISCARD) rename (system): both left (green) and renamed right (red) quads render");
             }
         }
     }

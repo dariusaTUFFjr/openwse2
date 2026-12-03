@@ -45,6 +45,7 @@
 #include "wse/recomp/screen.h"
 #include "wse/recomp/shim_crt.h"
 #include "wse/recomp/teb.h"
+#include "wse/recomp/wait_stats.h"
 
 namespace wse::recomp::shim {
 
@@ -304,6 +305,7 @@ public:
             win64_return(s, got ? 1 : 0);
         });
         user("GetMessageW", [this](CpuState& s) {
+            const wait_stats::ScopedWait timed(wait_stats::Kind::GetMessage);
             Msg m;
             (void)take(win64_arg(s, 1), static_cast<std::uint32_t>(win64_arg(s, 2)),
                        static_cast<std::uint32_t>(win64_arg(s, 3)), true, true, m);

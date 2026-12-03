@@ -49,6 +49,7 @@
 #include "perf_hint.h"
 #include "saf_jni_util.h"
 #include "wse/recomp/cpu_topology.h"
+#include "wse/recomp/wait_stats.h"
 #include "wse/asset/audio_codecs.h"
 #include "wse/platform/caching_vfs.h"
 #include "wse/platform/mod_controls_detector.h"
@@ -511,6 +512,59 @@ void sample_proc_threads(ThreadCpuSample& state, bool find_busiest) {
         state.busiest_name = std::move(best_name);
         state.busiest_ms = static_cast<double>(best_delta) * ms_per_jiffy;
     }
+}
+
+struct SelfThreadProcStats {
+    bool faults_ok = false;
+    bool ctxt_ok = false;
+    std::uint64_t minflt = 0U;
+    std::uint64_t majflt = 0U;
+    std::uint64_t vcs = 0U;
+    std::uint64_t nvcs = 0U;
+};
+
+SelfThreadProcStats read_self_thread_proc_stats() {
+    SelfThreadProcStats out{};
+#ifdef RUSAGE_THREAD
+    // Single lock-free syscall reading the exact same per-thread fault and context-switch counters
+    // exposed in `/proc/self/task/<tid>/{stat,status}`, without acquiring `mm->mmap_lock` or
+    // allocating on every presented frame.
+    rusage ru{};
+    if (getrusage(RUSAGE_THREAD, &ru) == 0) {
+        out.faults_ok = true;
+        out.ctxt_ok = true;
+        out.minflt = ru.ru_minflt > 0 ? static_cast<std::uint64_t>(ru.ru_minflt) : 0U;
+        out.majflt = ru.ru_majflt > 0 ? static_cast<std::uint64_t>(ru.ru_majflt) : 0U;
+        out.vcs = ru.ru_nvcsw > 0 ? static_cast<std::uint64_t>(ru.ru_nvcsw) : 0U;
+        out.nvcs = ru.ru_nivcsw > 0 ? static_cast<std::uint64_t>(ru.ru_nivcsw) : 0U;
+        return out;
+    }
+#endif
+    const int tid = static_cast<int>(gettid());
+    auto read_proc_file = [](const char* path, std::string& dst) -> bool {
+        FILE* f = std::fopen(path, "r");
+        if (f == nullptr) return false;
+        dst.clear();
+        char chunk[4096];
+        while (dst.size() < 16384U) {
+            const std::size_t n = std::fread(chunk, 1, sizeof(chunk), f);
+            if (n == 0U) break;
+            dst.append(chunk, n);
+        }
+        std::fclose(f);
+        return !dst.empty();
+    };
+    char path[64]{};
+    std::string text;
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+    if (read_proc_file(path, text)) {
+        out.faults_ok = wse::recomp::wait_stats::parse_proc_stat_faults(text, out.minflt, out.majflt);
+    }
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/status", tid);
+    if (read_proc_file(path, text)) {
+        out.ctxt_ok = wse::recomp::wait_stats::parse_proc_status_ctxt_switches(text, out.vcs, out.nvcs);
+    }
+    return out;
 }
 
 struct ThermalProbe {
@@ -1257,10 +1311,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         static std::uint64_t prev_frame_draws = 0U, prev_frame_mip_gens = 0U;
         static std::size_t prev_frame_pip_total = 0U;
         static double prev_frame_present_ms = 0.0;
+        static SelfThreadProcStats prev_frame_proc{};
+        static wse::recomp::wait_stats::Snapshot prev_frame_waits{};
         static auto last_spike_tp = std::chrono::steady_clock::time_point::min();
         const auto cur_ds = bk ? bk->draw_stats() : wse::platform::VulkanD3d9Backend::DrawStats{};
         const auto* cur_shim = g_d3d9_shim.load(std::memory_order_acquire);
         const std::uint64_t cur_shim_ns = cur_shim != nullptr ? cur_shim->shim_ns() : 0U;
+        const SelfThreadProcStats cur_proc = read_self_thread_proc_stats();
+        const wse::recomp::wait_stats::Snapshot cur_waits = wse::recomp::wait_stats::current_thread_snapshot();
         if (frame <= 1U) {
             prev_frame_valid = false;
             sample_proc_threads(proc_threads, false);
@@ -1283,6 +1341,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     const std::size_t d_pip = cur_pip_total >= prev_frame_pip_total ? (cur_pip_total - prev_frame_pip_total) : 0U;
                     const std::uint64_t d_mip =
                         cur_ds.mip_gens >= prev_frame_mip_gens ? (cur_ds.mip_gens - prev_frame_mip_gens) : 0U;
+                    double spike_win_wait_ms = 0.0;
+                    const std::string spike_waits = wse::recomp::wait_stats::format_top_waits(
+                        prev_frame_waits, cur_waits, 1.0, spike_win_wait_ms);
                     std::string sline = "spike: frame=" + std::to_string(frame) +
                                         " wall_ms=" + format_fixed1(frame_wall_ms) +
                                         " cpu_ms=" + format_fixed1(cur_ft.cpu_ms);
@@ -1298,7 +1359,19 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     }
                     sline += " draws=" + std::to_string(d_draws) +
                              " pip_new=" + std::to_string(d_pip) +
-                             " mipgen=" + std::to_string(d_mip) +
+                             " mipgen=" + std::to_string(d_mip);
+                    if (cur_proc.faults_ok && prev_frame_proc.faults_ok) {
+                        const std::uint64_t d_maj = cur_proc.majflt >= prev_frame_proc.majflt ? (cur_proc.majflt - prev_frame_proc.majflt) : 0U;
+                        const std::uint64_t d_min = cur_proc.minflt >= prev_frame_proc.minflt ? (cur_proc.minflt - prev_frame_proc.minflt) : 0U;
+                        sline += " majflt=" + std::to_string(d_maj) + " minflt=" + std::to_string(d_min);
+                    }
+                    if (cur_proc.ctxt_ok && prev_frame_proc.ctxt_ok) {
+                        const std::uint64_t d_vcs = cur_proc.vcs >= prev_frame_proc.vcs ? (cur_proc.vcs - prev_frame_proc.vcs) : 0U;
+                        const std::uint64_t d_nvcs = cur_proc.nvcs >= prev_frame_proc.nvcs ? (cur_proc.nvcs - prev_frame_proc.nvcs) : 0U;
+                        sline += " vcs=" + std::to_string(d_vcs) + " nvcs=" + std::to_string(d_nvcs);
+                    }
+                    sline += " win_wait_ms=" + format_fixed1(spike_win_wait_ms) +
+                             " waits=" + spike_waits +
                              " busiest=" + proc_threads.busiest_name + "(" + format_fixed1(proc_threads.busiest_ms) + "ms)\n";
                     report(sline);
                 }
@@ -1313,6 +1386,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         prev_frame_mip_gens = cur_ds.mip_gens;
         prev_frame_pip_total = cur_pip_total;
         prev_frame_present_ms = cur_ft.last_present_ms;
+        prev_frame_proc = cur_proc;
+        prev_frame_waits = cur_waits;
 
         if (should_log) {
             std::string line = "fps: frame=" + std::to_string(frame) +
@@ -1343,6 +1418,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     static std::uint64_t last_ubo_vs = 0, last_pip_binds = 0, last_vb_binds = 0;
                     static std::uint64_t last_shim_ns = 0, last_draw_ns = 0, last_mip_gens = 0;
                     static double last_proc_ms = -1.0, last_mip_gpu_ms = 0.0;
+                    static SelfThreadProcStats last_self_proc{};
+                    static wse::recomp::wait_stats::Snapshot last_self_waits{};
                     const auto& ds = cur_ds;
                     const std::uint64_t com = cur_shim != nullptr ? cur_shim->com_calls() : 0U;
                     const std::uint64_t shim_ns = cur_shim_ns;
@@ -1352,6 +1429,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                                                : -1.0;
                     if (last_frame != 0U && frame > last_frame) {
                         const std::uint64_t nf = frame - last_frame;
+                        double win_wait_ms_pf = 0.0;
+                        const std::string top_waits = wse::recomp::wait_stats::format_top_waits(
+                            last_self_waits, cur_waits, static_cast<double>(nf), win_wait_ms_pf);
                         line += " draws_pf=" + std::to_string((ds.draws - last_draws) / nf) +
                                 " passes_pf=" + std::to_string((ds.render_passes - last_passes) / nf) +
                                 " com_pf=" + std::to_string((com - last_com) / nf) +
@@ -1369,6 +1449,18 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                         if (proc_ms >= 0.0 && last_proc_ms >= 0.0) {
                             line += " proc_cpu_ms=" + format_fixed1((proc_ms - last_proc_ms) / static_cast<double>(nf));
                         }
+                        if (cur_proc.faults_ok && last_self_proc.faults_ok) {
+                            const std::uint64_t d_maj = cur_proc.majflt >= last_self_proc.majflt ? (cur_proc.majflt - last_self_proc.majflt) : 0U;
+                            const std::uint64_t d_min = cur_proc.minflt >= last_self_proc.minflt ? (cur_proc.minflt - last_self_proc.minflt) : 0U;
+                            line += " majflt=" + std::to_string(d_maj) + " minflt=" + std::to_string(d_min);
+                        }
+                        if (cur_proc.ctxt_ok && last_self_proc.ctxt_ok) {
+                            const std::uint64_t d_vcs = cur_proc.vcs >= last_self_proc.vcs ? (cur_proc.vcs - last_self_proc.vcs) : 0U;
+                            const std::uint64_t d_nvcs = cur_proc.nvcs >= last_self_proc.nvcs ? (cur_proc.nvcs - last_self_proc.nvcs) : 0U;
+                            line += " vcs=" + std::to_string(d_vcs) + " nvcs=" + std::to_string(d_nvcs);
+                        }
+                        line += " win_wait_ms=" + format_fixed1(win_wait_ms_pf) +
+                                " waits=" + top_waits;
                     }
                     last_frame = frame;
                     last_draws = ds.draws;
@@ -1385,6 +1477,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     last_mip_gens = ds.mip_gens;
                     last_mip_gpu_ms = ds.mip_gen_gpu_ms;
                     last_proc_ms = proc_ms;
+                    last_self_proc = cur_proc;
+                    last_self_waits = cur_waits;
                 }
                 if (ft.gpu_ms >= 0.0) {
                     line += " gpu_ms=" + format_fixed1(ft.gpu_ms);

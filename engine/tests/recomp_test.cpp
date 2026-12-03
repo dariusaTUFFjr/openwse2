@@ -53,6 +53,7 @@
 #include "wse/recomp/shim_system.h"
 #include "wse/recomp/shim_time.h"
 #include "wse/recomp/pgo_profile.h"
+#include "wse/recomp/wait_stats.h"
 #include "wse/recomp/shim_user32.h"
 #include "wse/recomp/teb.h"
 #include "wse/recomp/threadpool.h"
@@ -6531,10 +6532,25 @@ void test_d3d9_backend_and_preshader() {
         expect(vs_g0 == 2U && ps_g0 == 1U && pip_g0 == 2U && std::fabs(ds.vs_const.c[20 * 4 + 2] - 0.75F) < 1e-5F,
                "d3d9 effect instance: tracked commit bumps vs_const_gen and pipeline_gen");
 
-        // Writing the exact same vTint value must not dirty or bump vs_const_gen.
+        // Regression test (f8f3180): if another effect or raw SetVertexShaderConstantF clobbers a
+        // register mid-pass and the caller re-sets a <=64B param with the exact same bytes (e.g.,
+        // world-space blood particles re-setting matWorld = Identity or vMaterialColor),
+        // CommitChanges must still repack it into draw_state and bump vs_const_gen.
+        ds.vs_const.c[20 * 4 + 2] = 0.0F;  // simulated mid-pass external clobber
         inst.set_param_bytes(1, tint, 16);
         inst.commit_changes(ds);
-        expect(ds.vs_const_gen == vs_g0, "d3d9 effect instance: unchanged small param skips dirty mark and gen bump");
+        expect(ds.vs_const_gen == vs_g0 + 1U && std::fabs(ds.vs_const.c[20 * 4 + 2] - 0.75F) < 1e-5F,
+               "d3d9 effect instance: re-setting unchanged small param restores clobbered register on CommitChanges");
+        const std::uint64_t vs_g1 = ds.vs_const_gen;
+
+        // Interleaved second effect changing ds.vs and clobbering ds.vs_const mid-pass: CommitChanges
+        // on the first effect must restore ds.vs AND repack all stage constants even without dirty params.
+        ds.vs = 9999U;
+        ds.vs_const.c[20 * 4 + 2] = -9.0F;
+        inst.commit_changes(ds);
+        expect(ds.vs != 9999U && ds.vs_const_gen == vs_g1 + 1U && std::fabs(ds.vs_const.c[20 * 4 + 2] - 0.75F) < 1e-5F,
+               "d3d9 effect instance: CommitChanges after external shader swap repacks full stage constants");
+        const std::uint64_t vs_g2 = ds.vs_const_gen;
 
         // Partial update of bone 1 only via set_matrix_transpose at offset 64: bone 0 sentinel stays untouched!
         ds.vs_const.c[0] = 777.0F;
@@ -6546,7 +6562,7 @@ void test_d3d9_backend_and_preshader() {
         const bool bone1_packed = std::fabs(ds.vs_const.c[28] - 3.0F) < 1e-5F &&
                                   std::fabs(ds.vs_const.c[29] - 4.0F) < 1e-5F &&
                                   std::fabs(ds.vs_const.c[30] - 5.0F) < 1e-5F;
-        expect(bone0_untouched && bone1_packed && ds.vs_const_gen == vs_g0 + 1U && ds.ps_const_gen == ps_g0,
+        expect(bone0_untouched && bone1_packed && ds.vs_const_gen == vs_g2 + 1U && ds.ps_const_gen == ps_g0,
                "d3d9 effect instance: dirty-range set_matrix_transpose packs only touched bone element");
 
         // Partial update of bones 2 and 3 together via set_matrix_transpose(count=2, offset=128).
@@ -6558,7 +6574,7 @@ void test_d3d9_backend_and_preshader() {
         expect(std::fabs(ds.vs_const.c[0] - 777.0F) < 1e-5F &&
                    std::fabs(ds.vs_const.c[11 * 4] - 11.0F) < 1e-5F &&
                    std::fabs(ds.vs_const.c[15 * 4] - 22.0F) < 1e-5F &&
-                   ds.vs_const_gen == vs_g0 + 2U,
+                   ds.vs_const_gen == vs_g2 + 2U,
                "d3d9 effect instance: dirty-range set_matrix_transpose array packs elements [2,4)");
     }
 
@@ -7939,6 +7955,71 @@ int run_recomp_suite(const char* fixture_path) {
         std::memcpy(&ret_word, reinterpret_cast<const void*>(rsp), 8);
         expect(ok && (rsp % 16) == 8 && ret_word == GuestStack::kReturnSentinel,
                "GuestStack: whole usable range is writable and prepare sets aligned sentinel");
+    }
+    // Presenting-thread Win32 wait telemetry (`wait_stats.h`) & Linux `/proc` parsers.
+    {
+        namespace ws = wse::recomp::wait_stats;
+        ws::reset_current_thread();
+        const ws::Snapshot s0 = ws::current_thread_snapshot();
+        double tot0 = -1.0;
+        expect(ws::format_top_waits(s0, s0, 1.0, tot0) == "none" && tot0 == 0.0,
+               "wait_stats: empty delta formats as none");
+
+        // Synthetic snapshot ordering: verify top-3 descending by elapsed time + divisor averaging.
+        ws::Snapshot prev{}, cur{};
+        cur[static_cast<std::size_t>(ws::Kind::ReadFile)] = {1'000'000ULL, 10U};
+        cur[static_cast<std::size_t>(ws::Kind::Sleep)] = {20'000'000ULL, 4U};
+        cur[static_cast<std::size_t>(ws::Kind::WaitForSingleObject)] = {50'000'000ULL, 2U};
+        cur[static_cast<std::size_t>(ws::Kind::EnterCriticalSection)] = {5'000'000ULL, 8U};
+        double tot_ms = 0.0;
+        const std::string top3 = ws::format_top_waits(prev, cur, 2.0, tot_ms);
+        expect(top3.find("WaitForSingleObject(") == 0U &&
+                   top3.find("Sleep(") != std::string::npos &&
+                   top3.find("EnterCriticalSection(") != std::string::npos &&
+                   top3.find("ReadFile(") == std::string::npos &&
+                   tot_ms > 0.0,
+               "wait_stats: format_top_waits picks top 3 by duration in descending order");
+
+        // Live ScopedWait on current thread accumulates into thread-local table (isolated from worker thread).
+        const ws::Snapshot before = ws::current_thread_snapshot();
+        {
+            const ws::ScopedWait w(ws::Kind::Sleep);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::thread worker([] {
+            const ws::ScopedWait w(ws::Kind::ReadFile);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+        worker.join();
+        const ws::Snapshot after = ws::current_thread_snapshot();
+        expect(after[static_cast<std::size_t>(ws::Kind::Sleep)].calls ==
+                       before[static_cast<std::size_t>(ws::Kind::Sleep)].calls + 1U &&
+                   after[static_cast<std::size_t>(ws::Kind::Sleep)].ticks >
+                       before[static_cast<std::size_t>(ws::Kind::Sleep)].ticks &&
+                   after[static_cast<std::size_t>(ws::Kind::ReadFile)].calls ==
+                       before[static_cast<std::size_t>(ws::Kind::ReadFile)].calls,
+               "wait_stats: ScopedWait tracks calling thread only");
+
+        // `/proc/self/task/<tid>/stat` minflt (10) and majflt (12), even with parens/spaces in comm.
+        std::uint64_t minf = 0, majf = 0;
+        const char* sample_stat =
+            "12345 (Render (main) 1) R 1 2 3 0 -1 4194304 98765 111 432 22 100 50 0 0 20 0 1 0 999\n";
+        expect(ws::parse_proc_stat_faults(sample_stat, minf, majf) && minf == 98765U && majf == 432U,
+               "wait_stats: parse_proc_stat_faults extracts minflt and majflt past nested comm parens");
+        expect(!ws::parse_proc_stat_faults("12345 (short) R 1 2 3\n", minf, majf),
+               "wait_stats: parse_proc_stat_faults rejects truncated stat line");
+
+        // `/proc/self/task/<tid>/status` voluntary / nonvoluntary context switches.
+        std::uint64_t vcs = 0, nvcs = 0;
+        const char* sample_status =
+            "Name:\tRenderThread\n"
+            "State:\tR (running)\n"
+            "voluntary_ctxt_switches:\t123456\n"
+            "nonvoluntary_ctxt_switches:\t7890\n";
+        expect(ws::parse_proc_status_ctxt_switches(sample_status, vcs, nvcs) && vcs == 123456U && nvcs == 7890U,
+               "wait_stats: parse_proc_status_ctxt_switches extracts voluntary and nonvoluntary counts");
+        expect(!ws::parse_proc_status_ctxt_switches("voluntary_ctxt_switches:\t5\n", vcs, nvcs),
+               "wait_stats: parse_proc_status_ctxt_switches rejects missing nonvoluntary line");
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

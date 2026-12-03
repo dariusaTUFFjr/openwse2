@@ -654,12 +654,13 @@ struct D3d9EffectInstance {
         if (offset >= v.size()) return;
         const std::size_t count = std::min(n, v.size() - offset);
         if (count != 0) {
-            // Skip dirtying when a small parameter (scalar/vector/matrix) is rewritten with the
-            // exact same bytes (avoids re-running preshaders and re-uploading PS UBOs on repeated
-            // material state; assumes raw Set*ShaderConstant* does not overwrite registers mid-pass).
-            if (count <= 64U && std::memcmp(v.data() + offset, src, count) == 0) return;
+            // Always mark dirty even if the bytes match `values[pi]`: another effect or raw
+            // Set*ShaderConstant* may have overwritten the register mid-pass, so CommitChanges
+            // must still repack explicitly set parameters (matching D3DX9 / ae46145).
             std::memcpy(v.data() + offset, src, count);
             mark_dirty(idx, offset, offset + count);
+        } else if (!v.empty()) {
+            mark_dirty(idx, 0U, v.size());
         }
         if (idx < param_gen.size()) param_gen[idx] = ++gen;
     }
@@ -667,10 +668,15 @@ struct D3d9EffectInstance {
     // Transposes `matrix_count` 4x4 float matrices directly into `values[pi]` at `offset`,
     // avoiding intermediate scratch buffers.
     void set_matrix_transpose(int pi, const void* src, std::size_t matrix_count, std::size_t offset = 0) {
-        if (pi < 0 || static_cast<std::size_t>(pi) >= values.size() || src == nullptr || matrix_count == 0) return;
+        if (pi < 0 || static_cast<std::size_t>(pi) >= values.size() || src == nullptr) return;
         const auto idx = static_cast<std::size_t>(pi);
         std::vector<std::uint8_t>& v = values[idx];
         if (offset >= v.size()) return;
+        if (matrix_count == 0) {
+            if (!v.empty()) mark_dirty(idx, 0U, v.size());
+            if (idx < param_gen.size()) param_gen[idx] = ++gen;
+            return;
+        }
         const std::size_t avail = v.size() - offset;
         const std::size_t total = (matrix_count > avail / 64U) ? avail : (matrix_count * 64U);
         const std::size_t full_mats = total / 64U;
@@ -716,13 +722,17 @@ struct D3d9EffectInstance {
     void commit_impl(D3d9DrawState& draw_state, bool changed_only) {
         if (!in_pass || current_tech >= compiled.size() || current_pass >= compiled[current_tech].size()) return;
         const PassCompiled& pass = compiled[current_tech][current_pass];
+        bool vs_restored = false;
+        bool ps_restored = false;
         if (pass.vs.shader_id != 0 && draw_state.vs != pass.vs.shader_id) {
             draw_state.vs = pass.vs.shader_id;
             if (draw_state.pipeline_gen != 0U) ++draw_state.pipeline_gen;
+            vs_restored = true;
         }
         if (pass.ps.shader_id != 0 && draw_state.ps != pass.ps.shader_id) {
             draw_state.ps = pass.ps.shader_id;
             if (draw_state.pipeline_gen != 0U) ++draw_state.pipeline_gen;
+            ps_restored = true;
         }
 
         auto pack_entry_range = [&](const d3d9sh::CtabEntry& e, int pi, D3d9StageConstants& sc,
@@ -769,12 +779,13 @@ struct D3d9EffectInstance {
             return wrote;
         };
 
-        auto apply_stage = [&](const PassShader& sh, D3d9StageConstants& sc, bool is_vs) {
+        auto apply_stage = [&](const PassShader& sh, D3d9StageConstants& sc, bool is_vs, bool force_full) {
             if (sh.shader_id == 0) return;
+            const bool full_stage = !changed_only || force_full;
             bool consts_written = false;
             bool samplers_changed = false;
 
-            if (!changed_only) {
+            if (full_stage) {
                 consts_written = bind_full_ctab(sh.ctab, sh.params, sc);
             } else if (!dirty_list.empty()) {
                 if (!sh.has_dup_param) {
@@ -813,7 +824,7 @@ struct D3d9EffectInstance {
             }
 
             if (!sh.preshader.empty()) {
-                bool rerun = !changed_only;
+                bool rerun = full_stage;
                 if (!rerun) {
                     for (int pi : dirty_list) {
                         const auto idx = static_cast<std::size_t>(pi);
@@ -843,8 +854,8 @@ struct D3d9EffectInstance {
             if (samplers_changed && draw_state.sampler_gen != 0U) ++draw_state.sampler_gen;
         };
 
-        apply_stage(pass.vs, draw_state.vs_const, true);
-        apply_stage(pass.ps, draw_state.ps_const, false);
+        apply_stage(pass.vs, draw_state.vs_const, true, vs_restored);
+        apply_stage(pass.ps, draw_state.ps_const, false, ps_restored);
         for (int pi : dirty_list) {
             const auto idx = static_cast<std::size_t>(pi);
             dirty_lo[idx] = ~static_cast<std::size_t>(0);

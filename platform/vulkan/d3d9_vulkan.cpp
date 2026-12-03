@@ -1075,6 +1075,7 @@ struct VulkanD3d9Backend::Impl {
         MemAlloc mem{};
         VkDeviceSize cap = 0;
         VkDeviceSize cursor = 0;
+        VkDeviceSize flushed = 0;  // ubo_ring: end offset already flushed to GPU memory
         std::uint32_t quiet = 0;  // staging: frames in a row that used under a quarter of `cap`
     };
     RingBuf ubo_ring{};
@@ -1347,7 +1348,6 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t last_ps_const_gen = 0U;
     float last_vs_pf[4]{};
     float last_ps_pf[4]{};
-    bool ubo_ring_dirty = false;
     StageUboData last_vs_ubo{};
     StageUboData last_ps_ubo{};
     VkDeviceSize last_vs_off = 0U;
@@ -2818,7 +2818,6 @@ struct VulkanD3d9Backend::Impl {
 #endif
             save_pipeline_cache();
             stash_slot();
-            ubo_ring_dirty = false;
             for (FrameSlot& s : slots) {
                 for (RetiredBuf& rb : s.retired) free_retired_one(rb);
                 s.retired.clear();
@@ -2971,6 +2970,7 @@ struct VulkanD3d9Backend::Impl {
         alloc.free(r.mem);
         r.cap = 0;
         r.cursor = 0;
+        r.flushed = 0;
         r.quiet = 0;
     }
 
@@ -3060,11 +3060,11 @@ struct VulkanD3d9Backend::Impl {
             cbs[n++] = frame_cmd;
         }
         if (n == 0U && wait_sem == VK_NULL_HANDLE && signal_sem == VK_NULL_HANDLE) return true;
-        if (ubo_ring_dirty && ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > 0U) {
-            alloc.flush(ubo_ring.mem, 0U, ubo_ring.cursor);
-            ubo_ring_dirty = false;
-        }
         if (frame_in_flight) wait_current_slot();  // a mid-frame flush may have left it pending
+        if (ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > ubo_ring.flushed) {
+            alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
+            ubo_ring.flushed = ubo_ring.cursor;
+        }
         if (vk.reset_fences(h.device, 1U, &frame_fence) != VK_SUCCESS) return false;
         VkSubmitInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -3158,6 +3158,7 @@ struct VulkanD3d9Backend::Impl {
             s.pass_ts_n = 0U;
         }
         ubo_ring.cursor = 0U;
+        ubo_ring.flushed = 0U;
         dyn_geom_ring.cursor = 0U;
         // A staging ring a loading burst grew (doubling up to 64 MiB per slot, 128 MiB in all)
         // was kept for the rest of the run. Once this slot's frames used under a quarter of it
@@ -4706,9 +4707,9 @@ void main() {
     bool alloc_single_ubo(VkDeviceSize& out_off) {
         if (ubo_ring.cursor + ubo_stride > ubo_ring.cap) {
             flush_pending_draw();
-            if (ubo_ring_dirty && ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > 0U) {
-                alloc.flush(ubo_ring.mem, 0U, ubo_ring.cursor);
-                ubo_ring_dirty = false;
+            if (ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > ubo_ring.flushed) {
+                alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
+                ubo_ring.flushed = ubo_ring.cursor;
             }
             const VkDeviceSize new_cap = std::max(ubo_ring.cap * 2U, align_up(ubo_stride * 2U, 1024ULL * 1024ULL));
             RingBuf next{};
@@ -4737,9 +4738,9 @@ void main() {
         const VkDeviceSize need = ubo_stride * 2U;
         if (ubo_ring.cursor + need > ubo_ring.cap) {
             flush_pending_draw();
-            if (ubo_ring_dirty && ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > 0U) {
-                alloc.flush(ubo_ring.mem, 0U, ubo_ring.cursor);
-                ubo_ring_dirty = false;
+            if (ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > ubo_ring.flushed) {
+                alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
+                ubo_ring.flushed = ubo_ring.cursor;
             }
             const VkDeviceSize new_cap = std::max(ubo_ring.cap * 2U, align_up(need, 1024ULL * 1024ULL));
             RingBuf next{};
@@ -6778,7 +6779,6 @@ void main() {
             if (vs.info.uses_int_c) std::memcpy(dst + offsetof(StageUboData, i), st.vs_const.i.data(), sizeof(last_vs_ubo.i));
             if (vs.info.uses_bool_c) std::memcpy(dst + offsetof(StageUboData, b), st.vs_const.b.data(), sizeof(last_vs_ubo.b));
             std::memcpy(dst + offsetof(StageUboData, posfix), vs_pf, sizeof(vs_pf));
-            ubo_ring_dirty = true;
             if (st.vs_const_gen != 0U) {
                 last_vs_const_gen = st.vs_const_gen;
                 std::memcpy(last_vs_pf, vs_pf, sizeof(vs_pf));
@@ -6804,7 +6804,6 @@ void main() {
             if (ps.info.uses_int_c) std::memcpy(dst + offsetof(StageUboData, i), st.ps_const.i.data(), sizeof(last_ps_ubo.i));
             if (ps.info.uses_bool_c) std::memcpy(dst + offsetof(StageUboData, b), st.ps_const.b.data(), sizeof(last_ps_ubo.b));
             std::memcpy(dst + offsetof(StageUboData, posfix), ps_pf, sizeof(ps_pf));
-            ubo_ring_dirty = true;
             if (st.ps_const_gen != 0U) {
                 last_ps_const_gen = st.ps_const_gen;
                 std::memcpy(last_ps_pf, ps_pf, sizeof(ps_pf));

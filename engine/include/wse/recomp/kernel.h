@@ -39,6 +39,7 @@
 #include "wse/recomp/r0_inputs.h"
 #include "wse/recomp/runtime.h"
 #include "wse/recomp/teb.h"
+#include "wse/recomp/wait_stats.h"
 
 namespace wse::recomp::kernel {
 
@@ -148,6 +149,7 @@ public:
         bind("SignalObjectAndWait", [this](CpuState& s) { signal_and_wait(s); });
         bind("Sleep", [this](CpuState& s) { sleep(s); });
         bind("SwitchToThread", [this](CpuState& s) {
+            const wait_stats::ScopedWait timed(wait_stats::Kind::SwitchToThread);
             std::this_thread::yield();
             if (!exiting(s)) win64_return(s, 1);
         });
@@ -489,6 +491,7 @@ public:
 private:
 
     void wait_shim(CpuState& s) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::WaitForSingleObject);
         std::uint32_t r = 0;
         if (wait(s, win64_arg(s, 0), static_cast<std::uint32_t>(win64_arg(s, 1)), r)) {
             win64_return(s, r);
@@ -515,6 +518,7 @@ private:
     }
 
     void signal_and_wait(CpuState& s) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::WaitForSingleObject);
         {
             std::lock_guard<std::mutex> lock(m_);
             std::shared_ptr<Object> o = resolve_locked(s, win64_arg(s, 0));
@@ -532,6 +536,7 @@ private:
     }
 
     void sleep(CpuState& s) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::Sleep);
         const auto ms = static_cast<std::uint32_t>(win64_arg(s, 0));
         teb::GuestThread* me = teb::current(s);
         if (ms == 0) {
@@ -760,7 +765,10 @@ private:
         if (c->owner.load() == tid) {
             ++c->recursion;
         } else {
-            c->m.lock();
+            {
+                const wait_stats::ScopedWait timed(wait_stats::Kind::EnterCriticalSection);
+                c->m.lock();
+            }
             c->owner = tid;
             c->recursion = 1;
         }
@@ -860,6 +868,7 @@ private:
         cs_mirror(cs, *c);
         bool woke = true;
         {
+            const wait_stats::ScopedWait timed(wait_stats::Kind::SleepConditionVariableCS);
             std::unique_lock<std::mutex> lk(c->m, std::adopt_lock);
             if (ms == kInfinite) {
                 v->cv.wait(lk);

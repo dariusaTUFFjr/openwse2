@@ -33,6 +33,7 @@
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/runtime.h"
 #include "wse/recomp/teb.h"
+#include "wse/recomp/wait_stats.h"
 
 namespace wse::recomp::threadpool {
 
@@ -295,6 +296,7 @@ private:
 
     // WaitForThreadpool*Callbacks(object, cancelPending).
     void wait_callbacks(CpuState& s) {
+        const wait_stats::ScopedWait timed(wait_stats::Kind::WaitForThreadpool);
         const bool cancel = (win64_arg(s, 1) & 0xFFFFFFFF) != 0;
         std::unique_lock<std::mutex> lock(kernel_.mutex());
         std::shared_ptr<Item> it = find_locked(win64_arg(s, 0));
