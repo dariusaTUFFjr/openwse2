@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -443,6 +444,19 @@ std::string format_fixed2(double v) {
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%.2f", v);
     return std::string(buf);
+}
+
+char core_speed_tag(int cpu) {
+    if (cpu < 0) return '?';
+    const auto& topo = wse::recomp::cpu::topology();
+    const auto u = static_cast<unsigned>(cpu);
+    for (unsigned c : topo.fast) {
+        if (c == u) return 'F';
+    }
+    for (unsigned c : topo.slow) {
+        if (c == u) return 'S';
+    }
+    return '?';
 }
 
 // Per-thread CPU time tracker from `/proc/self/task/<tid>/stat` for stutter spike attribution.
@@ -1313,14 +1327,25 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         static double prev_frame_present_ms = 0.0;
         static SelfThreadProcStats prev_frame_proc{};
         static wse::recomp::wait_stats::Snapshot prev_frame_waits{};
+        static wse::recomp::wait_stats::WaitDetail interval_max_wait{};
         static auto last_spike_tp = std::chrono::steady_clock::time_point::min();
         const auto cur_ds = bk ? bk->draw_stats() : wse::platform::VulkanD3d9Backend::DrawStats{};
         const auto* cur_shim = g_d3d9_shim.load(std::memory_order_acquire);
         const std::uint64_t cur_shim_ns = cur_shim != nullptr ? cur_shim->shim_ns() : 0U;
         const SelfThreadProcStats cur_proc = read_self_thread_proc_stats();
         const wse::recomp::wait_stats::Snapshot cur_waits = wse::recomp::wait_stats::current_thread_snapshot();
+        std::optional<wse::recomp::wait_stats::FrameWaits> cur_frame_waits;
+        if (wse::recomp::wait_stats::has_frame_waits()) {
+            cur_frame_waits = wse::recomp::wait_stats::take_frame_waits();
+            for (std::size_t wi = 0; wi < cur_frame_waits->count; ++wi) {
+                if (cur_frame_waits->items[wi].wait_ns > interval_max_wait.wait_ns) {
+                    interval_max_wait = cur_frame_waits->items[wi];
+                }
+            }
+        }
         if (frame <= 1U) {
             prev_frame_valid = false;
+            interval_max_wait = {};
             sample_proc_threads(proc_threads, false);
         } else {
             if (prev_frame_valid && frame > 5U && frame_wall_ms > 60.0) {
@@ -1344,6 +1369,29 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     double spike_win_wait_ms = 0.0;
                     const std::string spike_waits = wse::recomp::wait_stats::format_top_waits(
                         prev_frame_waits, cur_waits, 1.0, spike_win_wait_ms);
+                    const auto& self_meta = wse::recomp::wait_stats::current_thread_meta();
+                    const int self_cpu = wse::recomp::wait_stats::current_cpu_core();
+                    int self_nice = 0;
+                    const bool self_nice_ok = wse::recomp::wait_stats::current_thread_nice(self_nice);
+                    std::uint64_t self_aff = 0U;
+                    const bool self_aff_ok = wse::recomp::wait_stats::current_thread_affinity_mask(self_aff);
+                    char self_cpu_buf[24]{};
+                    if (self_cpu < 0) {
+                        std::snprintf(self_cpu_buf, sizeof(self_cpu_buf), "?");
+                    } else {
+                        std::snprintf(self_cpu_buf, sizeof(self_cpu_buf), "%d(%c)", self_cpu, core_speed_tag(self_cpu));
+                    }
+                    char self_aff_buf[24]{};
+                    if (self_aff_ok) {
+                        std::snprintf(self_aff_buf, sizeof(self_aff_buf), "0x%llx",
+                                      static_cast<unsigned long long>(self_aff));
+                    } else {
+                        std::snprintf(self_aff_buf, sizeof(self_aff_buf), "?");
+                    }
+                    char self_buf[128]{};
+                    std::snprintf(self_buf, sizeof(self_buf), "%s(tid=%ld,cpu=%s,nice=%s,aff=%s)",
+                                  self_meta.name[0] != '\0' ? self_meta.name : "main", self_meta.host_tid, self_cpu_buf,
+                                  self_nice_ok ? std::to_string(self_nice).c_str() : "?", self_aff_buf);
                     std::string sline = "spike: frame=" + std::to_string(frame) +
                                         " wall_ms=" + format_fixed1(frame_wall_ms) +
                                         " cpu_ms=" + format_fixed1(cur_ft.cpu_ms);
@@ -1372,7 +1420,20 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     }
                     sline += " win_wait_ms=" + format_fixed1(spike_win_wait_ms) +
                              " waits=" + spike_waits +
+                             " self=" + std::string(self_buf) +
                              " busiest=" + proc_threads.busiest_name + "(" + format_fixed1(proc_threads.busiest_ms) + "ms)\n";
+                    if (cur_frame_waits && cur_frame_waits->count > 0U) {
+                        auto sorted = cur_frame_waits->items;
+                        std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(cur_frame_waits->count),
+                                  [](const wse::recomp::wait_stats::WaitDetail& a,
+                                     const wse::recomp::wait_stats::WaitDetail& b) { return a.wait_ns > b.wait_ns; });
+                        const std::size_t nshow = std::min<std::size_t>(cur_frame_waits->count, 5U);
+                        for (std::size_t wi = 0; wi < nshow; ++wi) {
+                            sline += "spike_wait: frame=" + std::to_string(frame) + " #" + std::to_string(wi + 1U) +
+                                     "/" + std::to_string(cur_frame_waits->total_recorded) + " " +
+                                     wse::recomp::wait_stats::format_wait_detail(sorted[wi], &core_speed_tag) + "\n";
+                        }
+                    }
                     report(sline);
                 }
             } else if (should_hud) {
@@ -1543,6 +1604,11 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 load += " game_cpu=" + format_fixed1(game_cpu) + "s app_cpu=" + format_fixed1(app_cpu) + "s\n";
                 line += load;
             }
+            if (interval_max_wait.wait_ns >= 1'000'000ULL) {
+                line += "fps_wait: frame=" + std::to_string(frame) + " " +
+                        wse::recomp::wait_stats::format_wait_detail(interval_max_wait, &core_speed_tag) + "\n";
+            }
+            interval_max_wait = {};
             report(line);
         }
         poll_guest_scene_and_cheats();

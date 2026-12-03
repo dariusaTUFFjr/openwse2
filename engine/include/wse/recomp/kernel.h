@@ -64,6 +64,14 @@ inline constexpr std::size_t debug_info = 0, lock_count = 8, recursion = 12, own
 
 // `file` and `mapping` objects are created by `shim_files.h` (their state is in `payload`).
 enum class Kind { thread, event, mutex, semaphore, process, file, mapping };
+static_assert(static_cast<std::uint8_t>(Kind::thread) == 0U &&
+                  static_cast<std::uint8_t>(Kind::event) == 1U &&
+                  static_cast<std::uint8_t>(Kind::mutex) == 2U &&
+                  static_cast<std::uint8_t>(Kind::semaphore) == 3U &&
+                  static_cast<std::uint8_t>(Kind::process) == 4U &&
+                  static_cast<std::uint8_t>(Kind::file) == 5U &&
+                  static_cast<std::uint8_t>(Kind::mapping) == 6U,
+              "kernel::Kind ordinals must match wait_stats::format_wait_detail");
 
 struct Object {
     Kind kind = Kind::event;
@@ -93,6 +101,30 @@ struct Object {
     // The threads waiting on this object alone (`Kernel::wait_object`). A signal wakes these,
     // not every waiting thread of the process.
     std::condition_variable cv;
+
+    // WaitForSingleObject attribution (protected by `Kernel::m_`).
+    std::uint64_t create_rip = 0;
+    std::uint64_t creator_start = 0;
+    long creator_host_tid = 0;
+    char creator_name[24]{};
+    std::uint64_t thread_start = 0;
+    std::uint32_t active_waiters = 0;
+
+    std::uint64_t last_sig_seq = 0;
+    std::uint64_t last_sig_rip = 0;
+    std::uint64_t last_sig_start = 0;
+    long last_sig_host_tid = 0;
+    char last_sig_name[24]{};
+    std::uint64_t last_sig_work_wall_ns = 0;
+    std::uint64_t last_sig_work_cpu_ns = 0;
+    bool last_sig_work_cpu_ok = false;
+    bool last_sig_work_from_wake = false;
+    int last_sig_cpu = -1;
+    int last_sig_nice = 0;
+    bool last_sig_nice_ok = false;
+    std::int32_t last_sig_win_prio = 0;
+    std::uint64_t last_sig_aff = 0;
+    bool last_sig_aff_ok = false;
 };
 
 namespace detail {
@@ -259,6 +291,18 @@ public:
         return o && o->kind == kind ? o : nullptr;
     }
 
+    static std::uint64_t guest_ret_addr(const CpuState* s) noexcept {
+        if (s == nullptr || s->gpr[4] == 0) return 0;
+        return detail::get<std::uint64_t>(s->gpr[4]);
+    }
+    static void record_creator(Object& o, const CpuState& s) noexcept {
+        const auto& tm = wait_stats::current_thread_meta();
+        o.create_rip = guest_ret_addr(&s);
+        o.creator_start = tm.guest_start;
+        o.creator_host_tid = tm.host_tid;
+        std::memcpy(o.creator_name, tm.name, sizeof(o.creator_name));
+    }
+
     // SetEvent from host code (`threadpool.h` UnregisterWaitEx); false when `h` is not an event.
     bool signal_event(const CpuState& s, std::uint64_t h) {
         std::lock_guard<std::mutex> lock(m_);
@@ -267,6 +311,7 @@ public:
             return false;
         }
         o->signaled = true;
+        record_signal_locked(*o, &s, tid_of(s));
         wake_locked(*o);
         return true;
     }
@@ -295,9 +340,11 @@ public:
                 o->owner = 0;
                 o->recursion = 0;
                 o->abandoned = true;
+                record_signal_locked(*o, nullptr, t.tid);
                 o->cv.notify_all();
             }
         }
+        record_signal_locked(t, nullptr, t.tid);
         threads_.erase(t.tid);
         wake_locked(t);
     }
@@ -402,8 +449,9 @@ private:
     }
 
     // The wait core: returns the WAIT_* result, or nothing when the thread's exit began.
-    bool wait(CpuState& s, std::uint64_t h, std::uint32_t ms, std::uint32_t& result) {
-        return wait_object(s, h, ms, nullptr, result) != WaitEnd::exiting;
+    bool wait(CpuState& s, std::uint64_t h, std::uint32_t ms, std::uint32_t& result, bool record_detail = false,
+              std::uint64_t start_ticks = 0U) {
+        return wait_object(s, h, ms, nullptr, result, record_detail, start_ticks) != WaitEnd::exiting;
     }
 
 public:
@@ -412,7 +460,15 @@ public:
     // whoever makes it true notifies `changed()`) ends the wait early (`stopped`, nothing
     // acquired); `exiting` means `s`'s thread was marked by TerminateThread and its exit began.
     WaitEnd wait_object(CpuState& s, std::uint64_t h, std::uint32_t ms, const std::function<bool()>* stop,
-                        std::uint32_t& result) {
+                        std::uint32_t& result, bool record_detail = false, std::uint64_t start_ticks = 0U) {
+        const std::uint64_t t0 =
+            record_detail ? (start_ticks != 0U ? start_ticks : wait_stats::clock_ticks()) : 0U;
+        struct WakeMarker {
+            bool blocked = false;
+            ~WakeMarker() {
+                if (blocked) wait_stats::mark_thread_woke();
+            }
+        } wake_marker;
         std::unique_lock<std::mutex> lock(m_);
         std::shared_ptr<Object> o = resolve_locked(s, h);
         if (!o) {
@@ -421,9 +477,50 @@ public:
             result = kWaitFailed;
             return WaitEnd::done;
         }
+        const std::uint64_t sig_seq_before = o->last_sig_seq;
         const std::uint32_t tid = tid_of(s);
         teb::GuestThread* me = teb::current(s);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        auto fill_detail = [&]() noexcept {
+            if (!record_detail) return;
+            const std::uint64_t t1 = wait_stats::clock_ticks();
+            const std::uint64_t dt = t1 >= t0 ? (t1 - t0) : 0U;
+            const std::uint64_t wait_ns = wait_stats::ticks_to_ns(dt);
+            if (wait_ns < wait_stats::kRecordWaitMinNs) return;
+            wait_stats::WaitDetail d{};
+            d.handle = h;
+            d.wait_ns = wait_ns;
+            d.timeout_ms = ms;
+            d.wait_result = result;
+            d.wait_rip = guest_ret_addr(&s);
+            d.obj_kind = static_cast<std::uint8_t>(o->kind);
+            d.manual_reset = o->manual;
+            d.blocked = wake_marker.blocked;
+            d.create_rip = o->create_rip;
+            d.creator_start = o->creator_start;
+            d.creator_host_tid = o->creator_host_tid;
+            std::memcpy(d.creator_name, o->creator_name, sizeof(d.creator_name));
+            d.target_thread_start = o->thread_start;
+            if ((result == kWaitObject0 || result == kWaitAbandoned) && o->last_sig_seq != 0U) {
+                d.has_sig = true;
+                d.sig_new = (o->last_sig_seq != sig_seq_before);
+                d.sig_rip = o->last_sig_rip;
+                d.sig_start = o->last_sig_start;
+                d.sig_host_tid = o->last_sig_host_tid;
+                std::memcpy(d.sig_name, o->last_sig_name, sizeof(d.sig_name));
+                d.sig_work_wall_ns = o->last_sig_work_wall_ns;
+                d.sig_work_cpu_ns = o->last_sig_work_cpu_ns;
+                d.sig_work_cpu_ok = o->last_sig_work_cpu_ok;
+                d.sig_work_from_wake = o->last_sig_work_from_wake;
+                d.sig_cpu = o->last_sig_cpu;
+                d.sig_nice = o->last_sig_nice;
+                d.sig_nice_ok = o->last_sig_nice_ok;
+                d.sig_win_prio = o->last_sig_win_prio;
+                d.sig_aff = o->last_sig_aff;
+                d.sig_aff_ok = o->last_sig_aff_ok;
+            }
+            wait_stats::record_wait_detail(d);
+        };
         // Without a stop condition the wait is on the object's own condition variable, which only
         // its signals (and TerminateThread) wake. It used to be the one process-wide variable that
         // every signal of any object woke: each SetEvent woke every waiting thread to look again
@@ -452,6 +549,7 @@ public:
                 return WaitEnd::stopped;
             }
             if (try_acquire(*o, tid, result)) {
+                fill_detail();
                 return WaitEnd::done;
             }
             if (me != nullptr && me->terminate_requested) {
@@ -461,28 +559,39 @@ public:
             }
             if (ms == 0) {
                 result = kWaitTimeout;
+                fill_detail();
                 return WaitEnd::done;
             }
             bool timed_out = false;
-            if (own) {
-                if (ms == kInfinite) {
-                    o->cv.wait(lock);
+            wake_marker.blocked = true;
+            {
+                struct ActiveWaiter {
+                    Object& obj;
+                    explicit ActiveWaiter(Object& oo) noexcept : obj(oo) { ++obj.active_waiters; }
+                    ~ActiveWaiter() { --obj.active_waiters; }
+                } active_waiter(*o);
+                if (own) {
+                    if (ms == kInfinite) {
+                        o->cv.wait(lock);
+                    } else {
+                        timed_out = o->cv.wait_until(lock, deadline) == std::cv_status::timeout;
+                    }
+                } else if (ms == kInfinite) {
+                    wait_changed(lock);
                 } else {
-                    timed_out = o->cv.wait_until(lock, deadline) == std::cv_status::timeout;
+                    timed_out = !wait_changed_until(lock, deadline);
                 }
-            } else if (ms == kInfinite) {
-                wait_changed(lock);
-            } else {
-                timed_out = !wait_changed_until(lock, deadline);
             }
             if (timed_out) {
                 if (stop != nullptr && (*stop)()) {
                     return WaitEnd::stopped;
                 }
                 if (try_acquire(*o, tid, result)) {
+                    fill_detail();
                     return WaitEnd::done;
                 }
                 result = kWaitTimeout;
+                fill_detail();
                 return WaitEnd::done;
             }
         }
@@ -493,7 +602,7 @@ private:
     void wait_shim(CpuState& s) {
         const wait_stats::ScopedWait timed(wait_stats::Kind::WaitForSingleObject);
         std::uint32_t r = 0;
-        if (wait(s, win64_arg(s, 0), static_cast<std::uint32_t>(win64_arg(s, 1)), r)) {
+        if (wait(s, win64_arg(s, 0), static_cast<std::uint32_t>(win64_arg(s, 1)), r, true, timed.t0)) {
             win64_return(s, r);
         }
     }
@@ -517,20 +626,69 @@ private:
         }
     }
 
+    void record_signal_locked(Object& o, const CpuState* s, std::uint32_t sig_guest_tid) noexcept {
+        ++o.last_sig_seq;
+        auto& tm = wait_stats::current_thread_meta();
+        o.last_sig_host_tid = tm.host_tid;
+        o.last_sig_start = tm.guest_start;
+        std::memcpy(o.last_sig_name, tm.name, sizeof(o.last_sig_name));
+        o.last_sig_rip = guest_ret_addr(s);
+        o.last_sig_win_prio = 0;
+        const std::uint64_t now_ticks = wait_stats::clock_ticks();
+        const std::uint64_t dt_ticks = now_ticks >= tm.work_wall_ticks ? (now_ticks - tm.work_wall_ticks) : 0U;
+        o.last_sig_work_wall_ns = wait_stats::ticks_to_ns(dt_ticks);
+        o.last_sig_work_from_wake = tm.work_from_wake;
+        if (o.active_waiters > 0U || o.kind == Kind::thread) {
+            if (o.kind == Kind::thread && o.tid == sig_guest_tid) {
+                o.last_sig_win_prio = o.priority;
+            } else if (sig_guest_tid != 0U) {
+                const auto it = threads_.find(sig_guest_tid);
+                if (it != threads_.end()) {
+                    if (auto to = it->second.lock()) {
+                        o.last_sig_win_prio = to->priority;
+                    }
+                }
+            }
+            std::uint64_t now_cpu = 0U;
+            const bool now_cpu_ok = wait_stats::current_thread_cpu_ns(now_cpu);
+            o.last_sig_work_cpu_ok = now_cpu_ok && tm.work_cpu_ok;
+            o.last_sig_work_cpu_ns =
+                (o.last_sig_work_cpu_ok && now_cpu >= tm.work_cpu_ns) ? (now_cpu - tm.work_cpu_ns) : 0U;
+            o.last_sig_cpu = wait_stats::current_cpu_core();
+            o.last_sig_nice_ok = wait_stats::current_thread_nice(o.last_sig_nice);
+            o.last_sig_aff_ok = wait_stats::current_thread_affinity_mask(o.last_sig_aff);
+            tm.work_wall_ticks = now_ticks;
+            tm.work_cpu_ns = now_cpu;
+            tm.work_cpu_ok = now_cpu_ok;
+            tm.work_from_wake = false;
+        } else {
+            o.last_sig_work_cpu_ns = 0U;
+            o.last_sig_work_cpu_ok = false;
+            o.last_sig_cpu = -1;
+            o.last_sig_nice_ok = false;
+            o.last_sig_aff = 0U;
+            o.last_sig_aff_ok = false;
+        }
+    }
+
     void signal_and_wait(CpuState& s) {
         const wait_stats::ScopedWait timed(wait_stats::Kind::WaitForSingleObject);
         {
             std::lock_guard<std::mutex> lock(m_);
             std::shared_ptr<Object> o = resolve_locked(s, win64_arg(s, 0));
-            if (!o || !signal_locked(*o, tid_of(s))) {
+            const std::uint32_t sig_tid = tid_of(s);
+            if (!o || !signal_locked(*o, sig_tid)) {
                 teb::set_error(s, o ? kErrorNotOwner : kErrorInvalidHandle);
                 win64_return(s, kWaitFailed);
                 return;
             }
+            if (o->kind != Kind::mutex || o->owner == 0U) {
+                record_signal_locked(*o, &s, sig_tid);
+            }
             wake_locked(*o);
         }
         std::uint32_t r = 0;
-        if (wait(s, win64_arg(s, 1), static_cast<std::uint32_t>(win64_arg(s, 2)), r)) {
+        if (wait(s, win64_arg(s, 1), static_cast<std::uint32_t>(win64_arg(s, 2)), r, true, timed.t0)) {
             win64_return(s, r);
         }
     }
@@ -542,13 +700,16 @@ private:
         if (ms == 0) {
             std::this_thread::yield();
         } else {
-            std::unique_lock<std::mutex> lock(m_);
-            auto stop = [&] { return me != nullptr && me->terminate_requested.load(); };
-            if (ms == kInfinite) {
-                sleep_cv_.wait(lock, stop);
-            } else {
-                (void)sleep_cv_.wait_for(lock, std::chrono::milliseconds(ms), stop);
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                auto stop = [&] { return me != nullptr && me->terminate_requested.load(); };
+                if (ms == kInfinite) {
+                    sleep_cv_.wait(lock, stop);
+                } else {
+                    (void)sleep_cv_.wait_for(lock, std::chrono::milliseconds(ms), stop);
+                }
             }
+            wait_stats::mark_thread_woke();
         }
         if (!exiting(s)) {
             win64_return(s, 0);
@@ -632,6 +793,7 @@ private:
         o->kind = Kind::event;
         o->manual = (win64_arg(s, 1) & 0xFFFFFFFF) != 0;
         o->signaled = (win64_arg(s, 2) & 0xFFFFFFFF) != 0;
+        record_creator(*o, s);
         win64_return(s, create_named(s, detail::guest_name(win64_arg(s, 3), wide), std::move(o)));
     }
 
@@ -646,6 +808,7 @@ private:
         }
         o->signaled = on;
         if (on) {
+            record_signal_locked(*o, &s, tid_of(s));
             wake_locked(*o);
         }
         lock.unlock();
@@ -662,6 +825,7 @@ private:
             o->owner = tid_of(s);
             o->recursion = 1;
         }
+        record_creator(*o, s);
         // An existing named mutex is not taken by initialOwner: the caller only gets a handle.
         win64_return(s, create_named(s, name, std::move(o)));
     }
@@ -669,11 +833,15 @@ private:
     void release_mutex(CpuState& s) {
         std::unique_lock<std::mutex> lock(m_);
         std::shared_ptr<Object> o = resolve_locked(s, win64_arg(s, 0));
-        if (!o || o->kind != Kind::mutex || !signal_locked(*o, tid_of(s))) {
+        const std::uint32_t sig_tid = tid_of(s);
+        if (!o || o->kind != Kind::mutex || !signal_locked(*o, sig_tid)) {
             lock.unlock();
             teb::set_error(s, o ? kErrorNotOwner : kErrorInvalidHandle);
             win64_return(s, 0);
             return;
+        }
+        if (o->owner == 0U) {
+            record_signal_locked(*o, &s, sig_tid);
         }
         wake_locked(*o);
         lock.unlock();
@@ -693,6 +861,7 @@ private:
         o->kind = Kind::semaphore;
         o->count = initial;
         o->maximum = maximum;
+        record_creator(*o, s);
         win64_return(s, create_named(s, detail::guest_name(win64_arg(s, 3), wide), std::move(o)));
     }
 
@@ -710,6 +879,7 @@ private:
         }
         const std::int32_t before = o->count;
         o->count += n;
+        record_signal_locked(*o, &s, tid_of(s));
         wake_locked(*o);
         lock.unlock();
         if (prev != 0) {
@@ -877,6 +1047,7 @@ private:
             }
             lk.release();  // still locked: the caller owns the section again
         }
+        wait_stats::mark_thread_woke();
         c->owner = tid;
         c->recursion = saved;
         cs_mirror(cs, *c);

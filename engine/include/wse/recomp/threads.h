@@ -112,6 +112,8 @@ private:
         auto obj = std::make_shared<kernel::Object>();
         obj->kind = kernel::Kind::thread;
         obj->suspend = (flags & kCreateSuspended) != 0 ? 1 : 0;
+        obj->thread_start = start;
+        kernel::Kernel::record_creator(*obj, s);
         obj->stack = std::make_unique<GuestStack>(bytes);
         const auto bottom = reinterpret_cast<std::uintptr_t>(obj->stack->data());
         const std::uint64_t top = (bottom + bytes - 64) & ~std::uint64_t{15};
@@ -145,22 +147,25 @@ private:
 
     void run(std::shared_ptr<kernel::Object> obj, std::uint64_t start, std::uint64_t param, std::uint64_t top) {
         teb::GuestThread* guest = nullptr;
+        long host_tid = 0;
         {
             std::unique_lock<std::mutex> lock(kernel_.mutex());
             kernel_.wait_changed(lock, [&] {
                 return obj->suspend == 0 || (obj->guest != nullptr && obj->guest->terminate_requested.load());
             });
             guest = obj->guest;
-            obj->host_tid = cpu::current_host_tid();
+            host_tid = cpu::current_host_tid();
+            obj->host_tid = host_tid;
         }
+        char name[16]{};
+        std::snprintf(name, sizeof(name), "g%llx", static_cast<unsigned long long>(start & 0xFFFFFFFFFULL));
 #if defined(__linux__)
         {
             // "g" + the start address: the report's `threads:` line names threads by it.
-            char name[16];
-            std::snprintf(name, sizeof(name), "g%llx", static_cast<unsigned long long>(start & 0xFFFFFFFFFULL));
             (void)pthread_setname_np(pthread_self(), name);
         }
 #endif
+        wait_stats::register_current_thread(host_tid, start, name);
         CpuState s;
         s.gpr[4] = top;
         rt_.attach(s);

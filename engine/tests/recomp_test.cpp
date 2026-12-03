@@ -8020,6 +8020,147 @@ int run_recomp_suite(const char* fixture_path) {
                "wait_stats: parse_proc_status_ctxt_switches extracts voluntary and nonvoluntary counts");
         expect(!ws::parse_proc_status_ctxt_switches("voluntary_ctxt_switches:\t5\n", vcs, nvcs),
                "wait_stats: parse_proc_status_ctxt_switches rejects missing nonvoluntary line");
+
+        // FrameWaits top-K retention (keeps top 8 longest waits, tracks total_recorded).
+        ws::clear_frame_waits();
+        for (std::uint64_t i = 1; i <= 10; ++i) {
+            ws::WaitDetail wd{};
+            wd.handle = 0x100 + i * 4;
+            wd.wait_ns = i * 1'000'000ULL;
+            ws::record_wait_detail(wd);
+        }
+        const ws::FrameWaits topk = ws::take_frame_waits();
+        std::uint64_t min_kept = ~std::uint64_t{0};
+        for (std::size_t i = 0; i < topk.count; ++i) {
+            min_kept = std::min(min_kept, topk.items[i].wait_ns);
+        }
+        expect(topk.count == ws::kMaxFrameWaits && topk.total_recorded == 10U && min_kept == 3'000'000ULL,
+               "wait_stats: FrameWaits keeps the 8 longest waits and counts total_recorded");
+
+        // Unsampled CPU/affinity formatting prints `?` instead of misleading `0.0` / `0x0`.
+        {
+            ws::WaitDetail unsampled{};
+            unsampled.handle = 0x148;
+            unsampled.wait_ns = 12'000'000ULL;
+            unsampled.obj_kind = 1;
+            unsampled.has_sig = true;
+            unsampled.sig_work_wall_ns = 15'000'000ULL;
+            unsampled.sig_work_cpu_ok = false;
+            unsampled.sig_work_from_wake = true;
+            unsampled.sig_cpu = -1;
+            unsampled.sig_nice_ok = false;
+            unsampled.sig_aff_ok = false;
+            const std::string fmt_u = ws::format_wait_detail(unsampled);
+            expect(fmt_u.find("sig_work=?/15.0ms(wake)") != std::string::npos &&
+                       fmt_u.find("sig_cpu=?") != std::string::npos &&
+                       fmt_u.find("sig_nice=?") != std::string::npos &&
+                       fmt_u.find("sig_aff=?") != std::string::npos,
+                   "wait_stats: unsampled signaller CPU/nice/affinity format as ?");
+        }
+
+        // End-to-end WaitForSingleObject attribution: creator, signaller thread/start/priority, work time, and timeout.
+        {
+            namespace tb = wse::recomp::teb;
+            namespace kn = wse::recomp::kernel;
+            namespace th = wse::recomp::threads;
+            constexpr std::uint64_t kWorkerStart = 0x1404d46acULL;
+            struct WorkerArgs {
+                std::uint64_t ev = 0;
+                std::uint64_t go_exit = 0;
+                std::atomic<bool> ready_for_ev{false};
+            } wargs;
+            std::vector<std::uint8_t> img(0x1000, 0);
+            img[0x3C] = 0x80;
+            PeImage pe;
+            pe.image_base = 0x140000000ULL;
+            pe.size_of_image = static_cast<std::uint32_t>(img.size());
+            Runtime rt;
+            std::vector<PeImport> named;
+            for (std::size_t i = 0; i < std::size(thr_test::kNames); ++i) {
+                named.push_back({thr_test::kSlotBase + 8 * i, "KERNEL32.dll", thr_test::kNames[i], 0});
+            }
+            rt.name_imports(named);
+            auto worker_entry = [](CpuState* s) {
+                auto* a = reinterpret_cast<WorkerArgs*>(static_cast<std::uintptr_t>(s->gpr[1]));
+                (void)thr_test::call(*s, "SetThreadPriority", {tb::kCurrentThread, static_cast<std::uint64_t>(std::int64_t{-1})});
+                while (!a->ready_for_ev.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                (void)thr_test::call(*s, "SetEvent", {a->ev});
+                (void)thr_test::call(*s, "WaitForSingleObject", {a->go_exit, 5000});
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                s->gpr[0] = 0;
+                std::uint64_t ret = 0;
+                std::memcpy(&ret, reinterpret_cast<const void*>(s->gpr[4]), 8);
+                s->gpr[4] += 8;
+                s->rip = ret;
+            };
+            const FnRow rows[] = {{kWorkerStart, worker_entry}};
+            rt.add_table(rows, std::size(rows));
+            std::string err;
+            tb::Process proc(rt, pe, img.data());
+            kn::Kernel kern(rt);
+            th::Threads thr(rt, proc, kern);
+            expect(proc.init(&err) && kern.install() >= 10 && thr.install() >= 5,
+                   "wait_stats: kernel/threads shims bind for attribution test");
+            GuestStack stack(256 * 1024);
+            CpuState s;
+            stack.prepare(s);
+            rt.attach(s);
+            tb::GuestThread& main_thread = proc.create_thread(0, 0);
+            tb::Process::attach(s, main_thread);
+
+            wargs.ev = thr_test::call(s, "CreateEventW", {0, 0, 0, 0});
+            wargs.go_exit = thr_test::call(s, "CreateEventW", {0, 0, 0, 0});
+            ws::clear_frame_waits();
+            const std::uint64_t hthr = thr_test::call(
+                s, "CreateThread", {0, 0, kWorkerStart, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&wargs)), 0, 0});
+            wargs.ready_for_ev.store(true, std::memory_order_release);
+            const std::uint64_t wr_ev = thr_test::call(s, "WaitForSingleObject", {wargs.ev, 5000});
+            const ws::FrameWaits fw_ev = ws::take_frame_waits();
+            const ws::WaitDetail d_ev = fw_ev.count > 0U ? fw_ev.items[0] : ws::WaitDetail{};
+            auto tag_fn = [](int c) -> char { return c >= 6 ? 'F' : 'S'; };
+            const std::string fmt_ev = ws::format_wait_detail(d_ev, tag_fn);
+            expect(wr_ev == kn::kWaitObject0 && fw_ev.count == 1U && d_ev.handle == wargs.ev &&
+                       d_ev.obj_kind == static_cast<std::uint8_t>(kn::Kind::event) && !d_ev.manual_reset &&
+                       d_ev.blocked && d_ev.wait_rip == 0x140031000ULL && d_ev.create_rip == 0x140031000ULL &&
+                       d_ev.has_sig && d_ev.sig_new && d_ev.sig_start == kWorkerStart &&
+                       std::string(d_ev.sig_name) == "g1404d46ac" && d_ev.sig_rip == 0x140031000ULL &&
+                       d_ev.sig_win_prio == -1 && d_ev.sig_work_wall_ns > 0U &&
+                       fmt_ev.find("kind=event(auto)") != std::string::npos &&
+                       fmt_ev.find("sig=g1404d46ac(") != std::string::npos &&
+                       fmt_ev.find("sig_winprio=-1") != std::string::npos,
+                   "wait_stats: WaitForSingleObject captures event creator, signaller start/name/priority, and work time");
+
+            // Waiting on the worker thread handle captures kind=thread(start=...) and exiting thread metadata.
+            (void)thr_test::call(s, "SetEvent", {wargs.go_exit});
+            const std::uint64_t wr_thr = thr_test::call(s, "WaitForSingleObject", {hthr, 5000});
+            const ws::FrameWaits fw_thr = ws::take_frame_waits();
+            const ws::WaitDetail d_thr = fw_thr.count > 0U ? fw_thr.items[0] : ws::WaitDetail{};
+            const std::string fmt_thr = ws::format_wait_detail(d_thr, tag_fn);
+            expect(wr_thr == kn::kWaitObject0 && fw_thr.count == 1U &&
+                       d_thr.obj_kind == static_cast<std::uint8_t>(kn::Kind::thread) &&
+                       d_thr.target_thread_start == kWorkerStart && d_thr.has_sig &&
+                       d_thr.sig_start == kWorkerStart && d_thr.sig_win_prio == -1 &&
+                       fmt_thr.find("kind=thread(start=0x1404d46ac)") != std::string::npos,
+                   "wait_stats: WaitForSingleObject on thread handle captures target start and exiting thread metadata");
+
+            // Timeout leaves has_sig=false and formats res=TIMEOUT sig=none.
+            const std::uint64_t wr_to = thr_test::call(s, "WaitForSingleObject", {wargs.ev, 15});
+            const ws::FrameWaits fw_to = ws::take_frame_waits();
+            const ws::WaitDetail d_to = fw_to.count > 0U ? fw_to.items[0] : ws::WaitDetail{};
+            const std::string fmt_to = ws::format_wait_detail(d_to);
+            expect(wr_to == kn::kWaitTimeout && fw_to.count == 1U && !d_to.has_sig &&
+                       fmt_to.find("res=TIMEOUT") != std::string::npos &&
+                       fmt_to.find("sig=none") != std::string::npos,
+                   "wait_stats: timed-out WaitForSingleObject records TIMEOUT with sig=none");
+
+            (void)thr_test::call(s, "CloseHandle", {hthr});
+            (void)thr_test::call(s, "CloseHandle", {wargs.go_exit});
+            (void)thr_test::call(s, "CloseHandle", {wargs.ev});
+            thr.join_all();
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");
