@@ -1,8 +1,11 @@
 package org.wse2.android.launcher
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.input.InputManager
 import android.view.InputDevice
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -40,11 +43,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,8 +87,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.wse2.android.launcher.ui.WseTextButton
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class EditorScene(val label: String) {
     BATTLE("Battle"),
@@ -150,35 +160,8 @@ object ControlsEditorCodec {
         )
     )
 
-    val BUILTIN_ICON_CHOICES: List<Pair<String, String>> = listOf(
-        "sword" to "Sword",
-        "shield" to "Shield",
-        "jump" to "Jump",
-        "kick" to "Kick",
-        "use" to "Use",
-        "mount" to "Mount",
-        "dismount" to "Dismount",
-        "zoom" to "Zoom",
-        "weapon" to "Weapon",
-        "next_shield" to "Next Shield",
-        "weapon_mode" to "Mode",
-        "drop" to "Drop",
-        "crouch" to "Crouch",
-        "camera" to "Camera",
-        "orders" to "Orders",
-        "tactical_map" to "Map",
-        "pause" to "Esc/Pause",
-        "rest" to "Rest",
-        "fast_travel" to "Fast",
-        "map_follow" to "Follow",
-        "map_look" to "Look",
-        "stack_all" to "Ctrl/Stack",
-        "ten" to "10x",
-        "star" to "Star",
-        "spell" to "Spell",
-        "potion" to "Potion",
-        "warcry" to "Horn"
-    )
+    val BUILTIN_ICON_CHOICES: List<Pair<String, String>> =
+        TouchIconCatalog.ALL.map { it.key to it.label }
 
     val QUICK_COLOR_SWATCHES: List<String> = listOf(
         "#1A1C21", "#101826", "#211214", "#111F18", "#2B2114", "#281C33",
@@ -343,6 +326,87 @@ object ControlsEditorCodec {
         String.format(Locale.US, "#%02X%02X%02X", r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
 }
 
+internal data class ConnectedInputDevices(
+    val hasController: Boolean = false,
+    val hasKeyboard: Boolean = false,
+    val hasMouse: Boolean = false
+)
+
+internal fun classifyInputDevice(
+    isVirtual: Boolean,
+    isExternal: Boolean,
+    sources: Int,
+    keyboardType: Int,
+    hasAlphaKeys: Boolean
+): ConnectedInputDevices {
+    if (isVirtual) return ConnectedInputDevices()
+    val hasPad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+        (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+    // Exclude Android's built-in Virtual / internal gpio-keys / sensor nodes by requiring
+    // an external alphabetic hardware keyboard with real letter/space keys.
+    val hasKbd = isExternal &&
+        (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
+        keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
+        hasAlphaKeys
+    val hasMouse = isExternal && (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+    return ConnectedInputDevices(hasController = hasPad, hasKeyboard = hasKbd, hasMouse = hasMouse)
+}
+
+internal fun detectConnectedInputDevices(): ConnectedInputDevices {
+    var hasPad = false
+    var hasKbd = false
+    var hasMouse = false
+    for (id in InputDevice.getDeviceIds()) {
+        val d = InputDevice.getDevice(id) ?: continue
+        if (d.isVirtual) continue
+        val isExternalAlphaKbd = d.isExternal &&
+            (d.sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
+            d.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        val hasAlphaKeys = if (isExternalAlphaKbd) {
+            try {
+                d.hasKeys(KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_SPACE).all { it }
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+        val c = classifyInputDevice(
+            isVirtual = d.isVirtual,
+            isExternal = d.isExternal,
+            sources = d.sources,
+            keyboardType = d.keyboardType,
+            hasAlphaKeys = hasAlphaKeys
+        )
+        if (c.hasController) hasPad = true
+        if (c.hasKeyboard) hasKbd = true
+        if (c.hasMouse) hasMouse = true
+    }
+    return ConnectedInputDevices(hasController = hasPad, hasKeyboard = hasKbd, hasMouse = hasMouse)
+}
+
+private enum class WheelPreviewMode(val label: String) {
+    OFF("Off"),
+    ORDERS("Orders"),
+    WEAPON("Weapon")
+}
+
+private val ORDERS_WHEEL_ITEMS: List<Pair<String, String>> = listOf(
+    "sword" to "CHARGE",
+    "right" to "FOLLOW",
+    "shield" to "HOLD",
+    "mount" to "CAV",
+    "zoom" to "ARCH",
+    "formation" to "INF"
+)
+
+private val WEAPON_WHEEL_ITEMS: List<Pair<String, String>> = listOf(
+    "weapon_mode" to "MODE",
+    "kick" to "KICK",
+    "drop" to "DROP",
+    "next_shield" to "SHIELD"
+)
+
 @Composable
 fun ControlsEditorScreen(
     moduleName: String,
@@ -367,6 +431,8 @@ fun ControlsEditorScreen(
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
     var selectedScene by rememberSaveable { mutableStateOf(EditorScene.BATTLE) }
     var selectedButtonId by rememberSaveable { mutableStateOf<String?>(null) }
+    var wheelPreviewMode by rememberSaveable { mutableStateOf(WheelPreviewMode.OFF) }
+    var wheelPreviewWedge by rememberSaveable { mutableIntStateOf(0) }
     var showResetDialog by remember { mutableStateOf(false) }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
@@ -427,22 +493,22 @@ fun ControlsEditorScreen(
         buttons.firstOrNull { it.id == selectedButtonId }
     }
 
-    val connectedDevices = remember {
-        var hasPad = false
-        var hasKbd = false
-        var hasMouse = false
-        for (id in InputDevice.getDeviceIds()) {
-            val d = InputDevice.getDevice(id) ?: continue
-            val s = d.sources
-            if ((s and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                (s and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-            ) hasPad = true
-            if ((s and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
-                d.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
-            ) hasKbd = true
-            if ((s and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) hasMouse = true
+    var connectedDevices by remember { mutableStateOf(detectConnectedInputDevices()) }
+    DisposableEffect(context) {
+        val im = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
+        val listener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {
+                connectedDevices = detectConnectedInputDevices()
+            }
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                connectedDevices = detectConnectedInputDevices()
+            }
+            override fun onInputDeviceChanged(deviceId: Int) {
+                connectedDevices = detectConnectedInputDevices()
+            }
         }
-        Triple(hasPad, hasKbd, hasMouse)
+        im?.registerInputDeviceListener(listener, null)
+        onDispose { im?.unregisterInputDeviceListener(listener) }
     }
 
     Box(
@@ -496,10 +562,18 @@ fun ControlsEditorScreen(
             )
 
             // Interactive Touch Layout Preview Canvas (16:9 landscape frame)
+            val effectiveWheelMode = when {
+                wheelPreviewMode != WheelPreviewMode.OFF -> wheelPreviewMode
+                selectedScene == EditorScene.BATTLE && selectedButtonId == "orders" -> WheelPreviewMode.ORDERS
+                selectedScene == EditorScene.BATTLE && selectedButtonId == "switch_weapon" -> WheelPreviewMode.WEAPON
+                else -> WheelPreviewMode.OFF
+            }
             ControlsPreviewCanvas(
                 scene = selectedScene,
                 buttons = visibleInScene,
                 selectedButtonId = selectedButtonId,
+                wheelPreviewMode = effectiveWheelMode,
+                wheelPreviewWedge = wheelPreviewWedge,
                 prefs = prefs,
                 theme = theme,
                 customIcons = customIconBitmaps,
@@ -650,48 +724,80 @@ fun ControlsEditorScreen(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Compact live radial wheel swatch preview so wheel color changes are immediately visible
-                    Row(
+                    // Interactive live radial scroll-wheel preview: toggle Orders / Weapon / Off
+                    // and tap wedges directly to test highlight & icon colors live.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF0E1117))
                             .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val wf = ControlsEditorCodec.parseHexColor(theme.wheelFill)
-                        val wa = ControlsEditorCodec.parseHexColor(theme.wheelActive)
-                        val wr = ControlsEditorCodec.parseHexColor(theme.wheelRim)
-                        val bf = ControlsEditorCodec.parseHexColor(theme.fill)
-                        val ar = ControlsEditorCodec.parseHexColor(theme.activeRim)
-                        Canvas(modifier = Modifier.size(44.dp)) {
-                            val r = size.minDimension * 0.46f
-                            val c = Offset(size.width * 0.5f, size.height * 0.5f)
-                            drawCircle(wf, r, c)
-                            drawArc(
-                                color = wa,
-                                startAngle = -125f,
-                                sweepAngle = 70f,
-                                useCenter = true,
-                                topLeft = Offset(c.x - r, c.y - r),
-                                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f)
-                            )
-                            drawCircle(wr, r, c, style = Stroke(2f))
-                            drawCircle(bf, r * 0.36f, c)
-                            drawCircle(ar, r * 0.36f, c, style = Stroke(1.8f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    wheelPreviewMode = when (wheelPreviewMode) {
+                                        WheelPreviewMode.OFF -> WheelPreviewMode.ORDERS
+                                        WheelPreviewMode.ORDERS -> WheelPreviewMode.WEAPON
+                                        WheelPreviewMode.WEAPON -> WheelPreviewMode.OFF
+                                    }
+                                    wheelPreviewWedge = 0
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Scroll wheel preview",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurface
+                                )
+                                Text(
+                                    text = if (wheelPreviewMode == WheelPreviewMode.OFF) {
+                                        "Choose Orders or Weapon to preview & tap wedges"
+                                    } else {
+                                        "Tap any wedge to preview active highlight & colors"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for (mode in WheelPreviewMode.entries) {
+                                    val active = wheelPreviewMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
+                                            .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                wheelPreviewMode = mode
+                                                wheelPreviewWedge = 0
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (active) colors.primary else colors.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Scroll wheel preview",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurface
-                            )
-                            Text(
-                                text = "Orders & Weapon radial wheel colors update live",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant
+
+                        if (wheelPreviewMode != WheelPreviewMode.OFF) {
+                            InteractiveRadialWheelPreview(
+                                mode = wheelPreviewMode,
+                                selectedWedge = wheelPreviewWedge,
+                                theme = theme,
+                                onSelectWedge = { wheelPreviewWedge = it }
                             )
                         }
                     }
@@ -715,9 +821,9 @@ fun ControlsEditorScreen(
                 title = "Controller, keyboard & mouse",
                 subtitle = buildString {
                     val active = mutableListOf<String>()
-                    if (connectedDevices.first) active.add("Controller connected")
-                    if (connectedDevices.second) active.add("Keyboard connected")
-                    if (connectedDevices.third) active.add("Mouse connected")
+                    if (connectedDevices.hasController) active.add("Controller connected")
+                    if (connectedDevices.hasKeyboard) active.add("Keyboard connected")
+                    if (connectedDevices.hasMouse) active.add("Mouse connected")
                     append(if (active.isEmpty()) "Native gamepad, USB/BT keyboard & mouse ready" else active.joinToString(" · "))
                 }
             ) {
@@ -788,10 +894,174 @@ fun ControlsEditorScreen(
 }
 
 @Composable
+private fun InteractiveRadialWheelPreview(
+    mode: WheelPreviewMode,
+    selectedWedge: Int,
+    theme: TouchThemeSpec,
+    onSelectWedge: (Int) -> Unit
+) {
+    val items = if (mode == WheelPreviewMode.ORDERS) ORDERS_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
+    val count = items.size
+    val activeIdx = selectedWedge.coerceIn(0, count - 1)
+    val wf = ControlsEditorCodec.parseHexColor(theme.wheelFill)
+    val wa = ControlsEditorCodec.parseHexColor(theme.wheelActive)
+    val wr = ControlsEditorCodec.parseHexColor(theme.wheelRim)
+    val bf = ControlsEditorCodec.parseHexColor(theme.fill)
+    val ar = ControlsEditorCodec.parseHexColor(theme.activeRim)
+    val ic = ControlsEditorCodec.parseHexColor(theme.icon)
+    val aic = ControlsEditorCodec.parseHexColor(theme.activeIcon)
+    val stepDeg = 360f / count.toFloat()
+
+    val currentActiveIdx by rememberUpdatedState(activeIdx)
+    val currentOnSelectWedge by rememberUpdatedState(onSelectWedge)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .size(184.dp)
+                .pointerInput(mode, count) {
+                    detectTapGestures { pos ->
+                        val cx = size.width * 0.5f
+                        val cy = size.height * 0.5f
+                        val dx = pos.x - cx
+                        val dy = pos.y - cy
+                        val dist = hypot(dx, dy)
+                        if (dist > size.width * 0.16f) {
+                            var deg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 90f
+                            if (deg < 0f) deg += 360f
+                            val idx = (((deg + stepDeg * 0.5f) % 360f) / stepDeg).toInt().coerceIn(0, count - 1)
+                            currentOnSelectWedge(idx)
+                        } else {
+                            currentOnSelectWedge((currentActiveIdx + 1) % count)
+                        }
+                    }
+                }
+        ) {
+            val density = LocalDensity.current
+            val boxPx = with(density) { maxWidth.toPx() }
+            val rOutPx = boxPx * 0.47f
+            val rInPx = rOutPx * 0.36f
+            val rMidPx = (rInPx + rOutPx) * 0.52f
+            val ringThickPx = rOutPx - rInPx
+            val labelW = 48.dp
+            val labelWPx = with(density) { labelW.toPx() }
+            val labelHPx = with(density) { 11.dp.toPx() }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val rOut = size.minDimension * 0.47f
+                val rIn = rOut * 0.36f
+                val ringThick = rOut - rIn
+                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                drawCircle(wf.copy(alpha = 0.92f), rOut, c)
+                val startAngle = -90f + activeIdx * stepDeg - stepDeg * 0.5f
+                drawArc(
+                    color = wa.copy(alpha = 0.95f),
+                    startAngle = startAngle,
+                    sweepAngle = stepDeg,
+                    useCenter = true,
+                    topLeft = Offset(c.x - rOut, c.y - rOut),
+                    size = androidx.compose.ui.geometry.Size(rOut * 2f, rOut * 2f)
+                )
+                for (i in 0 until count) {
+                    val divRad = ((-90f + i * stepDeg - stepDeg * 0.5f) * PI / 180.0)
+                    drawLine(
+                        color = wr.copy(alpha = 0.45f),
+                        start = Offset(c.x + cos(divRad).toFloat() * rIn, c.y + sin(divRad).toFloat() * rIn),
+                        end = Offset(c.x + cos(divRad).toFloat() * rOut, c.y + sin(divRad).toFloat() * rOut),
+                        strokeWidth = 1.4f
+                    )
+                    val midRad = ((-90f + i * stepDeg) * PI / 180.0)
+                    val rMid = (rIn + rOut) * 0.52f
+                    val ix = c.x + cos(midRad).toFloat() * rMid
+                    val iy = c.y + sin(midRad).toFloat() * rMid - ringThick * 0.14f
+                    drawTouchIcon(
+                        iconName = items[i].first,
+                        cx = ix,
+                        cy = iy,
+                        radius = ringThick * 0.24f,
+                        color = if (i == activeIdx) aic else ic
+                    )
+                }
+                drawCircle(wr, rOut, c, style = Stroke(2.2f))
+                drawCircle(bf, rIn, c)
+                drawCircle(ar, rIn, c, style = Stroke(2.0f))
+                drawTouchIcon(
+                    iconName = if (mode == WheelPreviewMode.ORDERS) "orders" else "weapon",
+                    cx = c.x,
+                    cy = c.y - rIn * 0.20f,
+                    radius = rIn * 0.36f,
+                    color = aic
+                )
+            }
+            // Crisp uniform wedge labels positioned in each sector + center action
+            for (i in 0 until count) {
+                val midRad = ((-90f + i * stepDeg) * PI / 180.0)
+                val lx = boxPx * 0.5f + cos(midRad).toFloat() * rMidPx
+                val ly = boxPx * 0.5f + sin(midRad).toFloat() * rMidPx + ringThickPx * 0.22f
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (lx - labelWPx * 0.5f).roundToInt(),
+                                (ly - labelHPx * 0.5f).roundToInt()
+                            )
+                        }
+                        .width(labelW)
+                        .height(11.dp)
+                ) {
+                    Text(
+                        text = items[i].second,
+                        color = if (i == activeIdx) aic else ic,
+                        fontSize = 8.sp,
+                        lineHeight = 9.5.sp,
+                        fontWeight = if (i == activeIdx) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (boxPx * 0.5f - labelWPx * 0.5f).roundToInt(),
+                            (boxPx * 0.5f + rInPx * 0.34f - labelHPx * 0.5f).roundToInt()
+                        )
+                    }
+                    .width(labelW)
+                    .height(11.dp)
+            ) {
+                Text(
+                    text = if (mode == WheelPreviewMode.ORDERS) "CANCEL" else "NEXT",
+                    color = aic,
+                    fontSize = 7.5.sp,
+                    lineHeight = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        Text(
+            text = "Selected wedge: ${items[activeIdx].second}",
+            style = MaterialTheme.typography.labelSmall,
+            color = aic
+        )
+    }
+}
+
+@Composable
 private fun ControlsPreviewCanvas(
     scene: EditorScene,
     buttons: List<EditableTouchButton>,
     selectedButtonId: String?,
+    wheelPreviewMode: WheelPreviewMode,
+    wheelPreviewWedge: Int,
     prefs: ModuleControlsPrefs,
     theme: TouchThemeSpec,
     customIcons: Map<String, ImageBitmap>,
@@ -805,6 +1075,7 @@ private fun ControlsPreviewCanvas(
     val activeFillCol = ControlsEditorCodec.parseHexColor(theme.activeFill)
     val activeRimCol = ControlsEditorCodec.parseHexColor(theme.activeRim)
     val iconCol = ControlsEditorCodec.parseHexColor(theme.icon)
+    val activeIconCol = ControlsEditorCodec.parseHexColor(theme.activeIcon)
     val wheelFillCol = ControlsEditorCodec.parseHexColor(theme.wheelFill)
     val wheelActiveCol = ControlsEditorCodec.parseHexColor(theme.wheelActive)
     val wheelRimCol = ControlsEditorCodec.parseHexColor(theme.wheelRim)
@@ -822,7 +1093,7 @@ private fun ControlsPreviewCanvas(
         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val shortPx = min(widthPx, heightPx)
 
-        // Subtle battlefield / map grid backdrop + Battle virtual stick preview + radial wheel swatch preview
+        // Subtle battlefield / map grid backdrop + Battle virtual stick preview + radial wheel preview
         Canvas(modifier = Modifier.fillMaxSize()) {
             val grid = Color.White.copy(alpha = 0.04f)
             for (i in 1..5) {
@@ -841,43 +1112,71 @@ private fun ControlsPreviewCanvas(
                 drawCircle(rimCol.copy(alpha = prefs.touchOpacity), sr, Offset(sx, sy), style = Stroke(2f))
                 drawCircle(iconCol.copy(alpha = prefs.touchOpacity), sr * 0.35f, Offset(sx, sy))
 
-                // Small radial wheel color preview in center-top when Orders or Weapon is selected
-                if (selectedButtonId == "orders" || selectedButtonId == "switch_weapon") {
+                // Live radial wheel preview in center when Orders/Weapon is selected or toggled in theme card
+                if (wheelPreviewMode != WheelPreviewMode.OFF) {
+                    val items = if (wheelPreviewMode == WheelPreviewMode.ORDERS) ORDERS_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
+                    val count = items.size
+                    val stepDeg = 360f / count.toFloat()
+                    val activeIdx = wheelPreviewWedge.coerceIn(0, count - 1)
                     val wx = size.width * 0.50f
-                    val wy = size.height * 0.42f
-                    val wr = shortPx * 0.16f
-                    drawCircle(wheelFillCol.copy(alpha = 0.85f), wr, Offset(wx, wy))
+                    val wy = size.height * 0.45f
+                    val wr = shortPx * 0.24f
+                    val rIn = wr * 0.35f
+                    drawCircle(wheelFillCol.copy(alpha = 0.88f), wr, Offset(wx, wy))
                     drawArc(
-                        color = wheelActiveCol.copy(alpha = 0.92f),
-                        startAngle = -120f,
-                        sweepAngle = 60f,
+                        color = wheelActiveCol.copy(alpha = 0.94f),
+                        startAngle = -90f + activeIdx * stepDeg - stepDeg * 0.5f,
+                        sweepAngle = stepDeg,
                         useCenter = true,
                         topLeft = Offset(wx - wr, wy - wr),
                         size = androidx.compose.ui.geometry.Size(wr * 2f, wr * 2f)
                     )
+                    for (i in 0 until count) {
+                        val midRad = ((-90f + i * stepDeg) * PI / 180.0)
+                        val rMid = (rIn + wr) * 0.54f
+                        drawTouchIcon(
+                            iconName = items[i].first,
+                            cx = wx + cos(midRad).toFloat() * rMid,
+                            cy = wy + sin(midRad).toFloat() * rMid,
+                            radius = (wr - rIn) * 0.28f,
+                            color = if (i == activeIdx) activeIconCol else iconCol
+                        )
+                    }
                     drawCircle(wheelRimCol.copy(alpha = 0.9f), wr, Offset(wx, wy), style = Stroke(2.2f))
-                    drawCircle(fillCol.copy(alpha = 0.9f), wr * 0.35f, Offset(wx, wy))
-                    drawCircle(activeRimCol, wr * 0.35f, Offset(wx, wy), style = Stroke(2f))
+                    drawCircle(fillCol.copy(alpha = 0.92f), rIn, Offset(wx, wy))
+                    drawCircle(activeRimCol, rIn, Offset(wx, wy), style = Stroke(2f))
+                    drawTouchIcon(
+                        iconName = if (wheelPreviewMode == WheelPreviewMode.ORDERS) "orders" else "weapon",
+                        cx = wx,
+                        cy = wy,
+                        radius = rIn * 0.48f,
+                        color = activeIconCol
+                    )
                 }
             }
         }
 
-        // Draggable, tappable touch buttons
+        // Draggable, tappable touch buttons with actual vector icons (matching in-game Vulkan overlay)
+        val canvasPadPx = with(density) { 2.dp.toPx() }
+        val btnLabelW = 68.dp
+        val btnLabelWPx = with(density) { btnLabelW.toPx() }
+        val btnLabelHPx = with(density) { 12.dp.toPx() }
         for (btn in buttons) {
             val isSelected = btn.id == selectedButtonId
             val rPx = (0.5f * shortPx * btn.sizeShort * prefs.buttonScale).coerceAtLeast(14f)
             val dDp = with(density) { (rPx * 2f).toDp() }
-            val cxPx = (btn.nx * widthPx).coerceIn(rPx + 2f, widthPx - rPx - 2f)
-            val cyPx = (btn.ny * heightPx).coerceIn(rPx + 2f, heightPx - rPx - 2f)
+            val cxPx = (btn.nx * widthPx).coerceIn(rPx + canvasPadPx, (widthPx - rPx - canvasPadPx).coerceAtLeast(rPx + canvasPadPx))
+            val cyPx = (btn.ny * heightPx).coerceIn(rPx + canvasPadPx, (heightPx - rPx - canvasPadPx).coerceAtLeast(rPx + canvasPadPx))
             val bFill = btn.customFillHex?.let { ControlsEditorCodec.parseHexColor(it) } ?: if (isSelected) activeFillCol else fillCol
             val bRim = btn.customRimHex?.let { ControlsEditorCodec.parseHexColor(it) } ?: if (isSelected) activeRimCol else rimCol
+            val bIconTint = if (isSelected) activeIconCol else iconCol
             val alpha = if (!btn.visible) 0.25f else (if (isSelected) 0.95f else prefs.touchOpacity.coerceIn(0.35f, 1f))
             val extBmp = if (btn.customIcon) customIcons[btn.id] else null
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Box(
                 modifier = Modifier
                     .offset { IntOffset((cxPx - rPx).roundToInt(), (cyPx - rPx).roundToInt()) }
+                    .size(dDp)
                     .pointerInput(btn.id, widthPx, heightPx) {
                         detectTapGestures { onSelectButton(btn.id) }
                     }
@@ -894,7 +1193,7 @@ private fun ControlsPreviewCanvas(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(dDp)
+                        .fillMaxSize()
                         .clip(CircleShape)
                         .background(bFill.copy(alpha = alpha * 0.80f))
                         .border(if (isSelected) 2.5.dp else 1.5.dp, bRim.copy(alpha = alpha), CircleShape)
@@ -910,25 +1209,41 @@ private fun ControlsPreviewCanvas(
                                 .clip(CircleShape)
                         )
                     } else {
-                        Text(
-                            text = btn.label.take(4).uppercase(Locale.US),
-                            color = iconCol.copy(alpha = (alpha + 0.2f).coerceAtMost(1f)),
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center
-                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawTouchIcon(
+                                iconName = btn.icon,
+                                cx = size.width * 0.5f,
+                                cy = size.height * 0.5f,
+                                radius = size.minDimension * 0.28f,
+                                color = bIconTint.copy(alpha = (alpha + 0.22f).coerceAtMost(1f))
+                            )
+                        }
                     }
                 }
-                if (prefs.showButtonLabels) {
-                    Text(
-                        text = btn.label,
-                        color = iconCol.copy(alpha = 0.92f),
-                        fontSize = 8.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            }
+
+            if (prefs.showButtonLabels && btn.label.isNotBlank()) {
+                val placeBelow = cyPx + rPx + canvasPadPx + btnLabelHPx < heightPx - canvasPadPx
+                val labelY = if (placeBelow) {
+                    cyPx + rPx + canvasPadPx
+                } else {
+                    (cyPx - rPx - canvasPadPx - btnLabelHPx).coerceAtLeast(canvasPadPx)
                 }
+                val labelX = (cxPx - btnLabelWPx * 0.5f)
+                    .coerceIn(canvasPadPx, (widthPx - btnLabelWPx - canvasPadPx).coerceAtLeast(canvasPadPx))
+                Text(
+                    text = btn.label,
+                    color = bIconTint.copy(alpha = if (!btn.visible) 0.35f else 0.94f),
+                    fontSize = 8.5.sp,
+                    lineHeight = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .offset { IntOffset(labelX.roundToInt(), labelY.roundToInt()) }
+                        .width(btnLabelW)
+                )
             }
         }
     }
@@ -991,12 +1306,24 @@ private fun ButtonInspectorCard(
                 onCommitValue = { v -> onUpdate(button.copy(sizeShort = v)) }
             )
 
-            // Icon picker: Built-in vector icon OR external gallery image!
-            Text(
-                text = "Button icon",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant
-            )
+            // Icon picker: All 79 built-in vector icons (categorized, with live previews) OR external gallery image!
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Button icon (${TouchIconCatalog.ALL.size} built-in + custom)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant
+                )
+                if (button.icon != button.defaultIcon || button.customIcon) {
+                    WseTextButton(
+                        text = "Default icon",
+                        onClick = { onUpdate(button.copy(icon = button.defaultIcon, customIcon = false)) }
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1010,24 +1337,67 @@ private fun ButtonInspectorCard(
                     WseTextButton(text = "Use built-in", onClick = onClearExternalImage)
                 }
             }
+            var iconCategory by rememberSaveable(button.id) { mutableStateOf(TouchIconCategory.ALL) }
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                for ((iconKey, iconTitle) in ControlsEditorCodec.BUILTIN_ICON_CHOICES) {
-                    val active = !button.customIcon && button.icon == iconKey
+                for (cat in TouchIconCategory.entries) {
+                    val sel = iconCategory == cat
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) colors.primary.copy(alpha = 0.20f) else colors.surfaceContainer)
-                            .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
-                            .clickable { onUpdate(button.copy(icon = iconKey, customIcon = false)) }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .background(if (sel) colors.primary.copy(alpha = 0.18f) else colors.surfaceContainer)
+                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                            .clickable { iconCategory = cat }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = iconTitle,
+                            text = cat.label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (active) colors.primary else colors.onSurface
+                            color = if (sel) colors.primary else colors.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            val filteredIcons = remember(iconCategory) {
+                if (iconCategory == TouchIconCategory.ALL) {
+                    TouchIconCatalog.ALL
+                } else {
+                    TouchIconCatalog.ALL.filter { it.category == iconCategory }
+                }
+            }
+            val currentIconKey = TouchIconCatalog.canonicalKey(button.icon)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (item in filteredIcons) {
+                    val active = !button.customIcon && currentIconKey == item.key
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .width(66.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) colors.primary.copy(alpha = 0.20f) else colors.surfaceContainer)
+                            .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                            .clickable { onUpdate(button.copy(icon = item.key, customIcon = false)) }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                    ) {
+                        TouchIconGlyph(
+                            iconName = item.key,
+                            tint = if (active) colors.primary else colors.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = if (active) colors.primary else colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }

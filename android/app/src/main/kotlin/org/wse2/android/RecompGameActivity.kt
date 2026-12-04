@@ -491,7 +491,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onInputDeviceAdded(deviceId: Int) {
         val d = InputDevice.getDevice(deviceId) ?: return
-        if (((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+        if (!d.isVirtual &&
+            ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                 (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) &&
             started.get() && R4Native.loadError == null
         ) {
@@ -504,8 +505,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (!padConnected || R4Native.loadError != null) return
         val hasAnyGamepad = InputDevice.getDeviceIds().any { id ->
             val d = InputDevice.getDevice(id)
-            d != null && ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+            d != null && !d.isVirtual &&
+                ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                    (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
         }
         if (!hasAnyGamepad) {
             padConnected = false
@@ -1313,8 +1315,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         // Detect any controller already attached before launch so XInput is ready immediately.
         val hasPad = InputDevice.getDeviceIds().any { id ->
             val d = InputDevice.getDevice(id)
-            d != null && ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+            d != null && !d.isVirtual &&
+                ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                    (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
         }
         if (hasPad) {
             padConnected = true

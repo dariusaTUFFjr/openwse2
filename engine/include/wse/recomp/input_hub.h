@@ -1592,7 +1592,7 @@ public:
                                                ic_r, ic_g, ic_b, icon_a);
             }
             if (cfg_.show_button_labels && !btn.label.empty()) {
-                const float ch = std::clamp(br * 0.26F, 8.0F, 14.0F);
+                const float ch = std::clamp(short_side * 0.022F, 9.0F, 13.0F);
                 const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
                                                                    : (by - br - ch * 0.72F);
                 wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, ly, ch,

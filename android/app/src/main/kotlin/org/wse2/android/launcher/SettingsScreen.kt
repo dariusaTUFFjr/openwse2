@@ -486,22 +486,24 @@ private fun RglBattleSettingsSection(
 ) {
     val moduleRange = selectedModule?.battleSizeRange
     val moduleName = selectedModule?.displayName?.ifBlank { null } ?: selectedModule?.folderName
+    val bounds = rgl.battleSizeTroopBounds(moduleRange)
+    val currentTroops = rgl.battleSizeTroops(moduleRange).coerceIn(bounds.first, bounds.last)
     LauncherSectionHeader(title = "Battle size")
     LauncherGroupedCard {
-        FloatSliderListItem(
+        IntSliderListItem(
             headline = "Battle size",
-            supporting = if (moduleRange != null && moduleName != null) {
-                "$moduleName allows ${moduleRange.first} to ${moduleRange.last} soldiers"
+            supporting = if (moduleName != null) {
+                "$moduleName allows ${bounds.first} to ${bounds.last} soldiers"
             } else {
-                "Soldiers on the field at once"
+                "Soldiers on the field at once (${bounds.first} to ${bounds.last})"
             },
-            persistedValue = rgl.battleSize,
-            minValue = 0f,
-            maxValue = 1f,
-            step = 0.01f,
-            enabled = true,
-            formatValue = { v -> "${rgl.copy(battleSize = v).battleSizeTroops(moduleRange)} soldiers" },
-            onCommitValue = { v -> onUpdate { it.copy(battleSize = v) } }
+            persistedValue = currentTroops,
+            minValue = bounds.first,
+            maxValue = bounds.last,
+            step = 1,
+            enabled = bounds.last > bounds.first,
+            formatValue = { v -> "$v soldiers" },
+            onCommitValue = { troops -> onUpdate { it.withBattleSizeTroops(troops, moduleRange) } }
         )
     }
 

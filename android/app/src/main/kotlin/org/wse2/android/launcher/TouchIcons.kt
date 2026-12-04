@@ -1,0 +1,768 @@
+package org.wse2.android.launcher
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+enum class TouchIconCategory(val label: String) {
+    ALL("All"),
+    CORE("Core"),
+    MAP_UI("Map & UI"),
+    MODS_RPG("Mods & RPG"),
+    CHEATS("Cheats")
+}
+
+data class BuiltinTouchIcon(
+    val key: String,
+    val label: String,
+    val category: TouchIconCategory
+)
+
+/**
+ * Complete catalog of all 79 built-in procedural vector touch icons from
+ * `engine/include/wse/platform/touch_icons.h`, rendered natively in Compose so the
+ * Controls Editor canvas and icon picker match the in-game Vulkan touch overlay.
+ */
+object TouchIconCatalog {
+    val ALL: List<BuiltinTouchIcon> = listOf(
+        // Core Battle & Camera (23)
+        BuiltinTouchIcon("sword", "Sword", TouchIconCategory.CORE),
+        BuiltinTouchIcon("shield", "Shield", TouchIconCategory.CORE),
+        BuiltinTouchIcon("kick", "Kick", TouchIconCategory.CORE),
+        BuiltinTouchIcon("jump", "Jump", TouchIconCategory.CORE),
+        BuiltinTouchIcon("use", "Use", TouchIconCategory.CORE),
+        BuiltinTouchIcon("mount", "Mount", TouchIconCategory.CORE),
+        BuiltinTouchIcon("dismount", "Dismount", TouchIconCategory.CORE),
+        BuiltinTouchIcon("zoom", "Zoom", TouchIconCategory.CORE),
+        BuiltinTouchIcon("weapon", "Weapon", TouchIconCategory.CORE),
+        BuiltinTouchIcon("next_shield", "Next Shield", TouchIconCategory.CORE),
+        BuiltinTouchIcon("weapon_mode", "Mode", TouchIconCategory.CORE),
+        BuiltinTouchIcon("crouch", "Crouch", TouchIconCategory.CORE),
+        BuiltinTouchIcon("drop", "Drop", TouchIconCategory.CORE),
+        BuiltinTouchIcon("camera", "Camera", TouchIconCategory.CORE),
+        BuiltinTouchIcon("leave", "Leave", TouchIconCategory.CORE),
+        BuiltinTouchIcon("pause", "Pause / Esc", TouchIconCategory.CORE),
+        BuiltinTouchIcon("orders", "Orders", TouchIconCategory.CORE),
+        BuiltinTouchIcon("orders_more", "More", TouchIconCategory.CORE),
+        BuiltinTouchIcon("up", "Up", TouchIconCategory.CORE),
+        BuiltinTouchIcon("down", "Down", TouchIconCategory.CORE),
+        BuiltinTouchIcon("left", "Left", TouchIconCategory.CORE),
+        BuiltinTouchIcon("right", "Right", TouchIconCategory.CORE),
+        BuiltinTouchIcon("select", "Select", TouchIconCategory.CORE),
+        // Campaign Map, Party, Trade & UI (11)
+        BuiltinTouchIcon("map_look", "Map Look", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("fast_travel", "Fast Travel", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("map_home", "Map Home", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("map_follow", "Map Follow", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("rest", "Rest", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("stack_all", "Stack / Ctrl", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("give_all", "Give All", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("ten", "10x", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("cancel", "Cancel X", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("keyboard", "Keyboard", TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("chat", "Chat", TouchIconCategory.MAP_UI),
+        // Mod-specific & General RPG (33)
+        BuiltinTouchIcon("spell", "Spell", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("blessing", "Blessing", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("whistle", "Whistle", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("brace", "Spear Brace", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("shield_bash", "Shield Bash", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("warcry", "War Horn", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("formation", "Formation", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("sprint", "Sprint", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("volley", "Volley", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("naval", "Naval Helm", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("tactical_map", "Tactical Map", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("heal", "Heal Cross", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("potion", "Potion", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("necro", "Skull", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("grimoire", "Book", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("hero_skill", "Yin Yang", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("aura", "Flame", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("insight", "Insight", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("martial", "Fist", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("rear_horse", "Rear Horse", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("star", "Star", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("crown", "Crown", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("tower", "Tower", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("torch", "Torch", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("purse", "Purse", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("scroll", "Scroll", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("tent", "Tent", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("key", "Key", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("heart", "Heart", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("bell", "Bell", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("lightning", "Lightning", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("bag", "Bag", TouchIconCategory.MODS_RPG),
+        BuiltinTouchIcon("flag", "Flag", TouchIconCategory.MODS_RPG),
+        // Cheat icons (12)
+        BuiltinTouchIcon("cheats", "Cheats", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("heal_self", "Heal Self", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("heal_horse", "Heal Horse", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("ko_enemy", "KO One", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("ko_all", "KO All", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("slowmo", "Slow-Mo", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("ai_ctrl", "AI Ctrl", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("teleport", "Teleport", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("reveal_map", "Reveal Map", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("gold", "Gold+", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("xp", "XP+", TouchIconCategory.CHEATS),
+        BuiltinTouchIcon("console", "Console", TouchIconCategory.CHEATS)
+    )
+
+    private val LEGACY_ALIASES: Map<String, String> = mapOf(
+        "jump_arrow" to "jump",
+        "boot_kick" to "kick",
+        "hand_use" to "use",
+        "horse_mount" to "mount",
+        "horse_dismount" to "dismount",
+        "crosshair" to "zoom",
+        "switch_weapon" to "weapon",
+        "drop_item" to "drop",
+        "eye_cam" to "camera",
+        "door_exit" to "leave",
+        "banner_orders" to "orders",
+        "pause_bars" to "pause",
+        "hourglass" to "rest",
+        "fast_forward" to "fast_travel",
+        "compass_look" to "map_look",
+        "ten_badge" to "ten",
+        "cancel_x" to "cancel",
+        "chat_bubble" to "chat",
+        "spell_spark" to "spell",
+        "sun_blessing" to "blessing",
+        "horse_whistle" to "whistle",
+        "spear_brace" to "brace",
+        "war_horn" to "warcry",
+        "formation_wall" to "formation",
+        "sprint_dash" to "sprint",
+        "volley_arrows" to "volley",
+        "helm_anchor" to "naval",
+        "heal_cross" to "heal",
+        "flask_potion" to "potion",
+        "skull_necro" to "necro",
+        "book_grimoire" to "grimoire",
+        "yin_yang" to "hero_skill",
+        "flame_aura" to "aura",
+        "eye_insight" to "insight",
+        "fist_martial" to "martial",
+        "horse_rear" to "rear_horse",
+        "key_item" to "key",
+        "target_flag" to "flag"
+    )
+
+    fun canonicalKey(name: String): String = LEGACY_ALIASES[name] ?: name
+}
+
+@Composable
+fun TouchIconGlyph(
+    iconName: String,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val r = (size.minDimension * 0.44f).coerceAtLeast(1f)
+        drawTouchIcon(
+            iconName = iconName,
+            cx = size.width * 0.5f,
+            cy = size.height * 0.5f,
+            radius = r,
+            color = tint
+        )
+    }
+}
+
+private class ComposeIconPen(
+    private val scope: DrawScope,
+    private val cx: Float,
+    private val cy: Float,
+    private val r: Float,
+    private val stroke: Float,
+    private val color: Color
+) {
+    fun tri(x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float) {
+        val p = Path().apply {
+            moveTo(cx + x0 * r, cy + y0 * r)
+            lineTo(cx + x1 * r, cy + y1 * r)
+            lineTo(cx + x2 * r, cy + y2 * r)
+            close()
+        }
+        scope.drawPath(p, color = color)
+    }
+
+    fun rect(x0: Float, y0: Float, x1: Float, y1: Float) {
+        val left = cx + minOf(x0, x1) * r
+        val top = cy + minOf(y0, y1) * r
+        val w = kotlin.math.abs(x1 - x0) * r
+        val h = kotlin.math.abs(y1 - y0) * r
+        scope.drawRect(color = color, topLeft = Offset(left, top), size = Size(w, h))
+    }
+
+    fun line(x0: Float, y0: Float, x1: Float, y1: Float, widthScale: Float = 1f) {
+        scope.drawLine(
+            color = color,
+            start = Offset(cx + x0 * r, cy + y0 * r),
+            end = Offset(cx + x1 * r, cy + y1 * r),
+            strokeWidth = stroke * widthScale,
+            cap = StrokeCap.Butt
+        )
+    }
+
+    fun dot(nx: Float, ny: Float, radNorm: Float) {
+        scope.drawCircle(
+            color = color,
+            radius = (radNorm * r).coerceAtLeast(0.75f),
+            center = Offset(cx + nx * r, cy + ny * r)
+        )
+    }
+
+    fun ring(nx: Float, ny: Float, radNorm: Float, widthScale: Float = 1f) {
+        scope.drawCircle(
+            color = color,
+            radius = (radNorm * r).coerceAtLeast(1f),
+            center = Offset(cx + nx * r, cy + ny * r),
+            style = Stroke(width = stroke * widthScale)
+        )
+    }
+
+    fun shieldOutline(scale: Float = 1f) {
+        val s = scale
+        line(-0.58f * s, -0.65f * s, 0.58f * s, -0.65f * s)
+        line(-0.58f * s, -0.65f * s, -0.52f * s, 0.12f * s)
+        line(0.58f * s, -0.65f * s, 0.52f * s, 0.12f * s)
+        line(-0.52f * s, 0.12f * s, 0f, 0.78f * s)
+        line(0.52f * s, 0.12f * s, 0f, 0.78f * s)
+    }
+
+    fun chevron(cxN: Float, cyN: Float, dirX: Float, dirY: Float, sizeN: Float) {
+        val px = -dirY
+        val py = dirX
+        val tipX = cxN + dirX * sizeN
+        val tipY = cyN + dirY * sizeN
+        val bx = cxN - dirX * sizeN * 0.45f
+        val by = cyN - dirY * sizeN * 0.45f
+        line(bx + px * sizeN * 0.85f, by + py * sizeN * 0.85f, tipX, tipY)
+        line(bx - px * sizeN * 0.85f, by - py * sizeN * 0.85f, tipX, tipY)
+    }
+}
+
+fun DrawScope.drawTouchIcon(
+    iconName: String,
+    cx: Float,
+    cy: Float,
+    radius: Float,
+    color: Color
+) {
+    if (radius <= 1f || color.alpha <= 0.01f) return
+    val stroke = (radius * 0.15f).coerceIn(1.3f, 4.5f)
+    val p = ComposeIconPen(this, cx, cy, radius, stroke, color)
+    val key = TouchIconCatalog.canonicalKey(iconName)
+
+    when (key) {
+        "sword" -> {
+            p.line(-0.55f, 0.55f, 0.62f, -0.62f, 1.25f)
+            p.tri(0.48f, -0.68f, 0.74f, -0.74f, 0.68f, -0.48f)
+            p.line(-0.42f, 0.08f, -0.08f, 0.42f, 1.15f)
+            p.dot(-0.62f, 0.62f, 0.12f)
+        }
+        "shield" -> {
+            p.shieldOutline(1f)
+            p.line(0f, -0.45f, 0f, 0.50f, 0.8f)
+        }
+        "kick" -> {
+            p.line(-0.50f, -0.55f, -0.22f, 0.25f, 1.25f)
+            p.line(-0.22f, 0.25f, 0.42f, 0.32f, 1.35f)
+            p.line(0.45f, -0.15f, 0.78f, -0.25f, 0.85f)
+            p.line(0.50f, 0.10f, 0.82f, 0.10f, 0.85f)
+        }
+        "jump" -> {
+            p.line(0f, 0.58f, 0f, -0.58f, 1.15f)
+            p.chevron(0f, -0.35f, 0f, -1f, 0.42f)
+            p.line(-0.48f, 0.68f, 0.48f, 0.68f, 0.9f)
+        }
+        "use" -> {
+            p.ring(0f, 0.22f, 0.36f, 1f)
+            p.line(-0.30f, -0.12f, -0.34f, -0.52f, 0.95f)
+            p.line(-0.10f, -0.18f, -0.10f, -0.68f, 0.95f)
+            p.line(0.12f, -0.18f, 0.14f, -0.65f, 0.95f)
+            p.line(0.32f, -0.06f, 0.40f, -0.46f, 0.95f)
+        }
+        "mount" -> {
+            p.line(-0.55f, 0.45f, 0.55f, 0.45f, 1.1f)
+            p.line(-0.45f, 0.45f, -0.35f, -0.05f, 1f)
+            p.line(0.45f, 0.45f, 0.35f, -0.05f, 1f)
+            p.line(0f, 0.15f, 0f, -0.62f, 1.05f)
+            p.chevron(0f, -0.45f, 0f, -1f, 0.34f)
+        }
+        "dismount" -> {
+            p.line(-0.55f, -0.48f, 0.55f, -0.48f, 1.1f)
+            p.line(0f, -0.22f, 0f, 0.58f, 1.05f)
+            p.chevron(0f, 0.40f, 0f, 1f, 0.36f)
+        }
+        "zoom" -> {
+            p.ring(0f, 0f, 0.56f, 0.95f)
+            p.line(0f, -0.82f, 0f, -0.34f, 0.9f)
+            p.line(0f, 0.34f, 0f, 0.82f, 0.9f)
+            p.line(-0.82f, 0f, -0.34f, 0f, 0.9f)
+            p.line(0.34f, 0f, 0.82f, 0f, 0.9f)
+            p.dot(0f, 0f, 0.10f)
+        }
+        "weapon" -> {
+            p.line(-0.45f, -0.42f, 0.45f, -0.42f, 1f)
+            p.chevron(0.35f, -0.42f, 1f, 0f, 0.25f)
+            p.line(0.45f, 0.42f, -0.45f, 0.42f, 1f)
+            p.chevron(-0.35f, 0.42f, -1f, 0f, 0.25f)
+            p.line(-0.22f, 0.18f, 0.22f, -0.18f, 0.95f)
+        }
+        "next_shield" -> {
+            p.shieldOutline(0.75f)
+            p.chevron(0.55f, 0f, 1f, 0f, 0.28f)
+        }
+        "weapon_mode" -> {
+            p.line(-0.60f, 0.60f, 0.60f, -0.60f, 1.1f)
+            p.chevron(0.45f, -0.45f, 0.707f, -0.707f, 0.30f)
+            p.chevron(-0.45f, 0.45f, -0.707f, 0.707f, 0.30f)
+        }
+        "crouch" -> {
+            p.dot(0f, -0.48f, 0.18f)
+            p.line(0f, -0.22f, -0.28f, 0.22f, 1.15f)
+            p.line(-0.28f, 0.22f, 0.38f, 0.22f, 1.15f)
+            p.line(0.38f, 0.22f, 0.38f, 0.62f, 1.15f)
+            p.line(-0.55f, 0.68f, 0.55f, 0.68f, 0.85f)
+        }
+        "drop" -> {
+            p.line(0f, -0.62f, 0f, 0.26f, 1.05f)
+            p.chevron(0f, 0.14f, 0f, 1f, 0.34f)
+            p.line(-0.56f, 0.58f, 0.56f, 0.58f, 1.05f)
+            p.line(-0.56f, 0.36f, -0.56f, 0.58f, 1f)
+            p.line(0.56f, 0.36f, 0.56f, 0.58f, 1f)
+        }
+        "camera" -> {
+            p.line(-0.72f, 0f, 0f, -0.46f, 1f)
+            p.line(0f, -0.46f, 0.72f, 0f, 1f)
+            p.line(-0.72f, 0f, 0f, 0.46f, 1f)
+            p.line(0f, 0.46f, 0.72f, 0f, 1f)
+            p.dot(0f, 0f, 0.22f)
+        }
+        "leave" -> {
+            p.line(-0.48f, -0.62f, 0.18f, -0.62f, 1f)
+            p.line(-0.48f, -0.62f, -0.48f, 0.62f, 1f)
+            p.line(-0.48f, 0.62f, 0.18f, 0.62f, 1f)
+            p.line(-0.08f, 0f, 0.68f, 0f, 1.1f)
+            p.chevron(0.52f, 0f, 1f, 0f, 0.32f)
+        }
+        "pause" -> {
+            p.rect(-0.38f, -0.52f, -0.12f, 0.52f)
+            p.rect(0.12f, -0.52f, 0.38f, 0.52f)
+        }
+        "orders" -> {
+            p.line(-0.45f, -0.68f, -0.45f, 0.70f, 1.1f)
+            p.line(-0.45f, -0.60f, 0.55f, -0.32f, 1.05f)
+            p.line(0.55f, -0.32f, -0.45f, 0.05f, 1.05f)
+        }
+        "orders_more" -> {
+            p.dot(-0.48f, 0f, 0.15f)
+            p.dot(0f, 0f, 0.15f)
+            p.dot(0.48f, 0f, 0.15f)
+        }
+        "up" -> p.chevron(0f, -0.08f, 0f, -1f, 0.52f)
+        "down" -> p.chevron(0f, 0.08f, 0f, 1f, 0.52f)
+        "left" -> p.chevron(-0.08f, 0f, -1f, 0f, 0.52f)
+        "right" -> p.chevron(0.08f, 0f, 1f, 0f, 0.52f)
+        "select" -> {
+            p.line(-0.52f, 0.06f, -0.14f, 0.48f, 1.2f)
+            p.line(-0.14f, 0.48f, 0.60f, -0.45f, 1.2f)
+        }
+        "map_look" -> {
+            p.ring(0f, 0f, 0.62f, 0.95f)
+            p.tri(0f, -0.48f, -0.18f, 0.04f, 0.18f, 0.04f)
+            p.line(-0.14f, 0.06f, 0f, 0.46f, 0.85f)
+            p.line(0.14f, 0.06f, 0f, 0.46f, 0.85f)
+        }
+        "fast_travel" -> {
+            p.tri(-0.62f, -0.45f, 0.04f, 0f, -0.62f, 0.45f)
+            p.tri(0.02f, -0.45f, 0.68f, 0f, 0.02f, 0.45f)
+        }
+        "map_home" -> {
+            p.line(-0.60f, 0.02f, 0f, -0.58f, 1.1f)
+            p.line(0f, -0.58f, 0.60f, 0.02f, 1.1f)
+            p.line(-0.42f, 0.02f, -0.42f, 0.58f, 1f)
+            p.line(0.42f, 0.02f, 0.42f, 0.58f, 1f)
+            p.line(-0.42f, 0.58f, 0.42f, 0.58f, 1f)
+        }
+        "map_follow" -> {
+            p.ring(0f, 0f, 0.45f, 1f)
+            p.dot(0f, 0f, 0.16f)
+            p.chevron(0f, -0.68f, 0f, -1f, 0.22f)
+        }
+        "rest" -> {
+            p.line(-0.46f, -0.60f, 0.46f, -0.60f, 1.1f)
+            p.line(-0.46f, 0.60f, 0.46f, 0.60f, 1.1f)
+            p.line(-0.38f, -0.60f, 0.38f, 0.60f, 0.95f)
+            p.line(0.38f, -0.60f, -0.38f, 0.60f, 0.95f)
+        }
+        "stack_all" -> {
+            p.line(-0.55f, -0.38f, 0.55f, -0.38f, 1.05f)
+            p.line(-0.55f, 0f, 0.55f, 0f, 1.05f)
+            p.line(-0.55f, 0.38f, 0.55f, 0.38f, 1.05f)
+            p.chevron(0.45f, 0f, 1f, 0f, 0.28f)
+        }
+        "give_all" -> {
+            p.line(-0.55f, -0.38f, 0.55f, -0.38f, 1.05f)
+            p.line(-0.55f, 0f, 0.55f, 0f, 1.05f)
+            p.line(-0.55f, 0.38f, 0.55f, 0.38f, 1.05f)
+            p.chevron(-0.45f, 0f, -1f, 0f, 0.28f)
+        }
+        "ten" -> {
+            p.line(-0.42f, -0.45f, -0.42f, 0.48f, 1.15f)
+            p.line(-0.56f, -0.28f, -0.42f, -0.45f, 0.95f)
+            p.ring(0.24f, 0f, 0.38f, 1.05f)
+        }
+        "cancel" -> {
+            p.line(-0.48f, -0.48f, 0.48f, 0.48f, 1.2f)
+            p.line(0.48f, -0.48f, -0.48f, 0.48f, 1.2f)
+        }
+        "keyboard" -> {
+            p.line(-0.68f, -0.38f, 0.68f, -0.38f, 0.95f)
+            p.line(-0.68f, 0.40f, 0.68f, 0.40f, 0.95f)
+            p.line(-0.68f, -0.38f, -0.68f, 0.40f, 0.95f)
+            p.line(0.68f, -0.38f, 0.68f, 0.40f, 0.95f)
+            p.dot(-0.38f, -0.10f, 0.08f)
+            p.dot(0f, -0.10f, 0.08f)
+            p.dot(0.38f, -0.10f, 0.08f)
+            p.line(-0.34f, 0.18f, 0.34f, 0.18f, 0.9f)
+        }
+        "chat" -> {
+            p.line(-0.60f, -0.45f, 0.60f, -0.45f, 0.95f)
+            p.line(0.60f, -0.45f, 0.60f, 0.28f, 0.95f)
+            p.line(0.60f, 0.28f, -0.10f, 0.28f, 0.95f)
+            p.line(-0.10f, 0.28f, -0.48f, 0.60f, 0.95f)
+            p.line(-0.48f, 0.60f, -0.40f, 0.28f, 0.95f)
+            p.line(-0.40f, 0.28f, -0.60f, 0.28f, 0.95f)
+            p.line(-0.60f, 0.28f, -0.60f, -0.45f, 0.95f)
+        }
+        "spell" -> {
+            p.tri(0f, -0.78f, -0.16f, 0f, 0.16f, 0f)
+            p.tri(0f, 0.78f, -0.16f, 0f, 0.16f, 0f)
+            p.tri(-0.78f, 0f, 0f, -0.16f, 0f, 0.16f)
+            p.tri(0.78f, 0f, 0f, -0.16f, 0f, 0.16f)
+        }
+        "blessing" -> {
+            p.ring(0f, 0f, 0.32f, 1f)
+            for (i in 0 until 8) {
+                val a = i * (PI / 4.0)
+                val ca = cos(a).toFloat()
+                val sa = sin(a).toFloat()
+                p.line(ca * 0.48f, sa * 0.48f, ca * 0.76f, sa * 0.76f, 0.9f)
+            }
+        }
+        "whistle" -> {
+            p.line(-0.45f, 0.55f, -0.25f, -0.35f, 1.25f)
+            p.line(-0.25f, -0.35f, 0.15f, -0.10f, 1.2f)
+            p.line(-0.25f, -0.35f, -0.35f, -0.62f, 1f)
+            p.line(0.32f, -0.38f, 0.56f, -0.52f, 0.85f)
+            p.line(0.38f, -0.08f, 0.68f, -0.10f, 0.85f)
+            p.line(0.34f, 0.20f, 0.58f, 0.30f, 0.85f)
+        }
+        "brace" -> {
+            p.line(-0.55f, 0.58f, 0.58f, -0.55f, 1.15f)
+            p.tri(0.38f, -0.62f, 0.72f, -0.72f, 0.62f, -0.38f)
+            p.line(-0.70f, 0.62f, 0.18f, 0.62f, 1f)
+        }
+        "shield_bash" -> {
+            p.shieldOutline(0.72f)
+            p.line(0.46f, -0.30f, 0.76f, -0.45f, 0.95f)
+            p.line(0.50f, 0f, 0.82f, 0f, 0.95f)
+            p.line(0.46f, 0.30f, 0.76f, 0.45f, 0.95f)
+        }
+        "warcry" -> {
+            p.line(-0.62f, 0.32f, 0.15f, -0.15f, 1f)
+            p.tri(0.05f, -0.18f, 0.58f, -0.58f, 0.58f, 0.22f)
+            p.line(-0.62f, 0.32f, -0.40f, 0.54f, 1f)
+        }
+        "formation" -> {
+            p.rect(-0.68f, -0.38f, -0.28f, 0.42f)
+            p.rect(-0.18f, -0.48f, 0.18f, 0.48f)
+            p.rect(0.28f, -0.38f, 0.68f, 0.42f)
+        }
+        "sprint" -> {
+            p.chevron(-0.15f, 0f, 1f, 0f, 0.42f)
+            p.chevron(0.32f, 0f, 1f, 0f, 0.42f)
+            p.line(-0.72f, -0.28f, -0.38f, -0.28f, 0.9f)
+            p.line(-0.72f, 0.28f, -0.38f, 0.28f, 0.9f)
+        }
+        "volley" -> {
+            for (off in floatArrayOf(-0.34f, 0f, 0.34f)) {
+                val d = off * 0.5f
+                p.line(-0.48f + d, 0.48f + d, 0.48f + d, -0.48f + d, 0.85f)
+                p.chevron(0.36f + d, -0.36f + d, 0.707f, -0.707f, 0.18f)
+            }
+        }
+        "naval" -> {
+            p.ring(0f, -0.46f, 0.16f, 0.9f)
+            p.line(0f, -0.28f, 0f, 0.62f, 1.1f)
+            p.line(-0.40f, -0.08f, 0.40f, -0.08f, 1f)
+            p.line(-0.52f, 0.28f, 0f, 0.65f, 1.05f)
+            p.line(0.52f, 0.28f, 0f, 0.65f, 1.05f)
+        }
+        "tactical_map" -> {
+            p.line(-0.62f, -0.46f, -0.20f, -0.58f, 0.95f)
+            p.line(-0.20f, -0.58f, 0.22f, -0.42f, 0.95f)
+            p.line(0.22f, -0.42f, 0.62f, -0.56f, 0.95f)
+            p.line(-0.62f, 0.54f, -0.20f, 0.42f, 0.95f)
+            p.line(-0.20f, 0.42f, 0.22f, 0.58f, 0.95f)
+            p.line(0.22f, 0.58f, 0.62f, 0.44f, 0.95f)
+            p.line(-0.62f, -0.46f, -0.62f, 0.54f, 0.95f)
+            p.line(-0.20f, -0.58f, -0.20f, 0.42f, 0.8f)
+            p.line(0.22f, -0.42f, 0.22f, 0.58f, 0.8f)
+            p.line(0.62f, -0.56f, 0.62f, 0.44f, 0.95f)
+        }
+        "heal" -> {
+            p.rect(-0.18f, -0.60f, 0.18f, 0.60f)
+            p.rect(-0.60f, -0.18f, 0.60f, 0.18f)
+        }
+        "potion" -> {
+            p.line(-0.20f, -0.64f, 0.20f, -0.64f, 1.05f)
+            p.line(-0.14f, -0.64f, -0.14f, -0.26f, 0.95f)
+            p.line(0.14f, -0.64f, 0.14f, -0.26f, 0.95f)
+            p.line(-0.14f, -0.26f, -0.52f, 0.42f, 1f)
+            p.line(0.14f, -0.26f, 0.52f, 0.42f, 1f)
+            p.line(-0.52f, 0.42f, -0.38f, 0.62f, 1f)
+            p.line(0.52f, 0.42f, 0.38f, 0.62f, 1f)
+            p.line(-0.38f, 0.62f, 0.38f, 0.62f, 1f)
+        }
+        "necro" -> {
+            p.ring(0f, -0.14f, 0.46f, 1f)
+            p.dot(-0.18f, -0.16f, 0.11f)
+            p.dot(0.18f, -0.16f, 0.11f)
+            p.line(-0.22f, 0.34f, -0.22f, 0.60f, 0.95f)
+            p.line(0f, 0.34f, 0f, 0.60f, 0.95f)
+            p.line(0.22f, 0.34f, 0.22f, 0.60f, 0.95f)
+        }
+        "grimoire" -> {
+            p.line(-0.58f, -0.52f, 0f, -0.38f, 1f)
+            p.line(0.58f, -0.52f, 0f, -0.38f, 1f)
+            p.line(-0.58f, 0.48f, 0f, 0.62f, 1f)
+            p.line(0.58f, 0.48f, 0f, 0.62f, 1f)
+            p.line(-0.58f, -0.52f, -0.58f, 0.48f, 1f)
+            p.line(0.58f, -0.52f, 0.58f, 0.48f, 1f)
+            p.line(0f, -0.38f, 0f, 0.62f, 0.9f)
+        }
+        "hero_skill" -> {
+            p.ring(0f, 0f, 0.62f, 1f)
+            p.line(0f, -0.60f, 0.16f, -0.18f, 0.9f)
+            p.line(0.16f, -0.18f, -0.16f, 0.18f, 0.9f)
+            p.line(-0.16f, 0.18f, 0f, 0.60f, 0.9f)
+            p.dot(0f, -0.30f, 0.10f)
+            p.dot(0f, 0.30f, 0.10f)
+        }
+        "aura" -> {
+            p.tri(0f, -0.74f, -0.46f, 0.22f, 0.46f, 0.22f)
+            p.tri(-0.46f, 0.22f, 0.46f, 0.22f, 0f, 0.68f)
+        }
+        "insight" -> {
+            p.line(-0.70f, 0f, 0f, -0.44f, 0.95f)
+            p.line(0f, -0.44f, 0.70f, 0f, 0.95f)
+            p.line(-0.70f, 0f, 0f, 0.44f, 0.95f)
+            p.line(0f, 0.44f, 0.70f, 0f, 0.95f)
+            p.ring(0f, 0f, 0.20f, 0.9f)
+            p.line(0f, -0.74f, 0f, -0.54f, 0.85f)
+        }
+        "martial" -> {
+            p.rect(-0.46f, -0.40f, 0.46f, 0.28f)
+            p.rect(-0.28f, 0.28f, 0.28f, 0.62f)
+        }
+        "rear_horse" -> {
+            p.line(-0.45f, 0.52f, 0.15f, -0.48f, 1.2f)
+            p.line(0.15f, -0.48f, 0.55f, -0.22f, 1.1f)
+            p.line(-0.62f, 0.62f, 0.62f, 0.62f, 1f)
+        }
+        "star" -> {
+            for (i in 0 until 5) {
+                val a0 = -PI * 0.5 + i * (2.0 * PI / 5.0)
+                val a1 = a0 + (2.0 * PI / 5.0) * 2.0
+                p.line(
+                    cos(a0).toFloat() * 0.68f,
+                    sin(a0).toFloat() * 0.68f,
+                    cos(a1).toFloat() * 0.68f,
+                    sin(a1).toFloat() * 0.68f,
+                    0.95f
+                )
+            }
+        }
+        "crown" -> {
+            p.line(-0.60f, 0.44f, 0.60f, 0.44f, 1.1f)
+            p.line(-0.60f, 0.44f, -0.60f, -0.34f, 1f)
+            p.line(0.60f, 0.44f, 0.60f, -0.34f, 1f)
+            p.line(-0.60f, -0.34f, -0.22f, 0.04f, 1f)
+            p.line(-0.22f, 0.04f, 0f, -0.50f, 1f)
+            p.line(0f, -0.50f, 0.22f, 0.04f, 1f)
+            p.line(0.22f, 0.04f, 0.60f, -0.34f, 1f)
+        }
+        "tower" -> {
+            p.line(-0.38f, -0.56f, -0.38f, 0.62f, 1.05f)
+            p.line(0.38f, -0.56f, 0.38f, 0.62f, 1.05f)
+            p.line(-0.46f, 0.62f, 0.46f, 0.62f, 1.1f)
+            p.line(-0.44f, -0.56f, 0.44f, -0.56f, 1.05f)
+            p.rect(-0.14f, 0.16f, 0.14f, 0.62f)
+        }
+        "torch" -> {
+            p.line(0f, -0.10f, 0f, 0.68f, 1.15f)
+            p.tri(0f, -0.72f, -0.28f, -0.14f, 0.28f, -0.14f)
+        }
+        "purse" -> {
+            p.ring(0f, 0.20f, 0.42f, 1.05f)
+            p.line(-0.24f, -0.26f, 0.24f, -0.26f, 1.05f)
+            p.line(-0.18f, -0.26f, -0.28f, -0.54f, 0.95f)
+            p.line(0.18f, -0.26f, 0.28f, -0.54f, 0.95f)
+        }
+        "scroll" -> {
+            p.line(-0.44f, -0.56f, 0.44f, -0.56f, 1.05f)
+            p.line(-0.44f, 0.56f, 0.44f, 0.56f, 1.05f)
+            p.line(-0.44f, -0.56f, -0.44f, 0.56f, 0.95f)
+            p.line(0.44f, -0.56f, 0.44f, 0.56f, 0.95f)
+            p.line(-0.24f, -0.20f, 0.24f, -0.20f, 0.85f)
+            p.line(-0.24f, 0.14f, 0.24f, 0.14f, 0.85f)
+        }
+        "tent" -> {
+            p.line(-0.64f, 0.54f, 0f, -0.56f, 1.1f)
+            p.line(0f, -0.56f, 0.64f, 0.54f, 1.1f)
+            p.line(-0.64f, 0.54f, 0.64f, 0.54f, 1.05f)
+            p.line(0f, -0.02f, 0f, 0.54f, 0.95f)
+        }
+        "key" -> {
+            p.ring(-0.34f, 0f, 0.28f, 1f)
+            p.line(-0.04f, 0f, 0.64f, 0f, 1.05f)
+            p.line(0.38f, 0f, 0.38f, 0.26f, 1f)
+            p.line(0.58f, 0f, 0.58f, 0.26f, 1f)
+        }
+        "heart" -> {
+            p.tri(-0.56f, -0.10f, 0.56f, -0.10f, 0f, 0.64f)
+            p.dot(-0.28f, -0.20f, 0.30f)
+            p.dot(0.28f, -0.20f, 0.30f)
+        }
+        "bell" -> {
+            p.line(-0.50f, 0.34f, 0.50f, 0.34f, 1.1f)
+            p.line(-0.42f, 0.34f, -0.26f, -0.44f, 1f)
+            p.line(0.42f, 0.34f, 0.26f, -0.44f, 1f)
+            p.line(-0.26f, -0.44f, 0.26f, -0.44f, 1f)
+            p.dot(0f, 0.56f, 0.12f)
+        }
+        "lightning" -> {
+            p.line(0.18f, -0.68f, -0.28f, 0.04f, 1.15f)
+            p.line(-0.28f, 0.04f, 0.22f, 0.04f, 1.15f)
+            p.line(0.22f, 0.04f, -0.18f, 0.68f, 1.15f)
+        }
+        "bag" -> {
+            p.line(-0.46f, -0.24f, 0.46f, -0.24f, 1f)
+            p.line(-0.52f, 0.56f, 0.52f, 0.56f, 1f)
+            p.line(-0.46f, -0.24f, -0.52f, 0.56f, 1f)
+            p.line(0.46f, -0.24f, 0.52f, 0.56f, 1f)
+            p.line(-0.24f, -0.24f, -0.24f, -0.52f, 0.95f)
+            p.line(0.24f, -0.24f, 0.24f, -0.52f, 0.95f)
+            p.line(-0.24f, -0.52f, 0.24f, -0.52f, 0.95f)
+        }
+        "flag" -> {
+            p.line(-0.34f, -0.64f, -0.34f, 0.64f, 1.1f)
+            p.tri(-0.34f, -0.60f, 0.56f, -0.28f, -0.34f, 0.04f)
+            p.line(-0.56f, 0.64f, 0.08f, 0.64f, 0.95f)
+        }
+        "cheats" -> {
+            p.line(-0.56f, 0.44f, 0.56f, 0.44f, 1.05f)
+            p.line(-0.56f, 0.44f, -0.48f, -0.22f, 1f)
+            p.line(0.56f, 0.44f, 0.48f, -0.22f, 1f)
+            p.line(-0.48f, -0.22f, -0.18f, 0.08f, 1f)
+            p.line(-0.18f, 0.08f, 0f, -0.44f, 1f)
+            p.line(0f, -0.44f, 0.18f, 0.08f, 1f)
+            p.line(0.18f, 0.08f, 0.48f, -0.22f, 1f)
+            p.dot(0f, -0.66f, 0.10f)
+        }
+        "heal_self" -> {
+            p.ring(0f, 0f, 0.62f, 0.9f)
+            p.rect(-0.14f, -0.38f, 0.14f, 0.38f)
+            p.rect(-0.38f, -0.14f, 0.38f, 0.14f)
+        }
+        "heal_horse" -> {
+            p.line(-0.54f, 0.50f, -0.34f, -0.34f, 1.2f)
+            p.line(-0.34f, -0.34f, 0.02f, -0.12f, 1.15f)
+            p.line(-0.34f, -0.34f, -0.42f, -0.60f, 0.95f)
+            p.rect(0.28f, -0.34f, 0.46f, 0.26f)
+            p.rect(0.08f, -0.14f, 0.66f, 0.06f)
+        }
+        "ko_enemy" -> {
+            p.ring(0f, 0f, 0.58f, 0.9f)
+            p.line(0.14f, -0.42f, -0.16f, 0.04f, 1.05f)
+            p.line(-0.16f, 0.04f, 0.14f, 0.04f, 1.05f)
+            p.line(0.14f, 0.04f, -0.14f, 0.44f, 1.05f)
+        }
+        "ko_all" -> {
+            p.line(-0.14f, -0.64f, -0.46f, 0.02f, 1.05f)
+            p.line(-0.46f, 0.02f, -0.14f, 0.02f, 1.05f)
+            p.line(-0.14f, 0.02f, -0.44f, 0.64f, 1.05f)
+            p.line(0.46f, -0.64f, 0.14f, 0.02f, 1.05f)
+            p.line(0.14f, 0.02f, 0.46f, 0.02f, 1.05f)
+            p.line(0.46f, 0.02f, 0.16f, 0.64f, 1.05f)
+        }
+        "slowmo" -> {
+            p.ring(0f, 0f, 0.62f, 0.95f)
+            p.line(0f, 0f, 0f, -0.42f, 1.05f)
+            p.line(0f, 0f, 0.34f, 0.22f, 1.05f)
+            p.dot(0f, 0f, 0.10f)
+        }
+        "ai_ctrl" -> {
+            p.line(-0.48f, -0.34f, 0.48f, -0.34f, 1f)
+            p.line(-0.48f, 0.44f, 0.48f, 0.44f, 1f)
+            p.line(-0.48f, -0.34f, -0.48f, 0.44f, 1f)
+            p.line(0.48f, -0.34f, 0.48f, 0.44f, 1f)
+            p.line(0f, -0.34f, 0f, -0.62f, 0.95f)
+            p.dot(0f, -0.66f, 0.10f)
+            p.dot(-0.20f, 0.04f, 0.10f)
+            p.dot(0.20f, 0.04f, 0.10f)
+        }
+        "teleport" -> {
+            p.ring(0f, -0.22f, 0.30f, 1f)
+            p.tri(-0.26f, -0.02f, 0.26f, -0.02f, 0f, 0.48f)
+            p.line(-0.56f, 0.60f, 0.56f, 0.60f, 0.95f)
+        }
+        "reveal_map" -> {
+            p.line(-0.62f, 0f, 0f, -0.36f, 0.95f)
+            p.line(0f, -0.36f, 0.62f, 0f, 0.95f)
+            p.line(-0.62f, 0f, 0f, 0.36f, 0.95f)
+            p.line(0f, 0.36f, 0.62f, 0f, 0.95f)
+            p.dot(0f, 0f, 0.16f)
+            p.line(0f, -0.72f, 0f, -0.50f, 0.9f)
+            p.line(0f, 0.50f, 0f, 0.72f, 0.9f)
+        }
+        "gold" -> {
+            p.ring(-0.14f, 0.06f, 0.46f, 1f)
+            p.line(-0.14f, -0.18f, -0.14f, 0.30f, 0.95f)
+            p.rect(0.42f, -0.62f, 0.56f, -0.22f)
+            p.rect(0.29f, -0.49f, 0.69f, -0.35f)
+        }
+        "xp" -> {
+            p.chevron(-0.14f, -0.24f, 0f, -1f, 0.34f)
+            p.chevron(-0.14f, 0.24f, 0f, -1f, 0.34f)
+            p.rect(0.44f, -0.46f, 0.58f, -0.06f)
+            p.rect(0.31f, -0.33f, 0.71f, -0.19f)
+        }
+        "console" -> {
+            p.chevron(-0.22f, 0f, 1f, 0f, 0.36f)
+            p.line(0.10f, 0.34f, 0.62f, 0.34f, 1.15f)
+        }
+        else -> {
+            // Fallback minimalist star for any unknown icon key
+            p.ring(0f, 0f, 0.48f, 1f)
+            p.dot(0f, 0f, 0.14f)
+        }
+    }
+}

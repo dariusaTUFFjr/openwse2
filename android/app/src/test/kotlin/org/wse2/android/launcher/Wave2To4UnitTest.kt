@@ -352,4 +352,84 @@ class Wave2To4UnitTest {
         assertTrue(modBtn != null && modBtn.optString("label") == "Bash")
         assertEquals("keep_me", root.getJSONObject("meta").optString("custom_extra"))
     }
+
+    @Test
+    fun touchIconCatalogExposesAllBuiltInIconsIncludingOldIcons() {
+        val keys = TouchIconCatalog.ALL.map { it.key }
+        assertEquals(79, keys.size)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(TouchIconCatalog.ALL.size, ControlsEditorCodec.BUILTIN_ICON_CHOICES.size)
+        for (legacyKey in listOf("leave", "cancel", "give_all", "up", "down", "left", "right", "select", "orders_more", "keyboard", "chat")) {
+            assertTrue("Missing built-in icon $legacyKey", keys.contains(legacyKey))
+        }
+        assertEquals("leave", TouchIconCatalog.canonicalKey("door_exit"))
+        assertEquals("cancel", TouchIconCatalog.canonicalKey("cancel_x"))
+        assertEquals("orders", TouchIconCatalog.canonicalKey("banner_orders"))
+        for (cat in TouchIconCategory.entries.filter { it != TouchIconCategory.ALL }) {
+            assertTrue("Empty category $cat", TouchIconCatalog.ALL.any { it.category == cat })
+        }
+    }
+
+    @Test
+    fun classifyInputDeviceIgnoresVirtualAndInternalKeyboards() {
+        // Android's built-in Virtual keyboard (id=-1) must NOT report "Keyboard connected".
+        val virtualKbd = classifyInputDevice(
+            isVirtual = true,
+            isExternal = false,
+            sources = android.view.InputDevice.SOURCE_KEYBOARD,
+            keyboardType = android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC,
+            hasAlphaKeys = true
+        )
+        assertFalse(virtualKbd.hasKeyboard)
+        assertFalse(virtualKbd.hasController)
+        assertFalse(virtualKbd.hasMouse)
+
+        // Internal non-external vendor keypad/sensor node with ALPHABETIC type must NOT trigger.
+        val internalKbd = classifyInputDevice(
+            isVirtual = false,
+            isExternal = false,
+            sources = android.view.InputDevice.SOURCE_KEYBOARD,
+            keyboardType = android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC,
+            hasAlphaKeys = true
+        )
+        assertFalse(internalKbd.hasKeyboard)
+
+        // External USB/BT alphabetic keyboard with real letter keys MUST trigger.
+        val usbKbd = classifyInputDevice(
+            isVirtual = false,
+            isExternal = true,
+            sources = android.view.InputDevice.SOURCE_KEYBOARD,
+            keyboardType = android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC,
+            hasAlphaKeys = true
+        )
+        assertTrue(usbKbd.hasKeyboard)
+
+        // External non-alphabetic device (e.g. headset media buttons) must NOT trigger keyboard.
+        val mediaBtns = classifyInputDevice(
+            isVirtual = false,
+            isExternal = true,
+            sources = android.view.InputDevice.SOURCE_KEYBOARD,
+            keyboardType = android.view.InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC,
+            hasAlphaKeys = false
+        )
+        assertFalse(mediaBtns.hasKeyboard)
+
+        // External mouse and non-virtual gamepad (including built-in handheld pads) MUST trigger.
+        val extMouse = classifyInputDevice(
+            isVirtual = false,
+            isExternal = true,
+            sources = android.view.InputDevice.SOURCE_MOUSE,
+            keyboardType = android.view.InputDevice.KEYBOARD_TYPE_NONE,
+            hasAlphaKeys = false
+        )
+        assertTrue(extMouse.hasMouse)
+        val builtInPad = classifyInputDevice(
+            isVirtual = false,
+            isExternal = false,
+            sources = android.view.InputDevice.SOURCE_GAMEPAD,
+            keyboardType = android.view.InputDevice.KEYBOARD_TYPE_NONE,
+            hasAlphaKeys = false
+        )
+        assertTrue(builtInPad.hasController)
+    }
 }

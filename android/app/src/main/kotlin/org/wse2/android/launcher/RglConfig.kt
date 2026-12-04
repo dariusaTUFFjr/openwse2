@@ -171,14 +171,36 @@ data class RglConfigState(
     val ini: RglIni = RglIni()
 ) {
     /**
-     * Soldiers on the field at the chosen battle size. A module can set its own range in its
-     * `module.ini` (`battle_size_min` / `battle_size_max`, for example 120 to 600); otherwise WSE2
-     * uses `iBattleSizeMin` / `iBattleSizeMax` from this file.
+     * Soldiers on the field at the chosen battle size.
+     *
+     * WSE2 reads `[Battle] fBattleSize` in `[0.0, 10.0]` (`mb_warband_wse2.exe`: clamped to `10.0f`
+     * on load and scaled across `iBattleSizeMax - iBattleSizeMin` in the Options battle-size spinbox),
+     * where a module's `module.ini` `battle_size_min` / `battle_size_max` overrides `iBattleSizeMin`
+     * / `iBattleSizeMax`.
      */
+    fun battleSizeTroopBounds(moduleRange: IntRange? = null): IntRange {
+        val lo = moduleRange?.first ?: battleSizeMin
+        val hi = (moduleRange?.last ?: battleSizeMax).coerceAtLeast(lo)
+        val maxTroops = lo + ((hi - lo) * RglConfigOptions.BATTLE_SIZE_MAX_MULTIPLIER).roundToInt()
+        return lo..maxTroops
+    }
+
     fun battleSizeTroops(moduleRange: IntRange? = null): Int {
         val lo = moduleRange?.first ?: battleSizeMin
         val hi = (moduleRange?.last ?: battleSizeMax).coerceAtLeast(lo)
-        return lo + (battleSize.coerceIn(0f, 1f) * (hi - lo)).roundToInt()
+        val mult = battleSize.coerceIn(0f, RglConfigOptions.BATTLE_SIZE_MAX_MULTIPLIER)
+        return lo + (mult * (hi - lo)).roundToInt()
+    }
+
+    fun withBattleSizeTroops(troops: Int, moduleRange: IntRange? = null): RglConfigState {
+        val lo = moduleRange?.first ?: battleSizeMin
+        val hi = (moduleRange?.last ?: battleSizeMax).coerceAtLeast(lo)
+        if (hi <= lo) return copy(battleSize = 0f)
+        val span = hi - lo
+        val clamped = troops.coerceIn(lo, lo + (span * RglConfigOptions.BATTLE_SIZE_MAX_MULTIPLIER).roundToInt())
+        val mult = ((clamped - lo).toFloat() / span.toFloat())
+            .coerceIn(0f, RglConfigOptions.BATTLE_SIZE_MAX_MULTIPLIER)
+        return copy(battleSize = mult)
     }
 
     // Graphics only: a picture preset never changes the size of the armies.
@@ -227,6 +249,7 @@ object RglConfigOptions {
     )
     val LANCE_CONTROL_LABELS = listOf("Automatic", "Manual (Easy)", "Manual (Hard)")
     val HORSE_CAMERA_LABELS = listOf("Never", "On horse", "Always")
+    const val BATTLE_SIZE_MAX_MULTIPLIER = 10.0f
     val BATTLE_SIZE_MAX_VALUES = listOf(150, 300, 500, 1000, 2000, 4000, 6000)
 
     fun nearestIndex(values: List<Float>, v: Float): Int =
@@ -312,7 +335,7 @@ object RglConfigCodec {
         bool("Graphics", "bForceVSync", { it.forceVsync }) { s, v -> s.copy(forceVsync = v) },
         bool("General", "bShowFrameRate", { it.showFramerate }) { s, v -> s.copy(showFramerate = v) },
 
-        float("Battle", "fBattleSize", 0f, 1f, { it.battleSize }) { s, v -> s.copy(battleSize = v) },
+        float("Battle", "fBattleSize", 0f, RglConfigOptions.BATTLE_SIZE_MAX_MULTIPLIER, { it.battleSize }) { s, v -> s.copy(battleSize = v) },
         int("Battle", "iBattleSizeMin", 1, 100000, { it.battleSizeMin }) { s, v -> s.copy(battleSizeMin = v) },
         int("Battle", "iBattleSizeMax", 1, 100000, { it.battleSizeMax }) { s, v -> s.copy(battleSizeMax = v) },
         bool("Battle", "bBlood", { it.enableBlood }) { s, v -> s.copy(enableBlood = v) },
