@@ -213,8 +213,9 @@ struct BattleContextFlags {
     static constexpr std::uint32_t kPartyMovable = 1U << 14;
 
     std::uint32_t value_mask = kOnFoot | kArmed | kHasWeapons | kHasShield | kHasTroops | kPartyMovable;
-    // Bits set in `known_mask` are authoritative; unset bits fall back gracefully.
-    std::uint32_t known_mask = kInteract | kMount | kDismount | kCrouchAllowed | kMultiplayer;
+    // Bits set in `known_mask` are authoritative; unset bits fall back gracefully. Interact stays
+    // unknown until the game's use-object state is read, so Use shows when that read fails.
+    std::uint32_t known_mask = kCrouchAllowed | kMultiplayer;
 
     [[nodiscard]] bool test_or_default(std::uint32_t bit, bool fallback_if_unknown) const noexcept {
         if ((known_mask & bit) != 0U) {
@@ -1763,7 +1764,7 @@ private:
         if (scene_ == TouchScene::battle) {
             // Interact / Mount / Dismount: hidden unless the input is actually available in Warband.
             if (b.id == "use") {
-                return battle_ctx_.test_or_default(BattleContextFlags::kInteract, false) ||
+                return battle_ctx_.test_or_default(BattleContextFlags::kInteract, true) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kMount, false) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kDismount, false);
             }

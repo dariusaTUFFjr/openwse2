@@ -325,7 +325,21 @@ struct ThreadMeta {
     std::uint64_t work_cpu_ns = 0;
     bool work_cpu_ok = false;
     bool work_from_wake = true;
+    // Cached per-thread samples (see `thread_sample`): CPU time and core at most every 1 ms,
+    // nice and affinity at most every 100 ms, so signals and wakes cost no syscalls in between.
+    std::uint64_t cpu_sample_ticks = 0;
+    std::uint64_t cpu_ns = 0;
+    bool cpu_ok = false;
+    int core = -1;
+    std::uint64_t sched_sample_ticks = 0;
+    int nice = 0;
+    bool nice_ok = false;
+    std::uint64_t aff = 0;
+    bool aff_ok = false;
 };
+
+inline constexpr std::uint64_t kCpuSampleRefreshNs = 1'000'000ULL;      // 1 ms
+inline constexpr std::uint64_t kSchedSampleRefreshNs = 100'000'000ULL;  // 100 ms
 
 inline ThreadMeta& thread_meta_raw() noexcept {
     static thread_local ThreadMeta meta{};
@@ -365,10 +379,30 @@ inline void register_current_thread(long host_tid, std::uint64_t guest_start, st
     m.work_from_wake = true;
 }
 
+// Refreshes `m`'s cached CPU time / core / nice / affinity when they are older than the limits
+// above. The kernel calls this while holding its lock on every signal with waiters, and every
+// wake calls it, so the syscalls must stay rare: a stale value is off by at most 1 ms of CPU.
+inline ThreadMeta& thread_sample(ThreadMeta& m, std::uint64_t now_ticks) noexcept {
+    if (m.cpu_sample_ticks == 0U || ticks_to_ns(now_ticks - m.cpu_sample_ticks) >= kCpuSampleRefreshNs) {
+        m.cpu_sample_ticks = now_ticks;
+        m.cpu_ok = current_thread_cpu_ns(m.cpu_ns);
+        m.core = current_cpu_core();
+    }
+    if (m.sched_sample_ticks == 0U || ticks_to_ns(now_ticks - m.sched_sample_ticks) >= kSchedSampleRefreshNs) {
+        m.sched_sample_ticks = now_ticks;
+        m.nice_ok = current_thread_nice(m.nice);
+        m.aff_ok = current_thread_affinity_mask(m.aff);
+    }
+    return m;
+}
+
 inline void mark_thread_woke() noexcept {
     ThreadMeta& m = current_thread_meta();
-    m.work_wall_ticks = clock_ticks();
-    m.work_cpu_ok = current_thread_cpu_ns(m.work_cpu_ns);
+    const std::uint64_t now = clock_ticks();
+    thread_sample(m, now);
+    m.work_wall_ticks = now;
+    m.work_cpu_ns = m.cpu_ns;
+    m.work_cpu_ok = m.cpu_ok;
     m.work_from_wake = true;
 }
 

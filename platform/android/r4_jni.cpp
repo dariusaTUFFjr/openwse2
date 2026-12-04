@@ -15,6 +15,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -404,6 +405,18 @@ inline bool looks_like_guest_ptr(std::uint64_t ptr) noexcept {
     return untagged >= 0x10000ULL && (untagged & 7ULL) == 0ULL && untagged < 0x0000800000000000ULL;
 }
 
+// Copies guest heap bytes without faulting: mission/agent memory can be freed (and Scudo can unmap the
+// ~600 KB agent chunks) at mission end while Present still polls it. process_vm_readv on our own pid
+// returns EFAULT for unmapped pages instead of raising SIGSEGV (libunwindstack reads local memory the
+// same way). Pointers are untagged first so the kernel never sees a TBI tag.
+bool read_guest(std::uint64_t addr, void* dst, std::size_t n) noexcept {
+    const std::uint64_t untagged = addr & 0x00FFFFFFFFFFFFFFULL;
+    if (untagged < 0x10000ULL) return false;
+    iovec local{dst, n};
+    iovec remote{reinterpret_cast<void*>(static_cast<std::uintptr_t>(untagged)), n};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+
 // Polls Warband's live `g_gameScreen->m_openWindows`, `rglConfig::General::bCheatMode`,
 // `mbTacticalWindow` use-object state (verified from `mbTacticalWindow::updateUse`), and
 // `g_mission` player/horse agent state (verified from `mbMission::getAgent`) to drive automatic
@@ -450,14 +463,11 @@ void poll_guest_scene_and_cheats() noexcept {
         // +0x3f0 m_useObjectType (1 = ui_mount horse), +0x3f4 m_useObjectNo, +0x3f8 m_useObjectInRange.
         std::uint64_t tac_ptr = 0U;
         std::memcpy(&tac_ptr, gs_bytes + 0x50U, sizeof(tac_ptr));
-        if (looks_like_guest_ptr(tac_ptr)) {
-            const auto* tac = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(tac_ptr));
-            std::int32_t use_type = -1;
-            std::int32_t use_no = -1;
-            std::int32_t use_in_range = 0;
-            std::memcpy(&use_type, tac + 0x3f0U, sizeof(use_type));
-            std::memcpy(&use_no, tac + 0x3f4U, sizeof(use_no));
-            std::memcpy(&use_in_range, tac + 0x3f8U, sizeof(use_in_range));
+        std::int32_t use_state[3]{-1, -1, 0};
+        if (looks_like_guest_ptr(tac_ptr) && read_guest(tac_ptr + 0x3f0U, use_state, sizeof(use_state))) {
+            const std::int32_t use_type = use_state[0];
+            const std::int32_t use_no = use_state[1];
+            const std::int32_t use_in_range = use_state[2];
             ctx.known_mask |= Ctx::kInteract | Ctx::kMount;
             if (use_in_range == 1 && use_no >= 0 && use_type >= 0 && use_type <= 16) {
                 if (use_type == 1) {
@@ -474,10 +484,12 @@ void poll_guest_scene_and_cheats() noexcept {
         if (mission_va >= 0x10000000ULL) {
             std::uint64_t mptr = 0U;
             std::memcpy(&mptr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(mission_va)), sizeof(mptr));
-            if (looks_like_guest_ptr(mptr)) {
-                const auto* mission = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(mptr));
-                std::uint8_t is_mp = 0U;
-                std::memcpy(&is_mp, mission + 0xa001U, sizeof(is_mp));
+            // Header bytes 0x00..0xc3 hold m_agents (+0x0c size, +0x28/+0x30 chunk begin/end) and
+            // m_playerAgentNo (+0xc0); copied in one fault-safe read.
+            std::uint8_t hdr[0xc4]{};
+            std::uint8_t is_mp = 0U;
+            if (looks_like_guest_ptr(mptr) && read_guest(mptr, hdr, sizeof(hdr)) &&
+                read_guest(mptr + 0xa001U, &is_mp, sizeof(is_mp))) {
                 ctx.known_mask |= Ctx::kMultiplayer;
                 if (is_mp != 0U) ctx.value_mask |= Ctx::kMultiplayer;
 
@@ -485,44 +497,49 @@ void poll_guest_scene_and_cheats() noexcept {
                 std::uint64_t chunks_ptr = 0U;
                 std::uint64_t chunks_end = 0U;
                 std::int32_t player_no = -1;
-                std::memcpy(&agent_size, mission + 0x0cU, sizeof(agent_size));
-                std::memcpy(&chunks_ptr, mission + 0x28U, sizeof(chunks_ptr));
-                std::memcpy(&chunks_end, mission + 0x30U, sizeof(chunks_end));
-                std::memcpy(&player_no, mission + 0xc0U, sizeof(player_no));
+                std::memcpy(&agent_size, hdr + 0x0cU, sizeof(agent_size));
+                std::memcpy(&chunks_ptr, hdr + 0x28U, sizeof(chunks_ptr));
+                std::memcpy(&chunks_end, hdr + 0x30U, sizeof(chunks_end));
+                std::memcpy(&player_no, hdr + 0xc0U, sizeof(player_no));
 
                 const std::uint64_t chunks_ptr_u = chunks_ptr & 0x00FFFFFFFFFFFFFFULL;
                 const std::uint64_t chunks_end_u = chunks_end & 0x00FFFFFFFFFFFFFFULL;
-                auto get_agent = [&](std::int32_t no) noexcept -> const std::uint8_t* {
+                // Guest address of agent `no` (16 per chunk, stride 0x9620), or 0. Only the chunk-table
+                // entry is read here; callers read agent fields through read_guest.
+                auto agent_addr = [&](std::int32_t no) noexcept -> std::uint64_t {
                     if (no < 0 || no >= agent_size || agent_size > 16384 || !looks_like_guest_ptr(chunks_ptr) ||
                         chunks_end_u <= chunks_ptr_u) {
-                        return nullptr;
+                        return 0U;
                     }
                     const std::size_t cidx = static_cast<std::size_t>(no >> 4);
                     if ((cidx + 1U) * 8U > static_cast<std::size_t>(chunks_end_u - chunks_ptr_u)) {
-                        return nullptr;
+                        return 0U;
                     }
                     std::uint64_t chunk = 0U;
-                    std::memcpy(&chunk, reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(chunks_ptr)) + cidx * 8U,
-                                sizeof(chunk));
-                    if (!looks_like_guest_ptr(chunk)) return nullptr;
-                    return reinterpret_cast<const std::uint8_t*>(
-                        static_cast<std::uintptr_t>(chunk) + static_cast<std::size_t>(no & 0xf) * 0x9620U);
+                    if (!read_guest(chunks_ptr + cidx * 8U, &chunk, sizeof(chunk)) || !looks_like_guest_ptr(chunk)) {
+                        return 0U;
+                    }
+                    return chunk + static_cast<std::uint64_t>(no & 0xf) * 0x9620U;
                 };
 
-                if (const std::uint8_t* player = get_agent(player_no)) {
+                // Player fields +0x110 (horse no) .. +0xa9b (alt usages end) in one read.
+                constexpr std::size_t kPlayerLo = 0x110U;
+                constexpr std::size_t kPlayerHi = 0xa9cU;
+                std::uint8_t pl[kPlayerHi - kPlayerLo]{};
+                const std::uint64_t player = agent_addr(player_no);
+                if (player != 0U && read_guest(player + kPlayerLo, pl, sizeof(pl))) {
                     std::int32_t horse_no = -1;
-                    std::memcpy(&horse_no, player + 0x110U, sizeof(horse_no));
+                    std::memcpy(&horse_no, pl + (0x110U - kPlayerLo), sizeof(horse_no));
                     ctx.known_mask |= Ctx::kOnFoot | Ctx::kRiding | Ctx::kDismount;
                     if (horse_no >= 0) {
                         ctx.value_mask &= ~Ctx::kOnFoot;
                         ctx.value_mask |= Ctx::kRiding;
                         bool can_dismount = true;
-                        if (const std::uint8_t* horse = get_agent(horse_no)) {
-                            float spd[2]{};
-                            std::memcpy(spd, horse + 0x2ecU, sizeof(spd));
-                            if (std::isfinite(spd[0]) && std::isfinite(spd[1])) {
-                                can_dismount = (spd[0] * spd[0] + spd[1] * spd[1]) < 4.5F;
-                            }
+                        float spd[2]{};
+                        const std::uint64_t horse = agent_addr(horse_no);
+                        if (horse != 0U && read_guest(horse + 0x2ecU, spd, sizeof(spd)) && std::isfinite(spd[0]) &&
+                            std::isfinite(spd[1])) {
+                            can_dismount = (spd[0] * spd[0] + spd[1] * spd[1]) < 4.5F;
                         }
                         if (can_dismount) {
                             ctx.value_mask |= Ctx::kDismount;
@@ -534,8 +551,8 @@ void poll_guest_scene_and_cheats() noexcept {
 
                     std::int32_t wielded[2]{-1, -1};
                     std::int32_t alt_usages[4]{};
-                    std::memcpy(wielded, player + 0xa78U, sizeof(wielded));
-                    std::memcpy(alt_usages, player + 0xa8cU, sizeof(alt_usages));
+                    std::memcpy(wielded, pl + (0xa78U - kPlayerLo), sizeof(wielded));
+                    std::memcpy(alt_usages, pl + (0xa8cU - kPlayerLo), sizeof(alt_usages));
                     ctx.known_mask |= Ctx::kArmed | Ctx::kHasAltMode;
                     if (wielded[0] >= 0 || wielded[1] >= 0) ctx.value_mask |= Ctx::kArmed;
                     else ctx.value_mask &= ~Ctx::kArmed;
@@ -587,7 +604,8 @@ char core_speed_tag(int cpu) {
 }
 
 // Per-thread CPU time tracker from `/proc/self/task/<tid>/stat` for stutter spike attribution.
-// Refreshed periodically (~0.5 s) and immediately on frames > 60 ms so steady-state overhead is ~0.
+// The baseline is refreshed on the 2 s log tick and immediately on frames > 60 ms (each scan opens
+// every thread's stat file on the Present thread, so it must stay rare).
 struct ThreadCpuSample {
     std::unordered_map<int, std::uint64_t> jiffies;
     std::string busiest_name;
@@ -1572,7 +1590,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     }
                     report(sline);
                 }
-            } else if (should_hud) {
+            } else if (should_log) {
                 sample_proc_threads(proc_threads, false);
             }
             prev_frame_valid = true;

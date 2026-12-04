@@ -661,14 +661,18 @@ private:
                     }
                 }
             }
-            std::uint64_t now_cpu = 0U;
-            const bool now_cpu_ok = wait_stats::current_thread_cpu_ns(now_cpu);
+            // Cached samples: this runs under `m_`, so no per-signal syscalls (see thread_sample).
+            wait_stats::thread_sample(tm, now_ticks);
+            const std::uint64_t now_cpu = tm.cpu_ns;
+            const bool now_cpu_ok = tm.cpu_ok;
             o.last_sig_work_cpu_ok = now_cpu_ok && tm.work_cpu_ok;
             o.last_sig_work_cpu_ns =
                 (o.last_sig_work_cpu_ok && now_cpu >= tm.work_cpu_ns) ? (now_cpu - tm.work_cpu_ns) : 0U;
-            o.last_sig_cpu = wait_stats::current_cpu_core();
-            o.last_sig_nice_ok = wait_stats::current_thread_nice(o.last_sig_nice);
-            o.last_sig_aff_ok = wait_stats::current_thread_affinity_mask(o.last_sig_aff);
+            o.last_sig_cpu = tm.core;
+            o.last_sig_nice = tm.nice;
+            o.last_sig_nice_ok = tm.nice_ok;
+            o.last_sig_aff = tm.aff;
+            o.last_sig_aff_ok = tm.aff_ok;
             tm.work_wall_ticks = now_ticks;
             tm.work_cpu_ns = now_cpu;
             tm.work_cpu_ok = now_cpu_ok;

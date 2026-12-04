@@ -7365,8 +7365,19 @@ void test_r6_input_shims_and_adaptive_touch() {
                 return nullptr;
             };
 
-            // (a) `use` is hidden by default when no interact/mount/dismount is available; ESC and holdable TAB exist!
+            // (a) `use` shows while the use-object state is unknown (so a failed read never blocks
+            // mounting or doors) and hides once the game reports nothing to use; ESC and holdable TAB exist!
             auto bvis = uhub.visible_buttons_snapshot();
+            expect(find_btn(bvis, "use") != nullptr, "UI: use shown while interact state is unknown");
+            BattleContextFlags none_ctx{};
+            none_ctx.known_mask = BattleContextFlags::kInteract | BattleContextFlags::kMount |
+                                  BattleContextFlags::kDismount | BattleContextFlags::kCrouchAllowed |
+                                  BattleContextFlags::kMultiplayer;
+            none_ctx.value_mask = BattleContextFlags::kOnFoot | BattleContextFlags::kArmed |
+                                  BattleContextFlags::kHasWeapons | BattleContextFlags::kHasShield |
+                                  BattleContextFlags::kHasTroops | BattleContextFlags::kPartyMovable;
+            uhub.set_battle_context(none_ctx);
+            bvis = uhub.visible_buttons_snapshot();
             expect(find_btn(bvis, "use") == nullptr, "UI: interact/mount/dismount hidden when unavailable");
             expect(find_btn(bvis, "game_esc") != nullptr && find_btn(bvis, "battle_tab") != nullptr,
                    "UI: Battle has Esc menu button and holdable Tab map button");
