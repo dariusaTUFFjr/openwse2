@@ -142,6 +142,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private var pendingIconButtonId: String? = null
 
+    // After the game crashed with relaxed memory ordering (the default, fastest translation): offer
+    // safe mode (strict ordering) once per crash. Some CPUs other than the ones the game was tested
+    // on may need it.
+    private val _safeModeOffer = MutableStateFlow(false)
+    val safeModeOffer: StateFlow<Boolean> = _safeModeOffer.asStateFlow()
+
     private val _pendingPreparedZip = MutableStateFlow<PendingPreparedZip?>(null)
     val pendingPreparedZip: StateFlow<PendingPreparedZip?> = _pendingPreparedZip.asStateFlow()
 
@@ -501,6 +507,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             null
         }
+        val crashStamp = if (crashFile.isFile) crashFile.lastModified() else 0L
+        _safeModeOffer.value = crashStamp != 0L && !_strictTso.value &&
+            _crashReportText.value?.contains("host signal") == true &&
+            prefs().getLong(KEY_SAFE_MODE_OFFERED_FOR, 0L) != crashStamp
+    }
+
+    fun acceptSafeMode() {
+        markSafeModeOffered()
+        setStrictTso(true)
+        _events.trySend(LauncherEvent.ShowToast("Safe mode is on. The game is prepared again on the next start."))
+    }
+
+    fun declineSafeMode() = markSafeModeOffered()
+
+    private fun markSafeModeOffered() {
+        val crashFile = UserStorage.crashReportFile(getApplication<Application>().filesDir)
+        prefs().edit().putLong(KEY_SAFE_MODE_OFFERED_FOR, crashFile.lastModified()).apply()
+        _safeModeOffer.value = false
     }
 
     fun clearPgoProfile() {
@@ -873,7 +897,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 maxTextureSize = maxTex,
                                 sharpness = modPic.sharpnessValue,
                                 fxaa = modPic.fxaa,
-                                customDriverSharedBuffers = _customDriverSharedBuffers.value,
+                                // Never set by the user: on for Turnip, off for PanVK (on the
+                                // reference Mali-G68 PanVK drew grey static with it, 2026-11-22).
+                                customDriverSharedBuffers = if (prefs().contains(KEY_CUSTOM_DRIVER_SHARED_BUFFERS)) {
+                                    _customDriverSharedBuffers.value
+                                } else {
+                                    mode == "turnip"
+                                },
                                 targetFps = modPic.targetFps,
                                 strictTso = _strictTso.value,
                                 recordPgoProfile = _recordPgoProfile.value,
@@ -1309,7 +1339,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _showFpsOverlay.value = prefs.getBoolean(KEY_SHOW_FPS_OVERLAY, false)
         _pictureSharpen.value = prefs.getBoolean(KEY_PICTURE_SHARPEN, true)
         _pictureFxaa.value = prefs.getBoolean(KEY_PICTURE_FXAA, false)
-        _customDriverSharedBuffers.value = prefs.getBoolean(KEY_CUSTOM_DRIVER_SHARED_BUFFERS, false)
+        _customDriverSharedBuffers.value = prefs.getBoolean(KEY_CUSTOM_DRIVER_SHARED_BUFFERS, false)  // unset: by driver at launch
         _strictTso.value = prefs.getBoolean(KEY_STRICT_TSO, false)
         _recordPgoProfile.value = prefs.getBoolean(KEY_RECORD_PGO_PROFILE, false)
         refreshDiagnostics()
@@ -2173,6 +2203,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_PICTURE_FXAA = "picture_fxaa"
         private const val KEY_CUSTOM_DRIVER_SHARED_BUFFERS = "custom_driver_shared_buffers"
         private const val KEY_STRICT_TSO = "strict_tso"
+        private const val KEY_SAFE_MODE_OFFERED_FOR = "safe_mode_offered_for_crash"
         private const val KEY_RECORD_PGO_PROFILE = "record_pgo_profile"
         private const val KEY_SAVE_MIRROR_URI = "save_mirror_tree_uri"
         private const val KEY_SAVE_MIRROR_LABEL = "save_mirror_label"

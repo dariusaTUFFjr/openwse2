@@ -28,11 +28,13 @@ struct VulkanD3d9Config {
     std::uint32_t max_texture_size = 0U;   // optional P10.7 mip-cap for RGBA8 fallback (0 = uncapped)
     bool prefer_bc_compression = true;     // upload BC1/BC2/BC3 natively when supported
     bool prefer_bgra_vertex_format = true; // use B8G8R8A8_UNORM vertex fetch when supported (false forces shader swizzle)
+    bool prefer_scaled_vertex_formats = true; // USCALED/SSCALED vertex fetch when supported (false forces shader rescale)
     bool eager_shader_compile = false;     // false: compile shaders lazily on first draw; true: compile at create_shader
     void* native_window = nullptr;         // Android ANativeWindow* (non-owning; null = offscreen)
     // Custom drivers (PanVK/Turnip) show frames through a CPU copy unless this is set: on the
     // reference phone (Mali-G68, PanVK FristOneRR v3.7.0) the zero-copy AHardwareBuffer path drew
-    // grey static and stalled the GPU for seconds per frame (2026-11-22).
+    // grey static and stalled the GPU for seconds per frame (2026-11-22). The launcher sets it for
+    // Turnip unless the player chose otherwise.
     bool custom_driver_shared_buffers = false;
     // The CPU copy into the window runs on its own thread, so the game thread goes on with the
     // next frame meanwhile (on the reference phone that copy took the game thread ~22 ms per

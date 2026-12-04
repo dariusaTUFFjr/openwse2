@@ -72,11 +72,18 @@ struct BatchBudgetPlan {
 // - `exe_w28` (mbStatement::execute + neighbors, ~4,500 calls, resumable, -O2, 0 leaves): 304 MiB, 26 s
 // - `exe_hot_8` (mbStatement::execute, 4,154 calls, resumable, -O3 + 64 InlineHint leaves): >3,425 MiB, >37 min (OOM)
 // - `exe_w8` (1,860 calls, -O2): ~770 MiB above baseline
+// Peak RSS per batch, one thread, VmHWM (WSE_BATCH_RSS, WSL, 2026-12-05):
+// - -O2 only: exe_w10000 4,154 calls 1,020 MiB (est 1,102); exe_w76 1,756 calls 541 (est 540);
+//   exe_w0 1,418 calls 436 (est 460): 240 KiB a call holds.
+// - light (-O0) functions: exe_w38 300 + 3,756 light calls 1,701 MiB; exe_w39 3,471 light calls
+//   1,571 MiB. The light functions here are the giant ones (rglConfig::load), whose -O0 code
+//   generation costs ~430 KiB a call, more than -O2 does for ordinary ones (the old 40 KiB
+//   estimated 345 and 264 MiB: two such batches then ran together).
 inline std::uint64_t estimate_batch_rss_bytes(std::size_t optimized_calls, std::size_t light_calls, int opt_level,
                                               bool has_giant_resumable, std::size_t expanded_insns) noexcept {
     constexpr std::uint64_t kKiB = 1024ULL;
-    constexpr std::uint64_t kBaseBytes = 128ULL * 1024ULL * kKiB;  // LLVM context + module baseline
-    constexpr std::uint64_t kLightCallBytes = 40ULL * kKiB;
+    constexpr std::uint64_t kBaseBytes = 192ULL * 1024ULL * kKiB;  // the process before a batch: 144-194 MiB measured
+    constexpr std::uint64_t kLightCallBytes = 432ULL * kKiB;
 
     const int opt = std::clamp(opt_level, 0, 3);
     std::uint64_t per_call_bytes = 40ULL * kKiB;
@@ -120,8 +127,12 @@ inline BatchBudgetPlan plan_batch_budget(const BatchBudgetInput& in,
         plan.opt_downgraded = true;
     }
 
-    // Step down optimization level further if even 0 inlined leaves would exceed the RSS budget.
-    while (opt > 0 &&
+    // Step down optimization level further if even 0 inlined leaves would exceed the RSS budget,
+    // as far as that can help: a batch over budget even at -O0 (its light functions alone) keeps
+    // its level, and the scheduler runs it with nothing else beside it.
+    const bool fits_at_o0 =
+        estimate_batch_rss_bytes(in.optimized_calls, in.light_calls, 0, in.has_giant_resumable, 0) <= rss_budget_bytes;
+    while (fits_at_o0 && opt > 0 &&
            estimate_batch_rss_bytes(in.optimized_calls, in.light_calls, opt, in.has_giant_resumable, 0) >
                rss_budget_bytes) {
         --opt;

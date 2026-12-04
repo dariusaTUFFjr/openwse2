@@ -401,9 +401,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
 }  // namespace mod_detect_detail
 
 // Detects mod-specific touch controls from a module's directory inside `vfs` (for example
-// `module_dir = "Modules/Phantasy Calradia"`). Mod buttons are strictly gated on keybinds actually
-// bound in `controls.dat` / `module_controls.ini` (plus WSE2 Custom1..Custom20 slots), so no
-// unbacked mod buttons appear when the keybind is absent.
+// `module_dir = "Modules/Phantasy Calradia"`). A mod button appears only when the module's own
+// code checks its key (`key_clicked` / `key_is_down` in mission_templates.txt, simple_triggers.txt
+// or scripts.txt) or a WSE2 Custom1..Custom20 slot in `controls.dat` / `module_controls.ini` binds
+// it, so buttons follow what the mod really reads, with or without a keybind file.
 [[nodiscard]] inline DetectedModControls detect_mod_controls(Vfs& vfs,
                                                              std::string_view module_dir,
                                                              std::string_view module_name = {},
@@ -433,16 +434,19 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
     const mod_detect_detail::ControlsDatBindings bindings =
         mod_detect_detail::load_controls_dat_bindings(vfs, module_dir, module_name, user_vfs);
 
-    // If no controls.dat / module_controls.ini exists at all for this module, do not invent
-    // heuristic mod buttons (module buttons require a real keybind in controls.dat / module_controls.ini).
-    if (!bindings.found_any_file) {
-        return out;
-    }
-
+    // Keys the module's code checks (operations 70/71 key_is_down / key_clicked). Mods read their
+    // hotkeys here, not from controls.dat; scripts.txt and simple_triggers.txt hold the ones called
+    // from triggers.
     std::array<bool, 256> mt_keys{};
-    std::string mt_text;
-    if (vfs.read_text(join("mission_templates.txt"), mt_text)) {
-        mod_detect_detail::scan_mission_template_keys(mt_text, mt_keys);
+    for (std::string_view fname : {"mission_templates.txt", "simple_triggers.txt", "scripts.txt"}) {
+        std::string txt;
+        if (vfs.read_text(join(fname), txt)) {
+            mod_detect_detail::scan_mission_template_keys(txt, mt_keys);
+        }
+    }
+    std::array<bool, 256> custom_keys{};
+    for (const auto& cs : bindings.custom_slots) {
+        custom_keys[cs.dik_code] = true;
     }
 
     // Build a combined lowercase corpus of mod identifiers and UI strings (scripts/strings/vars/presentations).
@@ -481,10 +485,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
         out.buttons.push_back(std::move(btn));
     };
 
-    // Strict keybind gate: a mod button is ONLY available if its DIK scan code is actually bound
-    // in `controls.dat` / `module_controls.ini`.
+    // Gate: the module's code checks this key, or a WSE2 Custom slot binds it. A key that is merely
+    // bound to some ordinary Warband action (Q, T, V...) does not count.
     const auto key_active = [&](std::uint8_t dik, bool = true) noexcept {
-        return dik != 0U && bindings.bound_diks[dik];
+        return dik != 0U && (mt_keys[dik] || custom_keys[dik]);
     };
 
     // 1. Arcane Magic / Spells (Phantasy Calradia, Warsword Conquest, etc.)

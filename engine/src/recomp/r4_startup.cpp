@@ -258,6 +258,21 @@ void release_free_memory() {
 #endif
 }
 
+// `/proc/self/status` field in MiB (VmRSS, VmHWM), or -1.
+double proc_status_mib(const char* key) {
+    std::ifstream in("/proc/self/status");
+    std::string k;
+    std::size_t kib = 0;
+    while (in >> k) {
+        if (k == key) {
+            in >> kib;
+            return static_cast<double>(kib) / 1024.0;
+        }
+        in.ignore(4096, '\n');
+    }
+    return -1.0;
+}
+
 // What the system reports as available memory (Linux and Android: MemAvailable), or 1 GiB.
 std::size_t available_memory_bytes() {
     std::ifstream in("/proc/meminfo");
@@ -642,6 +657,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     }
     std::vector<std::vector<std::uint64_t>> batch_inline_leaves(n_batches);
     std::vector<std::uint64_t> batch_est_rss(n_batches, 0);
+    std::vector<std::size_t> batch_opt_calls(n_batches, 0);
+    std::vector<std::size_t> batch_light_calls(n_batches, 0);
     const std::string hot_prefix = m.tag + "_hot_";
     for (std::size_t b = 0; b < n_batches; ++b) {
         const bool is_pgo_hot_batch = batch_name[b].rfind(hot_prefix, 0) == 0;
@@ -693,6 +710,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         batch_opt[b] = plan.opt_level;
         batch_inline_leaves[b] = std::move(plan.selected_leaves);
         batch_est_rss[b] = plan.estimated_rss_bytes;
+        batch_opt_calls[b] = bin.optimized_calls;
+        batch_light_calls[b] = bin.light_calls;
         const std::size_t est_calls =
             static_cast<std::size_t>((plan.estimated_rss_bytes + kBytesPerCall - 1) / kBytesPerCall);
         weight[b] = std::max(weight[b], est_calls);
@@ -852,6 +871,9 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     std::mutex budget_m;
     std::condition_variable budget_cv;
     std::size_t in_flight = 0;
+    // Calibration aid for `batch_budget.h`: with one thread and WSE_BATCH_RSS set, each batch's
+    // peak RSS (VmHWM reset through /proc/self/clear_refs before it starts) is printed.
+    const bool rss_log = o.jobs <= 1 && std::getenv("WSE_BATCH_RSS") != nullptr;
     auto worker = [&]() {
         Discoverer disc(view);
         disc.set_function_ranges(&m.img.functions);
@@ -876,6 +898,11 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                     cv.notify_all();
                 }
             } release{budget_m, budget_cv, in_flight, weight[b]};
+            double rss_start = 0.0;
+            if (rss_log) {
+                std::ofstream("/proc/self/clear_refs") << "5";
+                rss_start = proc_status_mib("VmRSS:");
+            }
             const std::vector<std::uint64_t>& vas = batch_vas[b];
             R1Translator tr(info);
             tr.set_light(light);
@@ -923,6 +950,11 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                 << bkey << "\n" << batch_hash(b) << "\n" << backend_key(batch_opt[b]) << " ir " << ir_hash << "\n";
             const std::size_t d = ++done;
             out("  %s batch %zu done (%zu/%zu, %.0f s)\n", m.tag.c_str(), b, d, todo.size(), ms_since(t0) / 1000.0);
+            if (rss_log) {
+                out("  rss %s calls=%zu light=%zu opt=%d est=%.0f start=%.0f peak=%.0f MiB\n", batch_name[b].c_str(),
+                    batch_opt_calls[b], batch_light_calls[b], batch_opt[b],
+                    static_cast<double>(batch_est_rss[b]) / (1024.0 * 1024.0), rss_start, proc_status_mib("VmHWM:"));
+            }
             if (o.progress) o.progress(m.tag, d, todo.size());
         }
     };
@@ -1560,6 +1592,12 @@ int run_startup(StartupOptions& o) {
     static threadpool::Pool pool(rt, process, kern);
     static shim::Time time_shims(rt);
     shim::ProcessConfig process_config;
+    // The game sees the phone's own memory, at most the default 8 GiB, so a 4 or 6 GB phone is not
+    // reported as an 8 GB one.
+    if (const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE); pages > 0 && page > 0) {
+        process_config.memory_bytes = std::min(process_config.memory_bytes,
+                                               static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page));
+    }
     process_config.command_line = "mb_warband_wse2_x64.exe --module \"" + o.module + "\"";
     out("command line: %s\n", process_config.command_line.c_str());
     static shim::Crt crt(rt, process_config);
@@ -1790,7 +1828,9 @@ int run_startup(StartupOptions& o) {
     for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) {
         struct sigaction sa {};
         sa.sa_sigaction = &on_signal;
-        sa.sa_flags = SA_SIGINFO;
+        // On the thread's alternate stack where it has one (`host_stack.h`): a stack overflow
+        // leaves no room to run the handler on the stack that overflowed.
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
         sigemptyset(&sa.sa_mask);
         sigaction(sig, &sa, nullptr);
     }

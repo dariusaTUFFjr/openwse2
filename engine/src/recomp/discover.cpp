@@ -591,6 +591,56 @@ constexpr std::uint32_t kMaxEhEntries = 1U << 16;  // bounds a corrupt FuncInfo
 
 }  // namespace
 
+// True when every `ret` of catch funclet `fn` returns a continuation in RAX: on every path from the
+// entry, the last write to RAX before the `ret` is one of the `lea rax, [rip + X]` in `cont_leas`.
+// Anything the walk cannot follow (indirect or out-of-body jumps, a fall-through off the decoded
+// body) fails, so the caller keeps the full resume switch for that function.
+bool every_ret_returns_continuation(const DFunction& fn, const std::set<std::uint64_t>& cont_leas) {
+    std::set<std::pair<std::uint64_t, bool>> seen;  // (instruction, RAX holds a continuation)
+    std::vector<std::pair<std::uint64_t, bool>> work{{fn.entry, false}};
+    while (!work.empty()) {
+        const auto [va, holds_in] = work.back();
+        work.pop_back();
+        if (!seen.insert({va, holds_in}).second) continue;
+        const DInsn* d = fn.at(va);
+        if (d == nullptr) return false;
+        const auto cat = d->ins.meta.category;
+        const auto mn = d->ins.mnemonic;
+        bool holds = holds_in;
+        if (cont_leas.count(va) != 0) {
+            holds = true;
+        } else if (cat == ZYDIS_CATEGORY_CALL) {
+            holds = false;  // the callee returns its own RAX
+        } else {
+            for (unsigned i = 0; i < d->ins.operand_count; ++i) {
+                const ZydisDecodedOperand& o = d->ops[i];
+                if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && widen(o.reg.value) == ZYDIS_REGISTER_RAX &&
+                    (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0) {
+                    holds = false;
+                }
+            }
+        }
+        if (cat == ZYDIS_CATEGORY_RET) {
+            if (!holds) return false;
+            continue;
+        }
+        if (mn == ZYDIS_MNEMONIC_INT3 || mn == ZYDIS_MNEMONIC_UD2 || insn_is_trap(*d)) continue;
+        if (cat == ZYDIS_CATEGORY_UNCOND_BR || cat == ZYDIS_CATEGORY_COND_BR) {
+            const std::uint64_t t = branch_target(*d);
+            if (t == 0 || fn.at(t) == nullptr) return false;  // indirect, or leaves the funclet
+            work.push_back({t, holds});
+            if (cat == ZYDIS_CATEGORY_UNCOND_BR) continue;
+        }
+        if (fn.at(d->next()) == nullptr) {
+            // Only a call may end the decoded body (a call that does not return).
+            if (cat == ZYDIS_CATEGORY_CALL) continue;
+            return false;
+        }
+        work.push_back({d->next(), holds});
+    }
+    return true;
+}
+
 std::uint64_t pdata_owner(const ImageView& view, const PeImage& img, std::uint64_t va) {
     if (va < img.image_base || va - img.image_base >= img.size_of_image) {
         return 0;
@@ -761,6 +811,7 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
         ++out.catch_handlers;
         const DFunction fn = disc.discover(f, entries);
         bool found = false;
+        std::set<std::uint64_t> cont_leas;
         for (const auto& [va, d] : fn.insns) {
             if (d.ins.mnemonic != ZYDIS_MNEMONIC_LEA || d.ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
                 d.ops[0].reg.value != ZYDIS_REGISTER_RAX || d.ops[1].mem.base != ZYDIS_REGISTER_RIP) {
@@ -773,10 +824,13 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
             const std::uint64_t owner = pdata_owner(view, img, x);
             if (owner != 0 && entries.count(owner) != 0) {
                 out.by_function[owner].insert(x);
+                cont_leas.insert(va);
                 found = true;
             }
         }
-        if (found) {
+        // A funclet counts only when each of its returns provably hands back one of these
+        // continuations; otherwise a resume target could be missing from a narrowed switch.
+        if (found && every_ret_returns_continuation(fn, cont_leas)) {
             funclet_with_cont.insert(f);
         } else {
             ++out.handlers_without;

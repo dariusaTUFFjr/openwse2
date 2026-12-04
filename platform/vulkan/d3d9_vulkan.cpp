@@ -242,20 +242,39 @@ void set_err(std::string* out, std::string msg) {
                : 0ULL;
 }
 
-[[nodiscard]] VkFormat map_decl_type(std::uint8_t type, bool bgra_vertex_ok, bool& needs_bgra_swizzle) noexcept {
-    needs_bgra_swizzle = false;
+// Vertex formats the device can fetch; those it cannot are fetched in a format it can and fixed
+// in the vertex shader (`VertexFix`, spec constants in `d3d9_shader.h`).
+struct VertexFetch {
+    bool bgra = true;     // B8G8R8A8_UNORM
+    bool ubyte4 = true;   // R8G8B8A8_USCALED
+    bool shorts = true;   // R16G16_SSCALED and R16G16B16A16_SSCALED (optional in Vulkan)
+};
+
+enum class VertexFix : std::uint8_t { none, bgra, u8, s16 };
+
+[[nodiscard]] VkFormat map_decl_type(std::uint8_t type, const VertexFetch& hw, VertexFix& fix) noexcept {
+    fix = VertexFix::none;
     switch (type) {
     case 0: return VK_FORMAT_R32_SFLOAT;                 // FLOAT1
     case 1: return VK_FORMAT_R32G32_SFLOAT;              // FLOAT2
     case 2: return VK_FORMAT_R32G32B32_SFLOAT;           // FLOAT3
     case 3: return VK_FORMAT_R32G32B32A32_SFLOAT;        // FLOAT4
     case 4:                                              // D3DCOLOR (BGRA8 UNORM)
-        if (bgra_vertex_ok) return VK_FORMAT_B8G8R8A8_UNORM;
-        needs_bgra_swizzle = true;
+        if (hw.bgra) return VK_FORMAT_B8G8R8A8_UNORM;
+        fix = VertexFix::bgra;
         return VK_FORMAT_R8G8B8A8_UNORM;
-    case 5: return VK_FORMAT_R8G8B8A8_USCALED;           // UBYTE4
-    case 6: return VK_FORMAT_R16G16_SSCALED;             // SHORT2
-    case 7: return VK_FORMAT_R16G16B16A16_SSCALED;       // SHORT4
+    case 5:                                              // UBYTE4
+        if (hw.ubyte4) return VK_FORMAT_R8G8B8A8_USCALED;
+        fix = VertexFix::u8;
+        return VK_FORMAT_R8G8B8A8_UNORM;
+    case 6:                                              // SHORT2
+        if (hw.shorts) return VK_FORMAT_R16G16_SSCALED;
+        fix = VertexFix::s16;
+        return VK_FORMAT_R16G16_SNORM;
+    case 7:                                              // SHORT4
+        if (hw.shorts) return VK_FORMAT_R16G16B16A16_SSCALED;
+        fix = VertexFix::s16;
+        return VK_FORMAT_R16G16B16A16_SNORM;
     case 8: return VK_FORMAT_R8G8B8A8_UNORM;             // UBYTE4N
     case 9: return VK_FORMAT_R16G16_SNORM;               // SHORT2N
     case 10: return VK_FORMAT_R16G16B16A16_SNORM;        // SHORT4N
@@ -965,7 +984,9 @@ struct PipelineKey {
     std::uint8_t op_alpha = 1;
     std::uint8_t color_mask = 0xF;
     std::uint8_t alpha_func = 0;
-    std::uint32_t bgra_swz_mask = 0;
+    std::uint32_t bgra_swz_mask = 0;  // vertex shader inputs per VertexFix (bit = input register)
+    std::uint32_t u8_fix_mask = 0;
+    std::uint32_t s16_fix_mask = 0;
     bool operator==(const PipelineKey& o) const noexcept = default;
 };
 
@@ -991,6 +1012,7 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.alpha_func) << 49);
         hash_mix(h, packed);
         hash_mix(h, k.bgra_swz_mask);
+        hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
         return static_cast<std::size_t>(h);
     }
 };
@@ -1584,8 +1606,9 @@ struct VulkanD3d9Backend::Impl {
         VkImage img = VK_NULL_HANDLE;
         VkFramebuffer fb = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
-        std::uint32_t width = 0U;
+        std::uint32_t width = 0U;   // the swapchain image's own size
         std::uint32_t height = 0U;
+        std::uint32_t rot = 0U;     // kPostVertex `rot`: the swapchain's pre-rotation
         bool wrote = false;
     };
 
@@ -1624,6 +1647,12 @@ struct VulkanD3d9Backend::Impl {
     VkFormat sc_format = VK_FORMAT_R8G8B8A8_UNORM;
     VkExtent2D sc_extent{0U, 0U};
     VkSurfaceTransformFlagBitsKHR sc_pre_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    // Pre-rotation: on a phone whose display is mounted portrait, the landscape frame is drawn
+    // already turned (by the last post pass, `DirectPresentTarget::rot`) into a swapchain in the
+    // display's own orientation, so the compositor does not rotate every frame. A frame that
+    // cannot take that pass (a readback, a letterboxed back buffer) turns it off for the session
+    // and the swapchain is rebuilt unrotated, as before.
+    bool prerotate_off = false;
     std::vector<VkImage> sc_images;
     std::vector<VkImageView> sc_views;
     std::vector<VkFramebuffer> sc_post_fbs;
@@ -1706,12 +1735,9 @@ struct VulkanD3d9Backend::Impl {
             return false;
         }
         // Only draw straight into the swapchain when its format matches `post_present_rp`
-        // (R8G8B8A8_UNORM, avoiding BGRA/sRGB mismatch or colour shift) and preTransform is
-        // identity (so the picture keeps the same orientation as the copy path).
-        if (sc_format != VK_FORMAT_R8G8B8A8_UNORM ||
-            sc_pre_transform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
-            return false;
-        }
+        // (R8G8B8A8_UNORM, avoiding BGRA/sRGB mismatch or colour shift). A pre-rotated swapchain
+        // is drawn turned by the same pass (`sc_rot()`).
+        if (sc_format != VK_FORMAT_R8G8B8A8_UNORM) return false;
         if (!init_postfx_locked() || post_present_rp == VK_NULL_HANDLE) return false;
         if (sc_post_fbs.size() == sc_images.size() && !sc_post_fbs.empty()) return true;
 
@@ -1768,6 +1794,23 @@ struct VulkanD3d9Backend::Impl {
             }
         }
         sc_done_img.clear();
+    }
+
+    // kPostVertex `rot` for the swapchain's pre-transform: 0 identity, 1/2/3 = 90/180/270.
+    [[nodiscard]] std::uint32_t sc_rot() const noexcept {
+        switch (sc_pre_transform) {
+        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: return 1U;
+        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: return 2U;
+        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: return 3U;
+        default: return 0U;
+        }
+    }
+
+    // The swapchain's size as the frame sees it (landscape): its images are stored turned by
+    // 90 or 270 degrees when pre-rotated.
+    [[nodiscard]] VkExtent2D sc_frame_extent() const noexcept {
+        const std::uint32_t r = sc_rot();
+        return (r == 1U || r == 3U) ? VkExtent2D{sc_extent.height, sc_extent.width} : sc_extent;
     }
 
     // Whether the surface changed size or rotation since the swapchain was made (see sc_check).
@@ -1888,8 +1931,27 @@ struct VulkanD3d9Backend::Impl {
         }
 
         VkSurfaceTransformFlagBitsKHR pre_transform = caps.currentTransform;
-        if ((caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U) {
+        const bool turned = caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+                            caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ||
+                            caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+        // Pre-rotate only where the last post pass can draw straight into an RGBA8 swapchain.
+        const bool prerotate = turned && !prerotate_off && (caps.supportedTransforms & caps.currentTransform) != 0U &&
+                               chosen_fmt.format == VK_FORMAT_R8G8B8A8_UNORM && init_postfx_locked() &&
+                               post_present_rp != VK_NULL_HANDLE && post_copy_pip != VK_NULL_HANDLE;
+        if (!prerotate && (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U) {
             pre_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        }
+        // currentExtent is the frame's (landscape) size; a 90/270 pre-rotated swapchain stores
+        // its images in the display's own orientation.
+        if (prerotate && caps.currentTransform != VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) {
+            std::swap(extent.width, extent.height);
+            if (extent.width < caps.minImageExtent.width || extent.width > caps.maxImageExtent.width ||
+                extent.height < caps.minImageExtent.height || extent.height > caps.maxImageExtent.height) {
+                std::swap(extent.width, extent.height);
+                pre_transform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U
+                                    ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                    : caps.currentTransform;
+            }
         }
 
         VkCompositeAlphaFlagBitsKHR comp_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -2224,19 +2286,20 @@ struct VulkanD3d9Backend::Impl {
             VkImageLayout src_layout = bb_layout;
             const bool do_rb = (out_rgba8 != nullptr) && ensure_readback(rb_bytes, &last_error);
 
+            const VkExtent2D frame_ext = sc_frame_extent();
             std::int32_t dst_x = 0, dst_y = 0, dst_w = 0, dst_h = 0;
             compute_letterbox_rect(static_cast<std::int32_t>(bb_width), static_cast<std::int32_t>(bb_height),
-                                   static_cast<std::int32_t>(sc_extent.width), static_cast<std::int32_t>(sc_extent.height),
+                                   static_cast<std::int32_t>(frame_ext.width), static_cast<std::int32_t>(frame_ext.height),
                                    dst_x, dst_y, dst_w, dst_h);
             const bool letterboxed = (dst_x > 0 || dst_y > 0 ||
-                                      static_cast<std::uint32_t>(dst_w) < sc_extent.width ||
-                                      static_cast<std::uint32_t>(dst_h) < sc_extent.height);
+                                      static_cast<std::uint32_t>(dst_w) < frame_ext.width ||
+                                      static_cast<std::uint32_t>(dst_h) < frame_ext.height);
 
             // Fast path: draw the final post/overlay pass straight into the swapchain image when
             // no readback or scaling/letterboxing is needed and the swapchain is 1:1 RGBA8 identity.
             DirectPresentTarget direct{};
             if (!do_rb && !letterboxed && bb_layout != VK_IMAGE_LAYOUT_UNDEFINED &&
-                sc_extent.width == bb_width && sc_extent.height == bb_height &&
+                frame_ext.width == bb_width && frame_ext.height == bb_height &&
                 ensure_swapchain_post_fbs_locked() &&
                 img_idx < sc_post_fbs.size() && sc_post_fbs[img_idx] != VK_NULL_HANDLE) {
                 direct.img = sc_images[img_idx];
@@ -2244,9 +2307,17 @@ struct VulkanD3d9Backend::Impl {
                 direct.rp = post_present_rp;
                 direct.width = sc_extent.width;
                 direct.height = sc_extent.height;
+                direct.rot = sc_rot();
             }
 
             run_postfx_passes_locked(src_img, src_layout, direct.fb != VK_NULL_HANDLE ? &direct : nullptr);
+            if (sc_rot() != 0U && !direct.wrote && !prerotate_off) {
+                // The copy below cannot turn the picture: this frame shows unturned, and the
+                // swapchain is rebuilt without pre-rotation for the rest of the session.
+                prerotate_off = true;
+                sc_dirty = true;
+                report.missing_features.push_back("pre-rotated swapchain off (frame without direct pass)");
+            }
 
             if (direct.wrote) {
                 // Swapchain image is already in PRESENT_SRC_KHR via `post_present_rp`.
@@ -3522,10 +3593,14 @@ struct VulkanD3d9Backend::Impl {
 #version 450
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec4 aColor;
-layout(push_constant) uniform PC { vec2 invExtent; } pc;
+layout(push_constant) uniform PC { vec2 invExtent; uint rot; } pc;
 layout(location = 0) out vec4 vColor;
 void main() {
-    gl_Position = vec4(aPos * pc.invExtent - 1.0, 0.0, 1.0);
+    vec2 q = aPos * pc.invExtent - 1.0;
+    if (pc.rot == 1u) q = vec2(-q.y, q.x);
+    else if (pc.rot == 2u) q = -q;
+    else if (pc.rot == 3u) q = vec2(q.y, -q.x);
+    gl_Position = vec4(q, 0.0, 1.0);
     vColor = aColor;
 }
 )";
@@ -3629,16 +3704,20 @@ void main() {
             return fail_postfx("failed(post_dsl)");
         }
 
-        VkPushConstantRange pcr{};
-        pcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        pcr.offset = 0U;
-        pcr.size = sizeof(RcasConstants);
+        static_assert(sizeof(RcasConstants) <= kPostVertexRotOffset, "post push-constant ranges overlap");
+        std::array<VkPushConstantRange, 2> pcr{};
+        pcr[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        pcr[0].offset = 0U;
+        pcr[0].size = sizeof(RcasConstants);
+        pcr[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;  // kPostVertex's `rot`
+        pcr[1].offset = kPostVertexRotOffset;
+        pcr[1].size = sizeof(std::uint32_t);
         VkPipelineLayoutCreateInfo pl_ci{};
         pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         pl_ci.setLayoutCount = 1U;
         pl_ci.pSetLayouts = &post_dsl;
-        pl_ci.pushConstantRangeCount = 1U;
-        pl_ci.pPushConstantRanges = &pcr;
+        pl_ci.pushConstantRangeCount = static_cast<std::uint32_t>(pcr.size());
+        pl_ci.pPushConstantRanges = pcr.data();
         if (vk.create_pipeline_layout(h.device, &pl_ci, nullptr, &post_pipeline_layout) != VK_SUCCESS) {
             return fail_postfx("failed(post_pipeline_layout)");
         }
@@ -4014,10 +4093,14 @@ void main() {
 #version 450
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec4 aColor;
-layout(push_constant) uniform PC { vec2 invExtent; } pc;
+layout(push_constant) uniform PC { vec2 invExtent; uint rot; } pc;
 layout(location = 0) out vec4 vColor;
 void main() {
-    gl_Position = vec4(aPos * pc.invExtent - 1.0, 0.0, 1.0);
+    vec2 q = aPos * pc.invExtent - 1.0;
+    if (pc.rot == 1u) q = vec2(-q.y, q.x);
+    else if (pc.rot == 2u) q = -q;
+    else if (pc.rot == 3u) q = vec2(q.y, -q.x);
+    gl_Position = vec4(q, 0.0, 1.0);
     vColor = aColor;
 }
 )";
@@ -4041,7 +4124,7 @@ void main() {
             VkPushConstantRange pcr{};
             pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
             pcr.offset = 0U;
-            pcr.size = sizeof(float) * 2U;
+            pcr.size = sizeof(float) * 2U + sizeof(std::uint32_t);  // invExtent, rot
             VkPipelineLayoutCreateInfo pl_ci{};
             pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
             pl_ci.pushConstantRangeCount = 1U;
@@ -4263,15 +4346,18 @@ void main() {
     // render pass being recorded, scaled into `out_w` x `out_h`. The overlay pipeline is made for
     // `overlay_rp`; it can run in `post_rp` too, as both have one R8G8B8A8 attachment.
     void record_touch_overlay_locked(std::uint32_t index_count, std::uint32_t out_w, std::uint32_t out_h,
-                                     VkPipeline pip) {
+                                     VkPipeline pip, std::uint32_t rot = 0U) {
         const std::size_t slot = cur_slot % kFramesInFlight;
         vk.cmd_bind_pipeline(frame_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pip);
         VkViewport vp{0.0F, 0.0F, static_cast<float>(out_w), static_cast<float>(out_h), 0.0F, 1.0F};
         VkRect2D sc{{0, 0}, {out_w, out_h}};
         vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vp);
         vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sc);
-        const float inv_ext[2] = {2.0F / static_cast<float>(bb_width), 2.0F / static_cast<float>(bb_height)};
-        vk.cmd_push_constants(frame_cmd, overlay_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(inv_ext), inv_ext);
+        struct {
+            float inv_ext[2];
+            std::uint32_t rot;
+        } const pc{{2.0F / static_cast<float>(bb_width), 2.0F / static_cast<float>(bb_height)}, rot};
+        vk.cmd_push_constants(frame_cmd, overlay_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(pc), &pc);
         const VkDeviceSize zero_off = 0U;
         vk.cmd_bind_vertex_buffers(frame_cmd, 0U, 1U, &overlay_vb[slot].buf, &zero_off);
         vk.cmd_bind_index_buffer(frame_cmd, overlay_ib[slot].buf, 0U, VK_INDEX_TYPE_UINT32);
@@ -4439,9 +4525,12 @@ void main() {
                             vk.cmd_push_constants(frame_cmd, post_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
                                                   0U, pc_size, pc_data);
                         }
+                        const std::uint32_t rot = to_direct ? direct->rot : 0U;
+                        vk.cmd_push_constants(frame_cmd, post_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
+                                              kPostVertexRotOffset, sizeof(rot), &rot);
                         vk.cmd_draw(frame_cmd, 3U, 1U, 0U, 0U);
                         if (last && overlay_n != 0U && overlay_post_pip != VK_NULL_HANDLE) {
-                            record_touch_overlay_locked(overlay_n, pass_w, pass_h, overlay_post_pip);
+                            record_touch_overlay_locked(overlay_n, pass_w, pass_h, overlay_post_pip, rot);
                             overlay_done = true;
                         }
                         vk.cmd_end_render_pass(frame_cmd);
@@ -4824,8 +4913,12 @@ void main() {
         VkSubpassDependency dep{};
         dep.srcSubpass = VK_SUBPASS_EXTERNAL;
         dep.dstSubpass = 0U;
-        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        // Depth is written (and stored) in the late fragment tests stage: a pass that loads the
+        // previous pass's depth waits for those writes too.
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -5144,8 +5237,17 @@ void main() {
             VkFormatProperties fp{};
             vk.get_phys_format_props(h.physical_device, fmt, &fp);
             if ((fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0U) {
-                report.missing_features.push_back(name);
+                report.missing_features.push_back(std::string(name) + " -> shader rescale");
+                if (fmt == VK_FORMAT_R8G8B8A8_USCALED) {
+                    report.ubyte4_vertex_format = false;
+                } else {
+                    report.short_vertex_format = false;
+                }
             }
+        }
+        if (!config.prefer_scaled_vertex_formats) {
+            report.ubyte4_vertex_format = false;
+            report.short_vertex_format = false;
         }
         if (!h.sampler_anisotropy) report.missing_features.push_back("samplerAnisotropy -> 1x");
         if (!h.fill_mode_non_solid) report.missing_features.push_back("fillModeNonSolid -> solid");
@@ -6028,6 +6130,10 @@ void main() {
         return ok;
     }
 
+    [[nodiscard]] VertexFetch vertex_fetch() const noexcept {
+        return {report.bgra_vertex_format, report.ubyte4_vertex_format, report.short_vertex_format};
+    }
+
     bool format_blittable(VkFormat f, bool& linear_ok) {
         const auto key = static_cast<std::uint32_t>(f);
         if (const auto it = blittable_formats.find(key); it != blittable_formats.end()) {
@@ -6300,9 +6406,13 @@ void main() {
                             const VertexDeclObj* decl) {
         if (const auto it = pipeline_cache_map.find(key); it != pipeline_cache_map.end()) return it->second;
 
-        const std::uint32_t bgra_mask_val = key.bgra_swz_mask;
-        const VkSpecializationMapEntry vs_spec_entry{0U, 0U, sizeof(std::uint32_t)};
-        const VkSpecializationInfo vs_spec_info{1U, &vs_spec_entry, sizeof(std::uint32_t), &bgra_mask_val};
+        const std::array<std::uint32_t, 3> vs_spec_vals{key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask};
+        const std::array<VkSpecializationMapEntry, 3> vs_spec_entries{{
+            {0U, 0U, sizeof(std::uint32_t)},
+            {1U, 4U, sizeof(std::uint32_t)},
+            {2U, 8U, sizeof(std::uint32_t)},
+        }};
+        const VkSpecializationInfo vs_spec_info{3U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
 
         const std::int32_t alpha_func_val = static_cast<std::int32_t>(key.alpha_func);
         const VkSpecializationMapEntry ps_spec_entry{0U, 0U, sizeof(std::int32_t)};
@@ -6335,11 +6445,11 @@ void main() {
             }
             if (found != nullptr && found->stream < kDummyVertexBinding &&
                 ((key.stream_present_mask >> found->stream) & 1U) != 0U) {
-                bool dummy_swz = false;
+                VertexFix fix = VertexFix::none;
                 VkVertexInputAttributeDescription a{};
                 a.location = in.reg;
                 a.binding = found->stream;
-                a.format = map_decl_type(found->type, report.bgra_vertex_format, dummy_swz);
+                a.format = map_decl_type(found->type, vertex_fetch(), fix);
                 a.offset = found->offset;
                 attrs.push_back(a);
                 used_bindings[found->stream] = true;
@@ -6584,16 +6694,22 @@ void main() {
             pip = last_pipeline.pip;
             eff_alpha_func = last_pipeline.alpha_func;
         } else {
-            // Compute BGRA swizzle mask if driver lacks B8G8R8A8_UNORM vertex fetch.
-            std::uint32_t bgra_swz_mask = 0U;
-            if (!report.bgra_vertex_format && decl != nullptr) {
+            // Vertex shader inputs fetched in a stand-in format (VertexFix) where the device lacks
+            // the real one.
+            std::uint32_t bgra_swz_mask = 0U, u8_fix_mask = 0U, s16_fix_mask = 0U;
+            const VertexFetch hw = vertex_fetch();
+            if ((!hw.bgra || !hw.ubyte4 || !hw.shorts) && decl != nullptr) {
                 for (const d3d9sh::Semantic& in : vs.info.inputs) {
                     for (const D3d9VertexElement& el : decl->elems) {
                         if (el.usage == in.usage && el.usage_index == in.index) {
-                            if (el.stream < kDummyVertexBinding && ((present_mask >> el.stream) & 1U) != 0U) {
-                                bool swz = false;
-                                (void)map_decl_type(el.type, false, swz);
-                                if (swz && in.reg < 32U) bgra_swz_mask |= (static_cast<std::uint32_t>(1U) << in.reg);
+                            if (el.stream < kDummyVertexBinding && ((present_mask >> el.stream) & 1U) != 0U &&
+                                in.reg < 32U) {
+                                VertexFix fix = VertexFix::none;
+                                (void)map_decl_type(el.type, hw, fix);
+                                const std::uint32_t bit = static_cast<std::uint32_t>(1U) << in.reg;
+                                if (fix == VertexFix::bgra) bgra_swz_mask |= bit;
+                                if (fix == VertexFix::u8) u8_fix_mask |= bit;
+                                if (fix == VertexFix::s16) s16_fix_mask |= bit;
                             }
                             break;
                         }
@@ -6630,6 +6746,8 @@ void main() {
                 (st.rs[15] != 0U && st.rs[25] >= 1U && st.rs[25] <= 7U) ? static_cast<std::uint8_t>(st.rs[25]) : 0U;
             pkey.alpha_func = eff_alpha_func;
             pkey.bgra_swz_mask = bgra_swz_mask;
+            pkey.u8_fix_mask = u8_fix_mask;
+            pkey.s16_fix_mask = s16_fix_mask;
             if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
             if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {

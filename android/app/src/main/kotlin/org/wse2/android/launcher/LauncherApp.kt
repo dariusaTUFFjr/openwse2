@@ -102,6 +102,7 @@ fun LauncherApp(
     val controlsEditorOpen by viewModel.controlsEditorOpen.collectAsStateWithLifecycle()
     val controlsIconRefreshVersion by viewModel.controlsIconRefreshVersion.collectAsStateWithLifecycle()
     val pendingPreparedZip by viewModel.pendingPreparedZip.collectAsStateWithLifecycle()
+    val safeModeOffer by viewModel.safeModeOffer.collectAsStateWithLifecycle()
     val preparedZipStatus by viewModel.preparedZipStatus.collectAsStateWithLifecycle()
     val statusLog by viewModel.statusLog.collectAsStateWithLifecycle()
     val moduleArt by viewModel.moduleArt.collectAsStateWithLifecycle()
@@ -250,6 +251,18 @@ fun LauncherApp(
             onClearMirrorFolder = viewModel::clearSaveMirror,
             onSyncMirrorNow = { viewModel.syncSaveMirrorNow(silentIfUnset = false) },
             onDismiss = viewModel::dismissSaveManager
+        )
+    }
+
+    if (safeModeOffer && pendingPreparedZip == null) {
+        WseDialog(
+            title = "The game closed unexpectedly",
+            text = "Some phones run Warband more reliably in safe mode. It is a little slower, and the " +
+                "game is prepared again on this phone the next time you start it, which takes a while.\n\n" +
+                "You can change this later under Advanced > Strict memory ordering.",
+            confirm = WseDialogAction("Use safe mode") { viewModel.acceptSafeMode() },
+            dismiss = WseDialogAction("Not now") { viewModel.declineSafeMode() },
+            onDismissRequest = { viewModel.declineSafeMode() }
         )
     }
 

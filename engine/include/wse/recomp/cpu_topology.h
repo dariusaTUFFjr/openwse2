@@ -9,7 +9,9 @@
 //     `shim_crt.h`, `threads.h`) finds the fast cores and puts its threads there, as it does on
 //     Windows with performance and efficiency cores.
 // Virtual processor `i` of the game is host core `fast[i]` for the first `fast.size()`, then the
-// slow cores in order.
+// slow cores in order. Only the slowest cluster counts as slow: phones with three clusters
+// (Snapdragon 8 Gen 1/2, Dimensity 9300, Tensor: one prime core, a few big, a few little) have
+// their big cores counted as fast too, not given to the game as little ones.
 
 #include <algorithm>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__)
@@ -29,13 +32,39 @@ namespace wse::recomp::cpu {
 
 struct Topology {
     unsigned host_cores = 1;         // what the host reports
-    std::vector<unsigned> fast;      // host core numbers with the highest maximum clock
-    std::vector<unsigned> slow;      // the others (empty: all cores alike)
+    std::vector<unsigned> fast;      // host core numbers above the slowest cluster, fastest first
+    std::vector<unsigned> slow;      // the slowest cluster (empty: all cores alike)
     unsigned max_fast_mhz = 0, max_slow_mhz = 0;
     unsigned game_processors = 1;    // processors the game is told it has
 };
 
-// Cores whose maximum clock is within 10% of the highest count as fast.
+// Splits (host core, maximum kHz) into fast and slow. The slowest core at 80% or more of the
+// highest clock: all fast (Snapdragon 8 Elite: 6 x 3.53 + 2 x 4.32 GHz, all big cores). Otherwise
+// the cores within 10% of the lowest clock are slow and the rest fast, fastest first (stable, so
+// cores of one cluster stay in index order). Chips with little cores sit at 75% or below
+// (Snapdragon 7 Gen 1: 1.8 of 2.4 GHz).
+inline void classify(Topology& t, std::vector<std::pair<unsigned, unsigned long>> khz) {
+    if (khz.empty()) return;
+    unsigned long top = 0, low = ~0UL;
+    for (const auto& [c, f] : khz) {
+        top = std::max(top, f);
+        low = std::min(low, f);
+    }
+    std::stable_sort(khz.begin(), khz.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    const bool alike = low * 10 >= top * 8;
+    for (const auto& [c, f] : khz) {
+        const auto mhz = static_cast<unsigned>(f / 1000);
+        if (alike || f * 10 > low * 11) {
+            t.fast.push_back(c);
+            t.max_fast_mhz = std::max(t.max_fast_mhz, mhz);
+        } else {
+            t.slow.push_back(c);
+            t.max_slow_mhz = std::max(t.max_slow_mhz, mhz);
+        }
+    }
+    std::sort(t.slow.begin(), t.slow.end());
+}
+
 inline Topology read_topology() {
     Topology t;
     const unsigned hc = std::thread::hardware_concurrency();
@@ -47,19 +76,7 @@ inline Topology read_topology() {
         unsigned long f = 0;
         if (in >> f && f != 0) khz.emplace_back(i, f);
     }
-    if (!khz.empty()) {
-        unsigned long top = 0;
-        for (const auto& [c, f] : khz) top = std::max(top, f);
-        for (const auto& [c, f] : khz) {
-            if (f * 10 >= top * 9) {
-                t.fast.push_back(c);
-                t.max_fast_mhz = std::max<unsigned>(t.max_fast_mhz, static_cast<unsigned>(f / 1000));
-            } else {
-                t.slow.push_back(c);
-                t.max_slow_mhz = std::max<unsigned>(t.max_slow_mhz, static_cast<unsigned>(f / 1000));
-            }
-        }
-    }
+    classify(t, std::move(khz));
 #endif
     if (t.fast.empty()) {
         t.slow.clear();

@@ -3619,6 +3619,58 @@ void test_r5a_vulkan_d3d9_backend() {
         expect(!skin_rgba_native.empty() && skin_rgba_native == skin_rgba_swz,
                "R5b skinned vs_3_0 (system): byte-identical framebuffer between native BGRA and spec-constant swizzle");
 
+        // Bone index as UBYTE4 and as SHORT2 (bytes 04 00 00 00 read either way as 4): the same
+        // pixels with USCALED/SSCALED vertex fetch and with the UNORM/SNORM shader rescale.
+        struct SkinVtxInt {
+            float x, y, z, w;
+            std::uint8_t idx[4];
+            std::uint32_t color_bgra;
+        };
+        const std::array<SkinVtxInt, 4> skin_verts_int{{
+            {-1.0F, -0.5F, 0.5F, 1.0F, {4, 0, 0, 0}, 0xFFDC3214U},
+            { 0.0F, -0.5F, 0.5F, 1.0F, {4, 0, 0, 0}, 0xFFDC3214U},
+            { 0.0F,  0.5F, 0.5F, 1.0F, {4, 0, 0, 0}, 0xFFDC3214U},
+            {-1.0F,  0.5F, 0.5F, 1.0F, {4, 0, 0, 0}, 0xFFDC3214U},
+        }};
+        for (const bool scaled : {true, false}) {
+            for (const std::uint8_t idx_type : {std::uint8_t{5} /* UBYTE4 */, std::uint8_t{6} /* SHORT2 */}) {
+                auto loader = std::make_shared<VulkanDriverLoader>();
+                std::string err;
+                VulkanDriverProbeResult probe{};
+                if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                    expect(false, "R5b integer bone index (system): open real Vulkan device");
+                    break;
+                }
+                VulkanD3d9Config cfg{};
+                cfg.prefer_scaled_vertex_formats = scaled;
+                VulkanD3d9Backend bk(loader, cfg);
+                const bool init_ok = bk.init(64, 64, 22, 75, &err) && bk.report().ok && !bk.report().is_mock &&
+                                     (scaled || (!bk.report().ubyte4_vertex_format && !bk.report().short_vertex_format));
+                bk.create_shader(1, false, skin_vs_bytes);
+                bk.create_shader(2, true, skin_ps_bytes);
+                bk.create_vertex_decl(3, std::vector<D3d9VertexElement>{
+                                             {0, 0, 3 /* FLOAT4 */, 0, 0 /* POSITION */, 0},
+                                             {0, 16, idx_type, 0, 2 /* BLENDINDICES */, 0},
+                                             {0, 20, 4 /* D3DCOLOR */, 0, 10 /* COLOR */, 0},
+                                         });
+                bk.create_buffer(4, false, sizeof(skin_verts_int), true, 100);
+                bk.update_buffer(4, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(skin_verts_int.data()), sizeof(skin_verts_int)), 0x2000U);
+                bk.create_buffer(5, true, sizeof(indices), false, 101);
+                bk.update_buffer(5, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()), sizeof(indices)), 0U);
+                D3d9DrawState st;
+                setup_skin_state(st);
+                bk.clear(st, 3, 0xFF102040U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                std::vector<std::uint8_t> out;
+                std::uint32_t rw = 0, rh = 0;
+                const bool pok = bk.present(&out, &rw, &rh) && rw == 64 && rh == 64 && out.size() == 64U * 64U * 4U;
+                const std::string what = std::string("R5b integer bone index (system): ") +
+                                         (idx_type == 5 ? "UBYTE4" : "SHORT2") +
+                                         (scaled ? " scaled fetch" : " shader rescale") + " matches the float index";
+                expect(init_ok && pok && out == skin_rgba_native, what.c_str());
+            }
+        }
+
         // R5b render-to-texture on a real GPU: draw into an R32F render-target texture (cleared to
         // 128/255, the quad writes 220/255 into red), then sample it on the backbuffer. R32F reads
         // back as (r, 1, 1, 1) as in D3D9, so the backbuffer gets R = r * 220, G = 50, B = 20.

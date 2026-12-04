@@ -140,12 +140,12 @@ bool is_self_contained(const DFunction& f);
 // rule works for any build.
 struct EhContinuations {
     std::map<std::uint64_t, std::set<std::uint64_t>> by_function;  // function entry -> continuations
-    // Functions whose FuncInfo try/catch map parsed completely and every catch funclet yielded at
-    // least one continuation in `by_function[fn]`.
+    // Functions whose FuncInfo try/catch map parsed completely and every catch funclet returns,
+    // on every path, one of the continuations in `by_function[fn]`.
     std::set<std::uint64_t> complete_functions;
     std::size_t func_infos = 0;        // distinct FuncInfo records read
     std::size_t catch_handlers = 0;    // distinct catch funclets scanned
-    std::size_t handlers_without = 0;  // catch funclets in which no continuation was found
+    std::size_t handlers_without = 0;  // catch funclets without a continuation on every return path
 };
 EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                                       const std::set<std::uint64_t>& entries);

@@ -21,17 +21,27 @@ namespace wse::platform {
 
 // Fullscreen triangle vertex shader generated from `gl_VertexIndex` (draw 3
 // vertices with no vertex buffer). Covers NDC [-1, 1]^2 and outputs
-// top-left-origin `uv` in [0, 1]^2 across the viewport.
+// top-left-origin `uv` in [0, 1]^2 across the viewport. `rot` (vertex push
+// constant at offset 16, after the fragment shaders' 16 bytes) turns the picture
+// for a pre-rotated swapchain: 1, 2, 3 = the surface's ROTATE_90/180/270.
 inline constexpr std::string_view kPostVertex = R"glsl(#version 450
 
+layout(push_constant) uniform PV { layout(offset = 16) uint rot; } pv;
 layout(location = 0) out vec2 uv;
 
 void main() {
     vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
     uv = p;
-    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    vec2 q = p * 2.0 - 1.0;
+    if (pv.rot == 1u) q = vec2(-q.y, q.x);
+    else if (pv.rot == 2u) q = -q;
+    else if (pv.rot == 3u) q = vec2(q.y, -q.x);
+    gl_Position = vec4(q, 0.0, 1.0);
 }
 )glsl";
+
+// Byte offset of `kPostVertex`'s `rot` push constant.
+inline constexpr unsigned kPostVertexRotOffset = 16U;
 
 // 1:1 passthrough copy shader for rendering the backbuffer (and optional touch
 // overlay) straight into the swapchain when no post-FX passes are active.

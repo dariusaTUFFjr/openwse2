@@ -195,6 +195,8 @@ struct D3d9DriverReport {
     bool texture_compression_bc = false;
     bool texture_compression_etc2 = false;
     bool bgra_vertex_format = false;
+    bool ubyte4_vertex_format = true;   // R8G8B8A8_USCALED vertex fetch (else UNORM rescaled in the shader)
+    bool short_vertex_format = true;    // R16G16(B16A16)_SSCALED vertex fetch (else SNORM rescaled)
     bool pipeline_cache_active = false;
     std::string render_summary;
     std::vector<std::string> missing_features;

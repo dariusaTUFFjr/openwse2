@@ -424,6 +424,14 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
+    // "No limit" in the launcher: phones with 6 GB of memory or less get 2048 instead, so
+    // full-size textures do not push the game out of memory.
+    private fun defaultMaxTextureSize(): Int {
+        val memory = android.app.ActivityManager.MemoryInfo()
+        (getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
+        return if (memory.totalMem in 1 until 7L * 1024 * 1024 * 1024) 2048 else 0
+    }
+
     private fun handleBackNavigation() {
         when {
             keyboardOverlay?.isShowing == true -> keyboardOverlay?.dismiss()
@@ -465,7 +473,28 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         handleBackNavigation()
     }
 
+    // Screens taller than MAX_RENDER_LINES (QHD phones) get a surface of that height at the
+    // view's shape, which the display scales up at no GPU cost, so the game draws ~44% fewer
+    // pixels there. The game starts once the surface has that size (`surfaceChanged`).
+    private var renderSize: Pair<Int, Int>? = null
+    private var renderSizeChosen = false
+
+    private fun cappedRenderSize(viewW: Int, viewH: Int): Pair<Int, Int>? {
+        val short = minOf(viewW, viewH)
+        if (short <= MAX_RENDER_LINES) return null
+        val scale = MAX_RENDER_LINES.toFloat() / short
+        return ((viewW * scale).roundToInt() and 1.inv()) to ((viewH * scale).roundToInt() and 1.inv())
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (!renderSizeChosen) {
+            renderSizeChosen = true
+            renderSize = cappedRenderSize(surfaceView.width, surfaceView.height)
+            renderSize?.let { (w, h) ->
+                holder.setFixedSize(w, h)
+                return
+            }
+        }
         val surface = holder.surface
         if (started.compareAndSet(false, true)) {
             startGameThread(surface)
@@ -476,8 +505,14 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (R4Native.loadError == null && width > 0 && height > 0) {
-            R4Native.nativeSetSurfaceSize(width, height)
-            if (started.get()) {
+            // Touches arrive in view pixels, which differ from the surface's under a capped size.
+            val viewW = surfaceView.width.takeIf { it > 0 } ?: width
+            val viewH = surfaceView.height.takeIf { it > 0 } ?: height
+            R4Native.nativeSetSurfaceSize(viewW, viewH)
+            // A capped surface starts the game here, whatever size the system finally gave it.
+            if (renderSize != null && started.compareAndSet(false, true)) {
+                startGameThread(holder.surface)
+            } else if (started.get()) {
                 R4Native.nativeSetSurface(holder.surface)
             }
         }
@@ -1295,6 +1330,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val nativeLibDir = intent.getStringExtra(EXTRA_NATIVE_LIB_DIR).orEmpty()
         val shaderCacheDir = intent.getStringExtra(EXTRA_SHADER_CACHE_DIR).orEmpty()
         val maxTextureSize = intent.getIntExtra(EXTRA_MAX_TEXTURE_SIZE, 0).coerceAtLeast(0)
+            .let { if (it == 0) defaultMaxTextureSize() else it }
         val pic = ModulePicturePrefs(
             sharpen = pictureSharpen,
             fxaa = pictureFxaa,
@@ -1595,6 +1631,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_NATIVE_LIB_DIR = "wse.recomp.native_lib_dir"
         const val EXTRA_SHADER_CACHE_DIR = "wse.recomp.shader_cache_dir"
         const val EXTRA_MAX_TEXTURE_SIZE = "wse.recomp.max_texture_size"
+        private const val MAX_RENDER_LINES = 1080
         const val EXTRA_SHARPNESS = "wse.recomp.sharpness"
         const val EXTRA_FXAA = "wse.recomp.fxaa"
         const val EXTRA_CUSTOM_DRIVER_SHARED_BUFFERS = "wse.recomp.custom_driver_shared_buffers"

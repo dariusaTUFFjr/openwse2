@@ -973,7 +973,8 @@ class R4StartupRunner private constructor(private val app: Application) {
         private const val PREF_RESUMES = "resumes"
         private const val MAX_STALLS = 3
         private const val RESUME_DELAY_MS = 3000L
-        private const val BYTES_PER_THREAD = 1200L * 1024 * 1024
+        // One translation thread's memory budget: `kPerThreadBatchRssBudgetBytes` (batch_budget.h).
+        private const val BYTES_PER_THREAD = 1500L * 1024 * 1024
         private val BATCHES = Regex("""(\d+) batches \(""")
 
         @Volatile

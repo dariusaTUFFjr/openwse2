@@ -589,14 +589,23 @@ private:
         std::string prologue;
         std::string epilogue;
         if (!s_.pixel) {
+            // Inputs the device cannot fetch in their own format (d3d9_vulkan.cpp, VertexFix): a
+            // BGRA color fetched as RGBA, UBYTE4 fetched as UNORM (x 255), SHORT2/4 as SNORM
+            // (x 32767; -32768 reads as -32767). Spec constants, so the unused branches fold away.
             g += "layout(constant_id = 0) const uint wse_bgra_mask = 0u;\n";
+            g += "layout(constant_id = 1) const uint wse_u8_mask = 0u;\n";
+            g += "layout(constant_id = 2) const uint wse_s16_mask = 0u;\n";
             for (const Semantic& in : s_.inputs) {
                 const std::string rn = std::to_string(in.reg);
                 g += "layout(location = " + rn + ") in vec4 v" + rn + ";\n";
                 if (in.reg < 32U) {
-                    const std::uint32_t bit = static_cast<std::uint32_t>(1U) << in.reg;
-                    prologue += "    vec4 vin" + rn + " = ((wse_bgra_mask & " + std::to_string(bit) +
-                                "u) != 0u) ? v" + rn + ".bgra : v" + rn + ";\n";
+                    const std::string bit = std::to_string(static_cast<std::uint32_t>(1U) << in.reg) + "u";
+                    prologue += "    vec4 vin" + rn + " = ((wse_bgra_mask & " + bit + ") != 0u) ? v" + rn +
+                                ".bgra : v" + rn + ";\n";
+                    prologue += "    if ((wse_u8_mask & " + bit + ") != 0u) vin" + rn + " = round(vin" + rn +
+                                " * 255.0);\n";
+                    prologue += "    if ((wse_s16_mask & " + bit + ") != 0u) vin" + rn + " = round(vin" + rn +
+                                " * 32767.0);\n";
                 } else {
                     prologue += "    vec4 vin" + rn + " = v" + rn + ";\n";
                 }

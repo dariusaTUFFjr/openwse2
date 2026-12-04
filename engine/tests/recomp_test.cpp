@@ -7586,17 +7586,69 @@ void test_r6_input_shims_and_adaptive_touch() {
     }
 }
 
+void test_cpu_topology_classify() {
+    using wse::recomp::cpu::classify;
+    using wse::recomp::cpu::Topology;
+    using V = std::vector<unsigned>;
+    {  // two clusters (OPPO Reno 11): 6 x 2.0 GHz, 2 x 2.6 GHz
+        Topology t;
+        classify(t, {{0, 2000000}, {1, 2000000}, {2, 2000000}, {3, 2000000}, {4, 2000000}, {5, 2000000},
+                     {6, 2600000}, {7, 2600000}});
+        expect(t.fast == V{6, 7} && t.slow == V{0, 1, 2, 3, 4, 5}, "cpu: two clusters split as before");
+    }
+    {  // three clusters (Snapdragon 8 Gen 1): 4 x 1.8, 3 x 2.5, 1 x 3.0 GHz
+        Topology t;
+        classify(t, {{0, 1800000}, {1, 1800000}, {2, 1800000}, {3, 1800000}, {4, 2500000}, {5, 2500000},
+                     {6, 2500000}, {7, 3000000}});
+        expect(t.fast == V{7, 4, 5, 6} && t.slow == V{0, 1, 2, 3},
+               "cpu: big cores of a three-cluster chip count as fast, prime core first");
+        expect(t.max_fast_mhz == 3000U && t.max_slow_mhz == 1800U, "cpu: three-cluster clocks");
+    }
+    {  // all alike
+        Topology t;
+        classify(t, {{0, 2000000}, {1, 2100000}});
+        expect(t.fast == V{1, 0} && t.slow.empty(), "cpu: cores within 10% are all fast");
+    }
+    {  // two big clusters (Snapdragon 8 Elite): 6 x 3.53, 2 x 4.32 GHz
+        Topology t;
+        classify(t, {{0, 3532800}, {1, 3532800}, {2, 3532800}, {3, 3532800}, {4, 3532800}, {5, 3532800},
+                     {6, 4320000}, {7, 4320000}});
+        expect(t.fast.size() == 8U && t.fast[0] == 6U && t.fast[1] == 7U && t.slow.empty(),
+               "cpu: two big clusters are all fast, the faster first");
+    }
+    {  // Snapdragon 7 Gen 1: 4 x 1.8, 3 x 2.4, 1 x 2.4 GHz
+        Topology t;
+        classify(t, {{0, 1800000}, {1, 1800000}, {2, 1800000}, {3, 1800000}, {4, 2400000}, {5, 2400000},
+                     {6, 2400000}, {7, 2400000}});
+        expect(t.fast == V{4, 5, 6, 7} && t.slow == V{0, 1, 2, 3}, "cpu: 75% little cores stay slow");
+    }
+}
+
 void test_r6_mod_controls_detector_and_icons() {
     using namespace wse::platform;
 
-    // 0. Strict controls.dat gate: without controls.dat / module_controls.ini, NO mod buttons appear!
+    // 0. Buttons follow the keys the module's code checks, with or without a keybind file.
     {
         MemoryVfs vfs;
         vfs.write_text("Modules/NoBind/module.ini", "can_crouch = 1\n");
         vfs.write_text("Modules/NoBind/mission_templates.txt", "mst_lead_charge 71 1 48 71 1 49\n");
         vfs.write_text("Modules/NoBind/strings.txt", "str_cast_spell Cast_Spell\nstr_blessing Divine_Blessing\n");
         const DetectedModControls det = detect_mod_controls(vfs, "Modules/NoBind", "NoBind");
-        expect(det.buttons.empty(), "R6 ModDetect: zero mod buttons when controls.dat / module_controls.ini is absent");
+        bool has_spells = false, has_blessings = false;
+        for (const auto& b : det.buttons) {
+            if (b.id == "mod_spells" && b.dik_code == 0x30U) has_spells = true;
+            if (b.id == "mod_blessings" && b.dik_code == 0x31U) has_blessings = true;
+        }
+        expect(has_spells && has_blessings,
+               "R6 ModDetect: mission-template key checks enable mod buttons without controls.dat");
+    }
+    {
+        MemoryVfs vfs;
+        vfs.write_text("Modules/NoKeys/strings.txt", "str_cast_spell Cast_Spell\nstr_shield_bash Shield_Bash\n");
+        vfs.write_text("Modules/NoKeys/controls.dat", "Quests=16\nSpell=48\n");
+        const DetectedModControls det = detect_mod_controls(vfs, "Modules/NoKeys", "NoKeys");
+        expect(det.buttons.empty(),
+               "R6 ModDetect: keys bound only to ordinary actions (no script check) add no mod buttons");
     }
 
     // 1. Phantasy Calradia detection with controls.dat binding B (48) & N (49) only:
@@ -7624,8 +7676,9 @@ void test_r6_mod_controls_detector_and_icons() {
                        "warsword focus_willpower drink_potion vasnar necromancy 108_heroes hero_skill "
                        "whistle_for_horse spear_bracing shield_bash warcry\n");
         // Bind B(48), N(49), M(50), V(47), H(35), Q(16), T(20), K(37), plus Custom1=J(36)
-        vfs.write_text("Modules/Omni/module_controls.ini",
-                       "Spell=48\nMagicInfo=49\nFocus=50\nDarkArt=47\nPotion=35\nBash=16\nWarcry=20\nWall=37\nCustom1[0]=36\n");
+        vfs.write_text("Modules/Omni/mission_templates.txt",
+                       "mst_omni 71 1 48 71 1 49 71 1 50 71 1 47 71 1 35 71 1 16 71 1 20 71 1 37\n");
+        vfs.write_text("Modules/Omni/module_controls.ini", "Custom1[0]=36\n");
         const DetectedModControls det = detect_mod_controls(vfs, "Modules/Omni", "OmniMod");
         bool has_custom1 = false;
         for (const auto& b : det.buttons) {
@@ -8125,6 +8178,7 @@ int run_recomp_suite(const char* fixture_path) {
     test_r6_fmod_audio_and_haptics();
     test_r6_input_shims_and_adaptive_touch();
     test_r6_mod_controls_detector_and_icons();
+    test_cpu_topology_classify();
     test_r7_scripted_input_and_d3d9_hooks();
     test_r8_wave_features();
     // R9 Wave 4 & 5: shader active-constant tracking, texture cache LRU pruning, on_missing_library,
@@ -8806,8 +8860,13 @@ int run_recomp_suite(const char* fixture_path) {
             cold_w38.is_pgo_hot_batch = false;
             cold_w38.requested_opt = 2;
             const BatchBudgetPlan p_w38 = plan_batch_budget(cold_w38);
-            expect(p_w38.opt_level == 2 && p_w38.estimated_rss_bytes <= kPerThreadBatchRssBudgetBytes,
-                   "batch_budget: exe_w38 with light rglConfig stays at -O2 well under 1.5 GiB");
+            expect(p_w38.opt_level == 2 && !p_w38.opt_downgraded &&
+                       p_w38.estimated_rss_bytes >= 1701ULL * 1024ULL * 1024ULL,
+                   "batch_budget: exe_w38 (light rglConfig) estimate covers its measured 1,701 MiB, -O2 kept");
+            expect(estimate_batch_rss_bytes(0, 3471, 2, false, 0) >= 1571ULL * 1024ULL * 1024ULL,
+                   "batch_budget: exe_w39 estimate covers its measured 1,571 MiB");
+            expect(estimate_batch_rss_bytes(1756, 0, 2, false, 0) >= 541ULL * 1024ULL * 1024ULL,
+                   "batch_budget: exe_w76 estimate covers its measured 541 MiB");
 
             // 4. Extreme pathological batch (7,000 optimized calls, giant resumable): steps down to -O1
             //    with 0 leaves so no single batch can ever breach the per-thread RSS ceiling.
@@ -8824,7 +8883,8 @@ int run_recomp_suite(const char* fixture_path) {
                    "batch_budget: extreme 7000-call batch steps down to -O1 and stays <= 1.5 GiB");
 
             // 5. Full synthetic batch-plan sweep: assert EVERY batch stays <= per-thread RSS budget.
-            const std::vector<BatchBudgetPlan> all_plans = {p_hot8, p_norm, p_w38, p_ext};
+            // (exe_w38 cannot fit at any level: it runs alone, see above.)
+            const std::vector<BatchBudgetPlan> all_plans = {p_hot8, p_norm, p_ext};
             bool all_under_budget = true;
             for (const BatchBudgetPlan& bp : all_plans) {
                 if (bp.estimated_rss_bytes > kPerThreadBatchRssBudgetBytes) all_under_budget = false;

@@ -1839,7 +1839,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         if (lw > 0 && lh > 0) {
             wse::recomp::shim::set_screen_size(lw, lh);
             wse::recomp::shim::RecompInputHub::shared().set_screen_size(lw, lh);
-            wse::recomp::shim::RecompInputHub::shared().set_surface_size(lw, lh);
+            // The touch surface stays the view's size (nativeSetSurfaceSize): with a capped
+            // render size the window's buffer is smaller than the view the touches come from.
         }
         {
             const std::lock_guard<std::mutex> lock(g_pause_m);

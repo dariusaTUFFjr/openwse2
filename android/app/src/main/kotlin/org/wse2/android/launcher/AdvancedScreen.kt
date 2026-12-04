@@ -406,7 +406,7 @@ fun AdvancedScreen(
                     LauncherSectionDivider()
                     SwitchListItem(
                         headline = "Custom driver zero-copy buffers",
-                        supporting = "Experimental AHardwareBuffer bridge for PanVK/Turnip (off uses reliable CPU upload)",
+                        supporting = "Faster frames for custom drivers. Until you change it: on for Turnip, off for PanVK",
                         checked = state.customDriverSharedBuffers,
                         enabled = true,
                         onCheckedChange = onCustomDriverSharedBuffersChange
