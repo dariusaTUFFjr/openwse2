@@ -260,7 +260,7 @@ struct TouchControlConfig {
     bool cheats_enabled = false;     // Auto-enabled when `cheat_mode = 1` in rgl_config.txt
     bool show_button_labels = false; // Draw crisp small names below touch buttons
     bool reduce_map_buttons_to_gestures = false;  // Replace map camera buttons with 2-finger gestures (never hides battle buttons)
-    std::uint8_t trade_ctrl_mode = 0U;  // Inventory/Trade Ctrl: 0=toggle button, 1=hold button, 2=none (double-tap item = Ctrl+Click)
+    std::uint8_t trade_ctrl_mode = 0U;  // Inventory/Trade Ctrl: 0=toggle button, 1=hold button, 2=none (hold item = Ctrl+Click)
     bool gamepad_enabled = true;     // Translate player-0 controller inputs into Warband battle/map/UI controls
     float gamepad_deadzone = 0.18F;  // Analog stick deadzone (0.05..0.45)
     float gamepad_sensitivity = 1.0F;// Controller camera & cursor speed multiplier (0.25..2.5)
@@ -563,6 +563,27 @@ public:
         return true;
     }
 
+    // Index of the '}' closing the object that opens at `open`, skipping braces inside strings
+    // (a user label may contain '}'), or npos.
+    static std::size_t find_json_object_end(std::string_view json, std::size_t open) noexcept {
+        int depth = 0;
+        bool in_str = false;
+        for (std::size_t i = open; i < json.size(); ++i) {
+            const char c = json[i];
+            if (in_str) {
+                if (c == '\\') ++i;
+                else if (c == '"') in_str = false;
+            } else if (c == '"') {
+                in_str = true;
+            } else if (c == '{') {
+                ++depth;
+            } else if (c == '}' && --depth == 0) {
+                return i;
+            }
+        }
+        return std::string_view::npos;
+    }
+
     static std::string extract_json_string_field(std::string_view obj, std::string_view key) {
         const std::string needle = "\"" + std::string(key) + "\"";
         std::size_t pos = obj.find(needle);
@@ -743,7 +764,7 @@ public:
                     ++pos;
                     const std::size_t obj_open = json.find('{', pos);
                     const std::size_t obj_close = obj_open == std::string_view::npos ? std::string_view::npos
-                                                                                     : json.find('}', obj_open);
+                                                                                     : find_json_object_end(json, obj_open);
                     if (obj_open == std::string_view::npos || obj_close == std::string_view::npos) break;
                     const std::string_view entry = json.substr(obj_open + 1U, obj_close - obj_open - 1U);
                     if (TouchButtonSpec* b = find_button(id)) {
@@ -782,7 +803,7 @@ public:
         const std::size_t tpos = json.find("\"theme\"");
         if (tpos != std::string_view::npos) {
             const std::size_t open = json.find('{', tpos);
-            const std::size_t close = open == std::string_view::npos ? std::string_view::npos : json.find('}', open);
+            const std::size_t close = open == std::string_view::npos ? std::string_view::npos : find_json_object_end(json, open);
             if (open != std::string_view::npos && close != std::string_view::npos) {
                 const std::string_view tobj = json.substr(open + 1U, close - open - 1U);
                 auto load_rgb = [&](std::string_view k, float& r, float& g, float& b) {
@@ -1278,12 +1299,13 @@ public:
             }
 
             // Inventory / Trade mode 2 ("None (hold item)"): holding a stationary finger on an item
-            // for >= 220 ms fires a clean Ctrl+Click quick-transfer without first picking the item up!
+            // for kTradeHoldMs fires a clean Ctrl+Click quick-transfer without first picking the item
+            // up. It matches Android's long-press time, so a slow tap stays a plain click.
             if (scene_ == TouchScene::trade && cfg_.trade_ctrl_mode == 2U && !two_finger_gesture_active_ &&
                 tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 1U) {
                 for (auto& t : touches_) {
                     if (t.is_cursor && t.defer_tap && !t.dragged && !t.long_press_fired &&
-                        (now - t.down_ms) >= 220U) {
+                        (now - t.down_ms) >= kTradeHoldMs) {
                         t.long_press_fired = true;
                         map_screen_to_game_locked(t.start_x, t.start_y, cursor_x_, cursor_y_);
                         tap_rmb_ = false;
@@ -1652,9 +1674,12 @@ private:
         bool dragged = false;
         bool is_double_tap = false;
         bool long_press_fired = false;
+        bool press_at_start = false;  // trade mode 2 drag: cursor waits at the item until pressed
         std::uint32_t down_ms = 0U;
         float scroll_accum = 0.0F;
     };
+
+    static constexpr std::uint32_t kTradeHoldMs = 450U;  // Android ViewConfiguration long-press range
 
     static std::uint64_t pack_lparam(int x, int y) noexcept {
         return (static_cast<std::uint64_t>(static_cast<std::uint16_t>(y)) << 16U) |
@@ -1807,7 +1832,7 @@ private:
         }
         if (scene_ == TouchScene::trade) {
             if (b.id == "trade_ctrl") {
-                return cfg_.trade_ctrl_mode != 2U;  // mode 2 = None (double-tap item sends Ctrl+Click)
+                return cfg_.trade_ctrl_mode != 2U;  // mode 2 = None (hold item sends Ctrl+Click)
             }
         }
         if (scene_ == TouchScene::party) {
@@ -2136,6 +2161,18 @@ private:
                 } else if (dist_sq > slop * slop) {
                     t->dragged = true;
                     map_last_tap_valid_ = false;
+                    // Trade mode 2 defers taps; a drag still picks the item up where the finger
+                    // landed (as the other modes do) and drops it where the finger lifts.
+                    if (t->defer_tap && scene_ == TouchScene::trade && !t->long_press_fired &&
+                        tap_phase_ == TapPhase::idle) {
+                        t->defer_tap = false;
+                        t->press_at_start = true;
+                        map_screen_to_game_locked(t->start_x, t->start_y, cursor_x_, cursor_y_);
+                        tap_rmb_ = false;
+                        tap_ctrl_ = false;
+                        tap_phase_ = TapPhase::hover_then_down;
+                        tap_release_queued_ = false;
+                    }
                 }
             }
             if (t->is_double_tap && scene_ == TouchScene::campaign_map && t->dragged) {
@@ -2157,6 +2194,9 @@ private:
             }
             // Only move cursor during an active drag so slight thumb jitter on a tap stays locked
             // onto the exact UI button where the finger landed.
+            if (t->press_at_start && tap_phase_ == TapPhase::hover_then_down) {
+                return;  // the press at the item has not been sent yet
+            }
             if (t->dragged || !t->defer_tap) {
                 map_screen_to_game_locked(x_px, y_px, cursor_x_, cursor_y_);
                 out_move_cx = cursor_x_;
@@ -2243,7 +2283,7 @@ private:
                 out_move_cy = cursor_y_;
                 if (t.defer_tap) {
                     // Only click if the user tapped cleanly without scrolling/dragging or triggering hold-Ctrl!
-                    if (!t.dragged) {
+                    if (!t.dragged && !t.long_press_fired) {
                         tap_rmb_ = false;
                         tap_ctrl_ = false;
                         tap_phase_ = TapPhase::hover_then_down;

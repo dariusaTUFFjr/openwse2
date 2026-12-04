@@ -6829,15 +6829,30 @@ void test_d3d9_backend_and_preshader() {
             (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
             const bool fallback_ok = ro_byte == 0xAB && dm.bufs[dvb][0] == 0xAB &&
                                      dm.lock_calls == 2 && dm.unlock_calls == 2 && dm.update_calls == 1;
-            // 3. With on_call capture enabled, dynamic VB falls back so capture sees bytes.
+            // 3. With on_call capture enabled, dynamic VB falls back so capture sees bytes. The CPU
+            //    copy is first refreshed from the GPU copy (one READONLY map), so the fallback sends
+            //    the direct-mapped 0xAB bytes back rather than stale zeros.
             d3d.on_call = [](const cap::Call&) {};
             (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 16, va(&p), 0x2000});
             (void)com(s, dvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
-            const bool cap_ok = dm.lock_calls == 2 && dm.update_calls == 2;
+            const bool cap_ok = dm.lock_calls == 3 && dm.update_calls == 2 && dm.bufs[dvb][0] == 0xAB;
             d3d.on_call = nullptr;
+            // 4. Nested CPU-path Locks keep both ranges and send them once, on the last Unlock.
+            std::uint64_t p1 = 0, p2 = 0;
+            const int upd_before = dm.update_calls;
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 8, va(&p1), 0});
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Lock", {32, 8, va(&p2), 0});
+            if (p1 != 0) *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p1)) = 0x11;
+            if (p2 != 0) *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p2)) = 0x22;
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            const bool nested_waits = dm.update_calls == upd_before;
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            const bool nested_ok = nested_waits && dm.update_calls == upd_before + 1 &&
+                                   dm.bufs[svb][0] == 0x11 && dm.bufs[svb][32] == 0x22;
             d3d.backend = &live_mock;
             expect(direct_ok && fallback_ok && cap_ok,
                    "shim::D3d9: direct-maps dynamic locks, preserves READONLY/stray Unlock, falls back for static/capture");
+            expect(nested_ok, "shim::D3d9: nested buffer Locks send both ranges once, on the last Unlock");
         }
     }
 }
@@ -7471,7 +7486,7 @@ void test_r6_input_shims_and_adaptive_touch() {
             auto tvis = uhub.visible_buttons_snapshot();
             expect(find_btn(tvis, "trade_take_all") == nullptr && find_btn(tvis, "trade_ctrl") != nullptr,
                    "UI: Trade replaces broken Take/Give buttons with configurable Ctrl button");
-            gcfg2.trade_ctrl_mode = 2U;  // None -> press-and-hold item (>=220ms) sends Ctrl+Click cleanly
+            gcfg2.trade_ctrl_mode = 2U;  // None -> press-and-hold item (>=450ms) sends Ctrl+Click cleanly
             uhub.set_config(gcfg2);
             expect(find_btn(uhub.visible_buttons_snapshot(), "trade_ctrl") == nullptr,
                    "UI: Trade Ctrl button hidden when set to None");
@@ -7485,10 +7500,10 @@ void test_r6_input_shims_and_adaptive_touch() {
             expect(tk[dik::kLCtrl] == 0x00U && mbuf[12] == 0x80U,
                    "UI: Trade quick tap sends normal LMB click in mode 2");
             uhub.tick_frame(); uhub.tick_frame(); uhub.tick_frame();
-            // Holding an item >=220ms in mode 2 fires Ctrl+Click cleanly without first picking up item.
+            // Holding an item >=450ms in mode 2 fires Ctrl+Click cleanly without first picking up item.
             uhub.on_touch_event(71, 0, 902.0F, 402.0F);
-            std::this_thread::sleep_for(std::chrono::milliseconds(235));
-            uhub.tick_frame();  // detects >=220ms hold and queues Ctrl+Click
+            std::this_thread::sleep_for(std::chrono::milliseconds(470));
+            uhub.tick_frame();  // detects >=450ms hold and queues Ctrl+Click
             uhub.tick_frame();  // asserts Ctrl + LMB
             uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
             uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
@@ -7496,6 +7511,20 @@ void test_r6_input_shims_and_adaptive_touch() {
                    "UI: Trade hold-item sends Ctrl+Click when Ctrl button is hidden");
             uhub.on_touch_event(71, 1, 902.0F, 402.0F);
             uhub.tick_frame(); uhub.tick_frame(); uhub.tick_frame();
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[12] == 0x00U, "UI: Trade hold-item lift sends no second click");
+            // Dragging an item in mode 2 presses LMB (no Ctrl) and holds it until the finger lifts.
+            uhub.on_touch_event(72, 0, 900.0F, 400.0F);
+            uhub.on_touch_event(72, 2, 1100.0F, 420.0F);
+            uhub.tick_frame();
+            uhub.tick_frame();
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            const bool drag_held = tk[dik::kLCtrl] == 0x00U && mbuf[12] == 0x80U;
+            uhub.on_touch_event(72, 1, 1100.0F, 420.0F);
+            uhub.tick_frame(); uhub.tick_frame(); uhub.tick_frame();
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(drag_held && mbuf[12] == 0x00U, "UI: Trade mode 2 drag picks the item up and drops it on lift");
 
             // (e) Full native controller (gamepad) translator in Battle & World Map, including LB zoom release
             //     and automatic release when switching back to touch:
@@ -7530,7 +7559,7 @@ void test_r6_input_shims_and_adaptive_touch() {
             // (f) v2 Layout & Theme JSON round-trip (labels, icons, custom_icon, theme colors) + mod_* survival:
             const std::string custom_json =
                 "{\"version\":2,\"buttons\":{\"attack\":[0.85,0.65,0.18,1],\"mod_bash\":[0.42,0.52,0.11,1]},"
-                "\"meta\":{\"attack\":{\"label\":\"Slash\",\"icon\":\"warcry\",\"custom_icon\":1,\"fill\":\"#112233\",\"rim\":\"#AABBCC\"},"
+                "\"meta\":{\"attack\":{\"label\":\"Slash}\",\"icon\":\"warcry\",\"custom_icon\":1,\"fill\":\"#112233\",\"rim\":\"#AABBCC\"},"
                 "\"mod_bash\":{\"label\":\"Bash!\",\"icon\":\"war_horn\",\"custom_icon\":0}},"
                 "\"theme\":{\"fill\":\"#101826\",\"rim\":\"#6EA4D8\",\"active_rim\":\"#66C2FF\"}}";
             expect(uhub.import_layout_json(custom_json), "Layout v2: imports custom label, icon, custom_icon & theme");
@@ -7543,7 +7572,7 @@ void test_r6_input_shims_and_adaptive_touch() {
             late_mod.buttons.push_back(bash_btn);
             uhub.apply_detected_mod_controls(late_mod);
             const std::string exported = uhub.export_layout_json();
-            expect(exported.find("\"Slash\"") != std::string::npos &&
+            expect(exported.find("\"Slash}\"") != std::string::npos &&
                        exported.find("\"Bash!\"") != std::string::npos &&
                        exported.find("\"custom_icon\":1") != std::string::npos &&
                        exported.find("#101826") != std::string::npos,

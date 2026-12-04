@@ -4,6 +4,8 @@
 Maps anonymous translated-code samples in Android `simpleperf` `perf.data` files
 (or `simpleperf report` text output) through `translated_syms.map` (emitted by
 `LoadedCode` next to `report.txt`) to guest VAs and demangled WSE2 PDB names.
+The app writes the map only when `r4/symmap.enable` exists in its work folder:
+  adb shell run-as org.wse2.android touch files/<work>/r4/symmap.enable
 
 Usage:
   python tools/symbolize_perf.py --perf perf.data --symmap translated_syms.map \

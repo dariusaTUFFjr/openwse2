@@ -196,10 +196,18 @@ class RglConfigTest {
         assertTrue(RglConfigStore.activateModuleConfig(dir, "Native"))
         assertEquals(90, RglConfigStore.load(dir).first.maxFramerate)
 
+        // In-game Options changes reach Native's profile even if the launcher never saw the game
+        // return (both processes killed): the next activation copies the active file back first.
+        assertTrue(RglConfigStore.save(dir, RglConfigState(shadows = true, maxFramerate = 30)))
+        assertTrue(RglConfigStore.activateModuleConfig(dir, "Perisno"))
+        assertEquals(30, RglConfigStore.loadForModule(dir, "Native").first.maxFramerate)
+        assertEquals(45, RglConfigStore.load(dir).first.maxFramerate)
+        assertTrue(RglConfigStore.activateModuleConfig(dir, "Native"))
+
         // Resetting Perisno leaves Native intact.
         assertTrue(RglConfigStore.resetForModule(dir, "Perisno"))
         assertEquals(RglConfigSource.MISSING, RglConfigStore.loadForModule(dir, "Perisno").second)
-        assertEquals(90, RglConfigStore.loadForModule(dir, "Native").first.maxFramerate)
+        assertEquals(30, RglConfigStore.loadForModule(dir, "Native").first.maxFramerate)
         dir.deleteRecursively()
     }
 }

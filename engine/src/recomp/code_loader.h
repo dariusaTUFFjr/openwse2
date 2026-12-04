@@ -216,12 +216,15 @@ public:
             return false;
         }
         method_ = LoadMethod::DlopenMemfd;
-        const std::uintptr_t base = base_addr(sym("wse_fn_table"));
-        if (base != 0U) {
-            map_size_ = compute_elf_span(so);
-            parse_elf_dynsym(so, base, syms_);
+        // dlsym serves lookups here; the symbol table is kept only for the profiling sym map.
+        if (sym_map_enabled()) {
+            const std::uintptr_t base = base_addr(sym("wse_fn_table"));
+            if (base != 0U) {
+                map_size_ = compute_elf_span(so);
+                parse_elf_dynsym(so, base, syms_);
+            }
+            append_sym_map_entry();
         }
-        append_sym_map_entry();
         return true;
     }
 
@@ -434,6 +437,12 @@ private:
         if (end == nullptr || *end != '\0') return false;
         va_out = static_cast<std::uint64_t>(v);
         return true;
+    }
+
+    static bool sym_map_enabled() {
+        auto& st = code_loader_detail::sym_map_state();
+        const std::lock_guard<std::mutex> lock(st.m);
+        return !st.path.empty();
     }
 
     void append_sym_map_entry() const {

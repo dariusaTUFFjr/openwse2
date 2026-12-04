@@ -621,20 +621,26 @@ inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kern
         std::memcpy(&args_end, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolArgsEndOff)), 8);
         std::memcpy(&fns_base, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolFnsBeginOff)), 8);
         std::memcpy(&fns_end, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolFnsEndOff)), 8);
+        // A claimed task that cannot run still counts as completed, or the wait below never ends.
         if (idx < 0 || !is_valid_guest_ptr(args_base, 8) || !is_valid_guest_ptr(fns_base, 8) ||
             args_end <= args_base || fns_end <= fns_base) {
+            (void)detail::atomic_fetch_add_i32(completed_ptr, 1);
             break;
         }
         const std::uint64_t elem_off = static_cast<std::uint64_t>(idx) * 8ULL;
         if (elem_off + 8ULL > args_end - args_base || elem_off + 8ULL > fns_end - fns_base ||
             !is_valid_guest_ptr(args_base, elem_off + 8ULL) || !is_valid_guest_ptr(fns_base, elem_off + 8ULL)) {
+            (void)detail::atomic_fetch_add_i32(completed_ptr, 1);
             break;
         }
         std::uint64_t arg = 0;
         std::uint64_t fn_va = 0;
         std::memcpy(&arg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(args_base + elem_off)), 8);
         std::memcpy(&fn_va, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(fns_base + elem_off)), 8);
-        if (fn_va == 0) break;
+        if (fn_va == 0) {
+            (void)detail::atomic_fetch_add_i32(completed_ptr, 1);
+            break;
+        }
         bool ok = false;
         (void)rt.call_guest(s, fn_va, {arg}, &ok);
         if (s.unwind_rsp != 0) return;
@@ -648,6 +654,8 @@ inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kern
         } else if (spins < 256U) {
             std::this_thread::yield();
         } else {
+            // TerminateThread on this thread ends the wait (exiting() starts the guest thread exit).
+            if (kern.exiting(s)) return;
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
         ++spins;

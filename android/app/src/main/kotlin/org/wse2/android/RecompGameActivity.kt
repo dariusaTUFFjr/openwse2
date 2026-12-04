@@ -617,13 +617,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun handleCapturedPointerEvent(event: MotionEvent): Boolean {
         if (!started.get() || R4Native.loadError != null) return false
         if (R4Native.nativeIsCursorVisible() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // The cursor came back: hand the mouse to normal events, but keep this event's clicks
+            // and wheel (only its relative motion has no screen position).
             surfaceView.releasePointerCapture()
-            return false
-        }
-        val dx = event.x.roundToInt()
-        val dy = event.y.roundToInt()
-        if (dx != 0 || dy != 0) {
-            R4Native.nativeMouseMove(dx, dy, true)
+        } else {
+            val dx = event.x.roundToInt()
+            val dy = event.y.roundToInt()
+            if (dx != 0 || dy != 0) {
+                R4Native.nativeMouseMove(dx, dy, true)
+            }
         }
         syncMouseButtonState(event.buttonState)
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {

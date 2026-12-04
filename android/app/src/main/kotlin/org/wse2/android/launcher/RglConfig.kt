@@ -454,7 +454,9 @@ internal object RglConfigStore {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
         val modFile = moduleConfigFile(filesDir, moduleName)
         if (!saveToFile(modFile, state)) return false
-        return copyAtomic(modFile, configFile(filesDir))
+        if (!copyAtomic(modFile, configFile(filesDir))) return false
+        setActiveOwner(filesDir, moduleName)
+        return true
     }
 
     /**
@@ -464,16 +466,41 @@ internal object RglConfigStore {
      */
     fun activateModuleConfig(filesDir: File, moduleName: String): Boolean {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        // The game writes in-game Options changes to the active file. If the launcher never saw the
+        // game return (both processes were killed), they were not copied back yet: do it now.
+        captureActiveIntoOwner(filesDir)
         val modFile = moduleConfigFile(filesDir, moduleName)
         val activeFile = configFile(filesDir)
-        if (modFile.isFile) {
-            return copyAtomic(modFile, activeFile)
-        }
-        if (activeFile.exists() && !anyModuleConfigExists(filesDir)) {
+        val ok = when {
+            modFile.isFile -> copyAtomic(modFile, activeFile)
             // Legacy upgrade: keep existing active config and seed this module with it.
-            return copyAtomic(activeFile, modFile)
+            activeFile.exists() && !anyModuleConfigExists(filesDir) -> copyAtomic(activeFile, modFile)
+            else -> !activeFile.exists() || activeFile.delete()
         }
-        return !activeFile.exists() || activeFile.delete()
+        if (ok) setActiveOwner(filesDir, moduleName)
+        return ok
+    }
+
+    // Which module the active `rgl_config.ini` belongs to (`profiles/.active_rgl_owner`).
+    private fun activeOwnerFile(filesDir: File): File =
+        File(UserStorage.profilesRoot(filesDir), ".active_rgl_owner")
+
+    private fun setActiveOwner(filesDir: File, moduleName: String) {
+        try {
+            val f = activeOwnerFile(filesDir)
+            f.parentFile?.mkdirs()
+            f.writeText(moduleName, Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun captureActiveIntoOwner(filesDir: File) {
+        val owner = try {
+            activeOwnerFile(filesDir).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (owner.isNotEmpty()) captureActiveConfigForModule(filesDir, owner)
     }
 
     /** Captures any changes WSE2 wrote to its active `rgl_config.ini` back into [moduleName]'s profile. */
