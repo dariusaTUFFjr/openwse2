@@ -275,9 +275,11 @@ public:
     virtual void generate_mipmaps(std::uint64_t id) { (void)id; }
     virtual void destroy_texture(std::uint64_t id) = 0;
 
+    // `samples` > 1: a multisampled standalone render target or depth-stencil surface (MSAA).
     virtual void create_surface(std::uint64_t id, std::uint32_t width, std::uint32_t height,
                                 std::uint32_t fmt, std::uint32_t usage,
-                                std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level) = 0;
+                                std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level,
+                                std::uint32_t samples = 1U) = 0;
     virtual void destroy_surface(std::uint64_t id) = 0;
     // GetRenderTargetData: the texels of render-target surface `id` (a standalone target, or one
     // level/face of a render-target texture) as the D3D9 format lays them out in memory
@@ -290,6 +292,23 @@ public:
         (void)width;
         (void)height;
         return false;
+    }
+    // CheckDeviceMultiSampleType: whether render targets (or depth-stencil surfaces) of D3D9
+    // format `fmt` can have `samples` samples. False by default: no multisampling.
+    [[nodiscard]] virtual bool supports_multisample(std::uint32_t fmt, std::uint32_t samples) {
+        (void)fmt;
+        (void)samples;
+        return false;
+    }
+    // StretchRect from multisampled render target `src` into single-sample surface `dst` of the
+    // same format: resolves the samples (WSE2 draws its scene into a multisampled target with MSAA
+    // on, then resolves it into the texture its post effects read). A null rectangle is the whole
+    // surface. Does nothing by default.
+    virtual void stretch_rect(std::uint64_t src, const D3d9Rect* src_rect, std::uint64_t dst, const D3d9Rect* dst_rect) {
+        (void)src;
+        (void)src_rect;
+        (void)dst;
+        (void)dst_rect;
     }
 
     virtual void create_vertex_decl(std::uint64_t id, std::span<const D3d9VertexElement> elems) = 0;
@@ -1217,10 +1236,11 @@ public:
                 const std::uint64_t id = u64_out(6);
                 if (id != 0) {
                     surface_size_[id] = {static_cast<std::uint32_t>(c.args[0]), static_cast<std::uint32_t>(c.args[1])};
+                    const auto ms = static_cast<std::uint32_t>(c.args[3]);  // D3DMULTISAMPLE_TYPE
                     backend_.create_surface(id, static_cast<std::uint32_t>(c.args[0]),
                                             static_cast<std::uint32_t>(c.args[1]),
                                             static_cast<std::uint32_t>(c.args[2]),
-                                            m == "CreateRenderTarget" ? 1U : 2U, 0, 0, 0);
+                                            m == "CreateRenderTarget" ? 1U : 2U, 0, 0, 0, ms > 1U ? ms : 1U);
                 }
             } else if (m == "GetSurfaceLevel" || m == "GetCubeMapSurface") {
                 // A texture level (or cube face) as a surface the game may draw into.
@@ -1345,6 +1365,16 @@ public:
                         dst[(start + k) * 4U] = v != 0U ? 1 : 0;
                     }
                 }
+            } else if (m == "StretchRect") {
+                // StretchRect(src, pSrcRect, dst, pDstRect, filter); a rectangle not recorded is null.
+                D3d9Rect sr{}, dr{};
+                const d3dcap::Data* ds = c.find(d3dcap::kTagArg + 1);
+                const d3dcap::Data* dd = c.find(d3dcap::kTagArg + 3);
+                const bool has_s = ds != nullptr && ds->bytes.size() >= 16U;
+                const bool has_d = dd != nullptr && dd->bytes.size() >= 16U;
+                if (has_s) std::memcpy(&sr, ds->bytes.data(), 16U);
+                if (has_d) std::memcpy(&dr, dd->bytes.data(), 16U);
+                backend_.stretch_rect(c.args[0], has_s ? &sr : nullptr, c.args[2], has_d ? &dr : nullptr);
             } else if (m == "Clear") {
                 const auto flags = static_cast<std::uint32_t>(c.args[2]);
                 const auto argb = static_cast<std::uint32_t>(c.args[3]);

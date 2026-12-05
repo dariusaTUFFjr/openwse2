@@ -34,14 +34,17 @@ data class PreparedZipImportResult(
 /**
  * Verifies and extracts PC-prepared `wse2-prepared*.zip` archives (`docs/PLATFORM_PLAN.md` "P14.6").
  *
- * Because the archive contains executable `.so` code, every extracted `.so`, `.key`, and `.etc2`
- * file MUST match its SHA-256 hash in `manifest.json` before being committed to app storage.
+ * Because the archive contains executable `.so` code, every extracted `.so`, `.key`, `.etc2` and
+ * `.fxo` file MUST match its SHA-256 hash in `manifest.json` before being committed to app storage.
+ * `.fxo` files are the game's post effects compiled on the PC (tools/compile_post_effects.ps1);
+ * they go to `fxcache` beside `soDir`, where the D3D9 layer looks for them (r4_jni.cpp).
  */
 object PreparedZipVerifier {
     const val MANIFEST_NAME = "manifest.json"
     const val PGO_PROFILE_NAME = "wse_pgo.txt"
     private val PREPARED_PART = Regex("""(exe|lua5164)_(w|hot_)\d+\.(so|key)""")
     private val PREPARED_TEXTURE = Regex("""[0-9a-f]{16}\.etc2""")
+    private val PREPARED_EFFECT = Regex("""[0-9a-f]{16}\.fxo""")
 
     fun parseManifest(rawJson: String): PreparedZipManifest? {
         return try {
@@ -101,6 +104,7 @@ object PreparedZipVerifier {
         val stagedParts = HashMap<String, File>()
         val stagedKeys = HashMap<String, ByteArray>()
         val stagedTextures = HashMap<String, File>()
+        val stagedEffects = HashMap<String, File>()
         var stagedPgoBytes: ByteArray? = null
 
         try {
@@ -129,7 +133,8 @@ object PreparedZipVerifier {
                     }
                     val isPart = PREPARED_PART.matches(name)
                     val isTex = PREPARED_TEXTURE.matches(name)
-                    if (!isPart && !isTex) continue
+                    val isEffect = PREPARED_EFFECT.matches(name)
+                    if (!isPart && !isTex && !isEffect) continue
 
                     val md = MessageDigest.getInstance("SHA-256")
                     if (isPart && name.endsWith(".key")) {
@@ -150,6 +155,8 @@ object PreparedZipVerifier {
                         extractedHashes[name] = digestHex(md.digest())
                         if (isTex) {
                             stagedTextures[name] = staged
+                        } else if (isEffect) {
+                            stagedEffects[name] = staged
                         } else {
                             stagedParts[name.substringBeforeLast('.')] = staged
                         }
@@ -220,6 +227,13 @@ object PreparedZipVerifier {
                     if (stagedTex.renameTo(destTex) || run { stagedTex.copyTo(destTex, overwrite = true); true }) {
                         ++texturesCommitted
                     }
+                }
+            }
+            if (stagedEffects.isNotEmpty()) {
+                val fxDir = File(soDir.parentFile ?: soDir, "fxcache").apply { mkdirs() }
+                for ((fxName, stagedFx) in stagedEffects) {
+                    val destFx = File(fxDir, fxName)
+                    if (!stagedFx.renameTo(destFx)) stagedFx.copyTo(destFx, overwrite = true)
                 }
             }
             if (stagedPgoBytes != null && pgoProfileDest != null) {

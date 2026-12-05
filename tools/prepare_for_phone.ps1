@@ -153,11 +153,19 @@ if ($code -ne 0) { Fail "Preparing the game did not finish (details above). Run 
 # 5. Zip
 Say ""
 Say "Step 3 of 3: packing it into one file..."
+# The game's post effects (HDR, depth of field, FXAA, SMAA, sharpening), which only Windows can
+# compile (tools/compile_post_effects.ps1). Without them the phone turns those effects off.
+$fxDir = Join-Path $env:TEMP "wse2-post-effects"
+Remove-Item -Recurse -Force -LiteralPath $fxDir -ErrorAction SilentlyContinue
+& powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "compile_post_effects.ps1") -Game $game -Out $fxDir
+if ($LASTEXITCODE -ne 0) { Say "The post effects could not be compiled: on the phone, HDR and the other post effects stay off." }
+New-Item -ItemType Directory -Force $fxDir | Out-Null
+$wslFx = (& wsl.exe -u root -e wslpath -a "$fxDir").Trim()
 $code = Wsl-Run @"
 set -e
 cd /root/wse/phone-parts
 rm -f "$wslZip"
-python3 - "$wslZip" <<'PY'
+python3 - "$wslZip" "$wslFx" <<'PY'
 import datetime, glob, hashlib, json, os, sys, zipfile
 
 files = sorted(
@@ -170,6 +178,7 @@ files = sorted(
     + glob.glob("wse_pgo.txt")
     + glob.glob("texcache/*.etc2")
 )
+effects = sorted(glob.glob(os.path.join(sys.argv[2], "*.fxo")))
 # A part cut short (the PC switched off while it was written) can be all zeros: drop it with its
 # key, so the next run translates it again, instead of packing it.
 broken = [f for f in files if f.endswith(".so") and open(f, "rb").read(4) != bytes([0x7F]) + b"ELF"]
@@ -182,7 +191,7 @@ if broken:
     sys.exit(3)
 hashes = {}
 fingerprint = ""
-for f in files:
+for f in files + effects:
     h = hashlib.sha256()
     with open(f, "rb") as fp:
         for chunk in iter(lambda: fp.read(65536), b""):
@@ -206,6 +215,8 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED, compresslevel=6) as
     z.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     for f in files:
         z.write(f)
+    for f in effects:
+        z.write(f, "fxcache/" + os.path.basename(f))
 PY
 "@
 if ($code -ne 0) { Fail "Could not write the zip (details above)." }

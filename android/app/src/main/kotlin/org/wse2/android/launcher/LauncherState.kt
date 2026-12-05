@@ -109,7 +109,7 @@ data class PerformanceUiState(
             )
         }
 
-        private val VALID_QUALITY_PRESETS = setOf("low", "medium", "high", "custom")
+        private val VALID_QUALITY_PRESETS = setOf("low", "medium", "high", "very_high", "custom")
         private val VALID_PRESENT_MODES = setOf("fifo", "mailbox", "immediate", "fifo_relaxed")
         private val VALID_UI_ASPECTS = setOf("4:3", "16:9", "stretch")
 
@@ -198,8 +198,8 @@ object LauncherDefaults {
     val ALL_FRAME_RATE_VALUES = listOf(30, 60, 90, 120, 0)
 
     const val QUALITY_PRESET_CUSTOM = "custom"
-    val QUALITY_PRESET_LABELS = listOf("Low", "Medium", "High", "Custom")
-    val QUALITY_PRESET_KEYS = listOf("low", "medium", "high", "custom")
+    val QUALITY_PRESET_LABELS = listOf("Low", "Medium", "High", "Very high", "Custom")
+    val QUALITY_PRESET_KEYS = listOf("low", "medium", "high", "very_high", "custom")
 
     val PRESENT_MODE_KEYS = listOf("fifo", "mailbox", "immediate", "fifo_relaxed")
     val PRESENT_MODE_LABELS = listOf(

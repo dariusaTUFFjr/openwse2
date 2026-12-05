@@ -2574,6 +2574,8 @@ void test_p10_launcher_settings() {
                    parse_quality_preset("medium", q) && q == QualityPreset::Medium &&
                    parse_quality_preset("high", q) && q == QualityPreset::High &&
                    parse_quality_preset("custom", q) && q == QualityPreset::Custom &&
+                   parse_quality_preset("very_high", q) && q == QualityPreset::VeryHigh &&
+                   quality_preset_key(QualityPreset::VeryHigh) == "very_high" &&
                    !parse_quality_preset("ultra", q),
                "P10.4 quality preset keys parse");
         expect(quality_preset_key(QualityPreset::Medium) == "medium",
@@ -4111,6 +4113,102 @@ void test_r5a_vulkan_d3d9_backend() {
                                    near(rgba[lp], 220, 12) && near(rgba[lp + 1], 50, 12) && near(rgba[lp + 2], 20, 12) &&
                                    near(rgba[rp], 20, 12) && near(rgba[rp + 1], 220, 12) && near(rgba[rp + 2], 50, 12);
                 expect(f3_ok, "Direct-map dynamic VB (system): plain busy lock renames and preserves unwritten bytes; READONLY reads live data");
+            }
+        }
+
+        // MSAA (system): a 4x multisampled target and depth surface are drawn into, then resolved by
+        // stretch_rect into a texture (how WSE2 draws its scene with MSAA on). The triangle's
+        // diagonal edge comes out blended (anti-aliased); without multisampling it could not.
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "MSAA resolve (system): open real Vulkan device");
+            } else {
+                VulkanD3d9Backend bk(loader, VulkanD3d9Config{});
+                expect(bk.init(64, 64, 22, 75, &err), "MSAA resolve (system): init");
+                expect(bk.supports_multisample(21, 4U) && bk.supports_multisample(75, 4U) && !bk.supports_multisample(21, 3U),
+                       "MSAA resolve (system): 4x is offered for A8R8G8B8 and D24S8, 3x never");
+                bk.create_shader(1, false, vs_bytes);
+                bk.create_shader(2, true, ps_bytes);
+                bk.create_vertex_decl(3, decl);
+                const std::array<QuadVtx, 4> full{{
+                    {-1.0F,  1.0F, 0.5F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.5F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.5F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F, -1.0F, 0.5F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                }};
+                bk.create_buffer(4, false, static_cast<std::uint32_t>(sizeof(full)), false, 100);
+                bk.update_buffer(4, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(full.data()), sizeof(full)), 0U);
+                bk.create_buffer(5, true, sizeof(indices), false, 101);
+                bk.update_buffer(5, 0, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()), sizeof(indices)), 0U);
+                const std::array<std::uint8_t, 16> white{255, 255, 255, 255, 255, 255, 255, 255,
+                                                         255, 255, 255, 255, 255, 255, 255, 255};
+                bk.create_texture(6, 0, 2, 2, 1, 1, 21, 0);
+                bk.upload_texture_level(6, 0, 0, white, 8);
+                bk.create_surface(20, 64, 64, 21, 1U, 0, 0, 0, 4U);  // 4x render target
+                bk.create_surface(21, 64, 64, 75, 2U, 0, 0, 0, 4U);  // 4x depth-stencil
+                bk.create_texture(22, 0, 64, 64, 1, 1, 21, 1U);       // the resolve target
+                bk.create_surface(23, 64, 64, 21, 1U, 22, 0, 0);
+
+                D3d9DrawState st;
+                st.vs = 1; st.ps = 2; st.decl = 3; st.indices = 5;
+                st.streams[0] = {4, 0, sizeof(QuadVtx), 1};
+                st.samplers[0].address_u = 3;
+                st.samplers[0].address_v = 3;
+                st.samplers[0].mag_filter = 1;
+                st.samplers[0].min_filter = 1;
+                st.rs[22] = 1;  // no culling
+                st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+
+                D3d9DrawState ms = st;
+                ms.render_target = 20;
+                ms.depth_stencil = 21;
+                ms.textures[0] = 6;
+                ms.rs[7] = 1;   // depth test on: the multisampled depth surface is attached
+                ms.rs[14] = 1;
+                ms.rs[23] = 4;  // LESSEQUAL
+                bk.clear(ms, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(ms, 4, 0, 0, 4, 0, 1);  // one triangle: half the target, white
+                bk.stretch_rect(20, nullptr, 23, nullptr);
+
+                st.textures[0] = 22;
+                st.rs[7] = 0;
+                bk.clear(st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(st, 4, 0, 0, 4, 0, 2);
+                std::vector<std::uint8_t> rgba;
+                std::uint32_t rw = 0, rh = 0;
+                const bool pok = bk.present(&rgba, &rw, &rh) && rgba.size() == 64U * 64U * 4U;
+                std::size_t lit = 0, dark = 0, edge = 0;
+                for (std::size_t i = 0; pok && i < 64U * 64U; ++i) {
+                    const int r = rgba[i * 4U];
+                    if (r >= 240) ++lit;
+                    else if (r <= 15) ++dark;
+                    else if (r >= 40 && r <= 215) ++edge;
+                }
+                const std::string what = "MSAA resolve (system): the 4x target resolves into the texture with a smoothed edge (" +
+                                         std::to_string(lit) + " lit, " + std::to_string(dark) + " dark, " +
+                                         std::to_string(edge) + " blended)";
+                expect(pok && lit > 1500U && dark > 1500U && edge >= 32U, what.c_str());
+
+                // Straight into the backbuffer (target 0), as the game does when no post effect follows.
+                bk.clear(ms, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(ms, 4, 0, 0, 4, 0, 1);
+                bk.stretch_rect(20, nullptr, 0, nullptr);
+                std::vector<std::uint8_t> rgba2;
+                const bool pok2 = bk.present(&rgba2, &rw, &rh) && rgba2.size() == 64U * 64U * 4U;
+                std::size_t lit2 = 0, dark2 = 0, edge2 = 0;
+                for (std::size_t i = 0; pok2 && i < 64U * 64U; ++i) {
+                    const int r = rgba2[i * 4U];
+                    if (r >= 240) ++lit2;
+                    else if (r <= 15) ++dark2;
+                    else if (r >= 40 && r <= 215) ++edge2;
+                }
+                const std::string what2 = "MSAA resolve (system): the 4x target resolves into the backbuffer too (" +
+                                          std::to_string(lit2) + " lit, " + std::to_string(dark2) + " dark, " +
+                                          std::to_string(edge2) + " blended)";
+                expect(pok2 && lit2 > 1500U && dark2 > 1500U && edge2 >= 32U, what2.c_str());
             }
         }
 

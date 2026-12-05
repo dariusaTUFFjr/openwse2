@@ -104,7 +104,11 @@ public:
 
     void create_surface(std::uint64_t id, std::uint32_t width, std::uint32_t height,
                         std::uint32_t fmt, std::uint32_t usage,
-                        std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level) override;
+                        std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level,
+                        std::uint32_t samples = 1U) override;
+    [[nodiscard]] bool supports_multisample(std::uint32_t fmt, std::uint32_t samples) override;
+    void stretch_rect(std::uint64_t src, const wse::recomp::D3d9Rect* src_rect, std::uint64_t dst,
+                      const wse::recomp::D3d9Rect* dst_rect) override;
     void destroy_surface(std::uint64_t id) override;
 
     void create_vertex_decl(std::uint64_t id,

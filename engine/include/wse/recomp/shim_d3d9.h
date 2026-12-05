@@ -46,6 +46,7 @@
 #include "wse/recomp/d3d9_backend.h"
 #include "wse/recomp/d3d9_capture.h"
 #include "wse/recomp/fx_effect.h"
+#include "wse/recomp/post_effect.h"
 #include "wse/recomp/input_hub.h"
 #include "wse/recomp/screen.h"
 #include "wse/recomp/runtime.h"
@@ -92,6 +93,7 @@ namespace d3d9_detail {
 // buffers (`size` bytes).
 struct Desc {
     std::uint32_t width = 0, height = 0, depth = 1, levels = 1, format = 0, usage = 0, pool = 0, size = 0, fvf = 0;
+    std::uint32_t ms = 0;  // D3DMULTISAMPLE_TYPE of a render target or depth-stencil surface (0: none)
 };
 }  // namespace d3d9_detail
 
@@ -179,6 +181,8 @@ public:
 
     // Reads a file the game names (D3DX texture headers); unset: sizes default to 256 x 256.
     std::function<bool(const std::string& path, std::vector<std::uint8_t>& bytes)> read_file;
+    // Reads `<key>.fxo`, a post effect the PC compiled (`post_effect.h`); unset: none.
+    std::function<bool(const std::string& name, std::vector<std::uint8_t>& bytes)> read_compiled_effect;
     // The first time each recorded method is called (bring-up log).
     std::function<void(const std::string& method)> on_first_call;
     // After each Present (device or swap chain), with the frame count so far: the R4 startup
@@ -333,7 +337,10 @@ private:
         });
         dx("D3DXSaveSurfaceToFileA", [](CpuState& s) { win64_return(s, 0); });  // nothing is written
         // D3DXCreateEffectFromFileA(dev, file, defines, include, flags, pool, ppEffect, ppErrors)
-        // A compiled fx_2_0 file is parsed (R5a step 1); anything else keeps the R4 opaque effect.
+        // A compiled fx_2_0 file is parsed (R5a step 1). HLSL source (PostFx.fx) is the file the
+        // PC compiled for these defines (`post_effect.h`), with the scene's values set; without
+        // one it fails, as D3DX does when it cannot compile, and the game turns its post effects
+        // off. A file that cannot be read keeps the R4 opaque effect.
         dx("D3DXCreateEffectFromFileA", [this](CpuState& s) {
             if (win64_arg(s, 7) != 0) put<std::uint64_t>(win64_arg(s, 7), 0);
             if (win64_arg(s, 6) == 0) return win64_return(s, kD3dErrInvalidCall);
@@ -343,9 +350,28 @@ private:
             if (read_file && read_file(file, bytes) && bytes.size() >= 4) {
                 std::uint32_t tag = 0;
                 std::memcpy(&tag, bytes.data(), 4);
+                post_effect::Defines defines;
+                if (tag != fx::kFx20Tag) {
+                    for (std::uint64_t m = win64_arg(s, 2); m != 0U; m += 16U) {
+                        const std::uint64_t name = crt_detail::get<std::uint64_t>(m);
+                        if (name == 0U) break;
+                        const std::uint64_t def = crt_detail::get<std::uint64_t>(m + 8U);
+                        defines.emplace_back(crt_detail::guest_string(name),
+                                             def != 0U ? crt_detail::guest_string(def) : std::string());
+                    }
+                    const std::string key = post_effect::key(read_file, file, defines);
+                    std::vector<std::uint8_t> compiled;
+                    if (key.empty() || !read_compiled_effect || !read_compiled_effect(key + ".fxo", compiled) ||
+                        compiled.size() < 4U) {
+                        return win64_return(s, kD3dxErrInvalidData);
+                    }
+                    bytes = std::move(compiled);
+                    std::memcpy(&tag, bytes.data(), 4);
+                }
                 if (tag == fx::kFx20Tag) {
                     st = std::make_shared<EffectState>();
                     if (!fx::parse(bytes, st->effect)) return win64_return(s, kD3dxErrInvalidData);
+                    post_effect::apply_scene_values(st->effect, defines);
                     index_effect(*st);
                     if (backend != nullptr) {
                         st->inst = std::make_unique<D3d9EffectInstance>();
@@ -513,6 +539,10 @@ private:
             if (m == "SetViewport") arg(0, guest_bytes(a[0], 24));
             else if (m == "SetScissorRect") arg(0, guest_bytes(a[0], 16));
             else if (m == "Clear") arg(1, guest_bytes(a[1], 16U * static_cast<std::uint32_t>(a[0])));
+            else if (m == "StretchRect") {
+                arg(1, guest_bytes(a[1], 16));
+                arg(3, guest_bytes(a[3], 16));
+            }
             else if (m == "SetTransform" || m == "MultiplyTransform") arg(1, guest_bytes(a[1], 64));
             else if (m == "SetClipPlane") arg(1, guest_bytes(a[1], 16));
             else if (m == "SetMaterial") arg(0, guest_bytes(a[0], 68));
@@ -1048,17 +1078,24 @@ private:
         d.format = static_cast<std::uint32_t>(win64_arg(s, 3));
         d.usage = which == 1 ? 1U : which == 2 ? 2U : 0U;
         d.pool = which == 0 ? static_cast<std::uint32_t>(win64_arg(s, 4)) : 0U;
+        if (which != 0) d.ms = static_cast<std::uint32_t>(win64_arg(s, 4));
         const std::uint64_t out_ptr = win64_arg(s, out);
+        // A multisample type the device does not offer (CheckDeviceMultiSampleType said so).
+        if (d.ms == 1U || (d.ms > 1U && (backend == nullptr || !backend->supports_multisample(d.format, d.ms)))) {
+            if (out_ptr != 0) crt_detail::put<std::uint64_t>(out_ptr, 0);
+            return kD3dErrInvalidCall;
+        }
         const std::uint32_t hr = out_object(out_ptr, Kind::surface, d, device);
         if (hr == kD3dOk && backend != nullptr && which != 0) {
-            backend->create_surface(crt_detail::get<std::uint64_t>(out_ptr), d.width, d.height, d.format, d.usage, 0, 0, 0);
+            backend->create_surface(crt_detail::get<std::uint64_t>(out_ptr), d.width, d.height, d.format, d.usage, 0, 0, 0,
+                                    d.ms > 1U ? d.ms : 1U);
         }
         return hr;
     }
     // D3DSURFACE_DESC: Format Type Usage Pool MultiSampleType MultiSampleQuality Width Height.
     static void put_surface_desc(std::uint64_t p, const Desc& d, std::uint32_t type) {
         if (p == 0) return;
-        const std::uint32_t v[8] = {d.format, type, d.usage, d.pool, 0, 0, d.width, d.height};
+        const std::uint32_t v[8] = {d.format, type, d.usage, d.pool, d.ms, 0, d.width, d.height};
         std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p)), v, sizeof(v));
     }
     // D3DLOCKED_RECT { INT Pitch; void* pBits } at a rectangle's top-left.
@@ -1590,10 +1627,13 @@ inline void D3d9::build_vtables() {
         {"CheckDeviceType", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
         {"CheckDeviceFormat", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
         // CheckDeviceMultiSampleType(adapter, type, fmt, windowed, msType, pQualityLevels)
-        {"CheckDeviceMultiSampleType", [ret](CpuState& s, Obj&, std::uint64_t) {
+        // MSAA: the sample counts the backend can draw into and resolve, one quality level each.
+        {"CheckDeviceMultiSampleType", [this, ret](CpuState& s, Obj&, std::uint64_t) {
+             const auto fmt = static_cast<std::uint32_t>(win64_arg(s, 3));
              const auto ms = static_cast<std::uint32_t>(win64_arg(s, 5));
-             if (win64_arg(s, 6) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 6), ms == 0 ? 1 : 0);
-             ret(s, ms == 0 ? 0 : kD3dErrNotAvailable);
+             const bool ok = ms == 0U || (ms > 1U && backend != nullptr && backend->supports_multisample(fmt, ms));
+             if (win64_arg(s, 6) != 0) crt_detail::put<std::uint32_t>(win64_arg(s, 6), ok ? 1U : 0U);
+             ret(s, ok ? 0 : kD3dErrNotAvailable);
          }},
         {"CheckDepthStencilMatch", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
         {"CheckDeviceFormatConversion", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
@@ -1778,6 +1818,23 @@ inline void D3d9::build_vtables() {
              ret(s, 0);
          }},
         {"GetFrontBufferData", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
+        // StretchRect(src, pSrcRect, dst, pDstRect, filter): WSE2 resolves its multisampled scene with it.
+        {"StretchRect", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+             std::uint64_t src = win64_arg(s, 1), dst = win64_arg(s, 3);
+             if (obj(src) == nullptr || obj(dst) == nullptr) return ret(s, kD3dErrInvalidCall);
+             // The backend's backbuffer is target 0 (as SetRenderTarget gives it).
+             const std::uint64_t bb = dev(self)->backbuffer;
+             if (src == bb) src = 0;
+             if (dst == bb) dst = 0;
+             if (backend != nullptr) {
+                 D3d9Rect sr{}, dr{};
+                 const std::uint64_t ps = win64_arg(s, 2), pd = win64_arg(s, 4);
+                 if (ps != 0) std::memcpy(&sr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(ps)), 16U);
+                 if (pd != 0) std::memcpy(&dr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pd)), 16U);
+                 backend->stretch_rect(src, ps != 0 ? &sr : nullptr, dst, pd != 0 ? &dr : nullptr);
+             }
+             ret(s, 0);
+         }},
         // GetRenderTarget / GetDepthStencilSurface: the surfaces currently set (games save and restore them).
         {"GetRenderTarget", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
              DeviceState* st = dev(self);

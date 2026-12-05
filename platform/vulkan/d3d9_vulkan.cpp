@@ -460,6 +460,7 @@ struct VkProcs {
     PFN_vkCmdCopyImage cmd_copy_image = nullptr;
     PFN_vkCmdBlitImage cmd_blit_image = nullptr;
     PFN_vkCmdClearColorImage cmd_clear_color_image = nullptr;
+    PFN_vkCmdResolveImage cmd_resolve_image = nullptr;
     PFN_vkCmdBeginRenderPass cmd_begin_render_pass = nullptr;
     PFN_vkCmdEndRenderPass cmd_end_render_pass = nullptr;
     PFN_vkCmdClearAttachments cmd_clear_attachments = nullptr;
@@ -581,6 +582,7 @@ struct VkProcs {
         rd("vkCmdCopyImage", cmd_copy_image);
         rd("vkCmdBlitImage", cmd_blit_image);
         rd("vkCmdClearColorImage", cmd_clear_color_image);
+        rd("vkCmdResolveImage", cmd_resolve_image);
         rd("vkCmdBeginRenderPass", cmd_begin_render_pass);
         rd("vkCmdEndRenderPass", cmd_end_render_pass);
         rd("vkCmdClearAttachments", cmd_clear_attachments);
@@ -984,6 +986,7 @@ struct PipelineKey {
     std::uint8_t op_alpha = 1;
     std::uint8_t color_mask = 0xF;
     std::uint8_t alpha_func = 0;
+    std::uint8_t samples = 1;  // rasterization samples: the render pass's (MSAA)
     std::uint32_t bgra_swz_mask = 0;  // vertex shader inputs per VertexFix (bit = input register)
     std::uint32_t u8_fix_mask = 0;
     std::uint32_t s16_fix_mask = 0;
@@ -1009,7 +1012,7 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.blend_op) << 28) | (static_cast<std::uint64_t>(k.sep_alpha) << 32) |
             (static_cast<std::uint64_t>(k.src_alpha) << 33) | (static_cast<std::uint64_t>(k.dst_alpha) << 37) |
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
-            (static_cast<std::uint64_t>(k.alpha_func) << 49);
+            (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53);
         hash_mix(h, packed);
         hash_mix(h, k.bgra_swz_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
@@ -1022,6 +1025,7 @@ struct RenderPassKey {
     VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
     bool clear_color = false;
     bool clear_depth = false;
+    std::uint8_t samples = 1;  // of both attachments (MSAA)
     bool operator==(const RenderPassKey& o) const noexcept = default;
 };
 
@@ -1030,7 +1034,7 @@ struct RenderPassKeyHash {
         std::uint64_t h = 14695981039346656037ULL;
         hash_mix(h, static_cast<std::uint64_t>(k.color_fmt));
         hash_mix(h, static_cast<std::uint64_t>(k.depth_fmt));
-        hash_mix(h, (k.clear_color ? 1U : 0U) | (k.clear_depth ? 2U : 0U));
+        hash_mix(h, (k.clear_color ? 1U : 0U) | (k.clear_depth ? 2U : 0U) | (static_cast<std::uint64_t>(k.samples) << 8));
         return static_cast<std::size_t>(h);
     }
 };
@@ -1304,6 +1308,7 @@ struct VulkanD3d9Backend::Impl {
         std::uint32_t face = 0, level = 0;
         std::uint32_t width = 0, height = 0, d3d_fmt = 0, usage = 0;
         bool depth = false;
+        std::uint32_t samples = 1U;  // >1: a multisampled render target or depth-stencil surface (MSAA)
         VkFormat vk_fmt = VK_FORMAT_UNDEFINED;
         VkImage img = VK_NULL_HANDLE;  // own image (standalone surfaces only)
         MemAlloc mem{};
@@ -1317,6 +1322,7 @@ struct VulkanD3d9Backend::Impl {
     // The open render pass's attachment formats and size (pipelines, viewports and clears use them).
     VkFormat rp_color_fmt = VK_FORMAT_R8G8B8A8_UNORM;
     VkFormat rp_depth_fmt = VK_FORMAT_UNDEFINED;
+    std::uint32_t rp_samples = 1U;
     std::uint32_t rp_width = 0, rp_height = 0;
     struct FbEntry {
         VkImageView color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
@@ -1427,6 +1433,7 @@ struct VulkanD3d9Backend::Impl {
         VkFormat color_fmt = VK_FORMAT_UNDEFINED;
         VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
         std::uint8_t alpha_func = 0;
+        std::uint32_t samples = 1U;
         PipelineKey key{};
         VkPipeline pip = VK_NULL_HANDLE;
     } last_pipeline;
@@ -4881,7 +4888,7 @@ void main() {
         if (const auto it = render_passes.find(key); it != render_passes.end()) return it->second;
         std::array<VkAttachmentDescription, 2> atts{};
         atts[0].format = key.color_fmt;
-        atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        atts[0].samples = static_cast<VkSampleCountFlagBits>(key.samples);
         atts[0].loadOp = key.clear_color ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -4897,7 +4904,7 @@ void main() {
         if (has_d) {
             att_cnt = 2U;
             atts[1].format = key.depth_fmt;
-            atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
+            atts[1].samples = static_cast<VkSampleCountFlagBits>(key.samples);
             atts[1].loadOp = key.clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
             atts[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             atts[1].stencilLoadOp = key.clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -4949,7 +4956,7 @@ void main() {
         bb_width = std::max<std::uint32_t>(1U, w);
         bb_height = std::max<std::uint32_t>(1U, ht);
 
-        // Color target (RGBA8 UNORM).
+        // Color target (RGBA8 UNORM); a transfer destination for MSAA resolves (StretchRect).
         VkImageCreateInfo ici{};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ici.imageType = VK_IMAGE_TYPE_2D;
@@ -4959,7 +4966,8 @@ void main() {
         ici.arrayLayers = 1U;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vk.create_image(h.device, &ici, nullptr, &bb_img) != VK_SUCCESS) {
@@ -5726,6 +5734,7 @@ void main() {
         VkFormat fmt = VK_FORMAT_UNDEFINED;
         std::uint32_t width = 0, height = 0, levels = 1, layers = 1;
         VkImageLayout* layout = nullptr;
+        std::uint32_t samples = 1U;
     };
 
     // D3DFORMAT of a render target or depth-stencil surface -> Vulkan format (`depth` set for depth).
@@ -5862,11 +5871,13 @@ void main() {
         ici.extent = {std::max<std::uint32_t>(1U, s.width), std::max<std::uint32_t>(1U, s.height), 1U};
         ici.mipLevels = 1U;
         ici.arrayLayers = 1U;
-        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.samples = static_cast<VkSampleCountFlagBits>(s.samples);
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = s.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-                            : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                               VK_IMAGE_USAGE_SAMPLED_BIT);
+        // A multisampled target is only drawn into and resolved (StretchRect), never sampled.
+        ici.usage = s.depth          ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                    : s.samples > 1U ? (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+                                     : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                        VK_IMAGE_USAGE_SAMPLED_BIT);
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vk.create_image(h.device, &ici, nullptr, &s.img) != VK_SUCCESS) {
@@ -5923,7 +5934,7 @@ void main() {
         SurfaceObj& s = it->second;
         if (s.parent_tex == 0U) {
             if (s.view == VK_NULL_HANDLE) return false;
-            out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout};
+            out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout, s.samples};
             return true;
         }
         const auto tex = textures.find(s.parent_tex);
@@ -5958,7 +5969,7 @@ void main() {
         const auto it = surfaces.find(id);
         if (it == surfaces.end() || !it->second.depth || it->second.view == VK_NULL_HANDLE) return false;
         SurfaceObj& s = it->second;
-        out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout};
+        out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout, s.samples};
         return true;
     }
 
@@ -5967,7 +5978,8 @@ void main() {
         for (const FbEntry& e : target_fbs) {
             if (e.color == c.view && e.depth == dv && e.width == c.width && e.height == c.height) return e.fb;
         }
-        VkRenderPass compat = get_render_pass({c.fmt, d != nullptr ? d->fmt : VK_FORMAT_UNDEFINED, true, true});
+        VkRenderPass compat = get_render_pass(
+            {c.fmt, d != nullptr ? d->fmt : VK_FORMAT_UNDEFINED, true, true, static_cast<std::uint8_t>(c.samples)});
         if (compat == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         std::array<VkImageView, 2> views{c.view, dv};
         VkFramebufferCreateInfo fbci{};
@@ -6156,6 +6168,77 @@ void main() {
         return (bits & 1U) != 0U;
     }
 
+    // StretchRect from a multisampled render target: resolves it into `dst`, a single-sample
+    // surface (a texture level or a standalone target) of the same format. A resolve cannot scale,
+    // so both rectangles must be the same size; WSE2 resolves whole surfaces and copies nothing
+    // else with StretchRect.
+    void stretch_rect_locked(std::uint64_t src, const wse::recomp::D3d9Rect* sr, std::uint64_t dst,
+                             const wse::recomp::D3d9Rect* dr) {
+        // `dst` 0 is the backbuffer (the game resolves there when no post effect follows).
+        const auto sit = surfaces.find(src);
+        const auto dit = surfaces.find(dst);
+        if (!gpu_ready || vk.cmd_resolve_image == nullptr || sit == surfaces.end() || (dst != 0U && dit == surfaces.end()) ||
+            sit->second.samples <= 1U || src == dst) {
+            return;
+        }
+        Target from{}, to{};
+        if (!color_target(src, from) || !color_target(dst, to) || to.samples != 1U || from.fmt != to.fmt) return;
+        const std::int32_t sx = sr != nullptr ? sr->left : 0, sy = sr != nullptr ? sr->top : 0;
+        const std::int32_t dx = dr != nullptr ? dr->left : 0, dy = dr != nullptr ? dr->top : 0;
+        const std::int64_t w = sr != nullptr ? std::int64_t{sr->right} - sr->left : std::int64_t{from.width};
+        const std::int64_t hh = sr != nullptr ? std::int64_t{sr->bottom} - sr->top : std::int64_t{from.height};
+        const std::int64_t dw = dr != nullptr ? std::int64_t{dr->right} - dr->left : std::int64_t{to.width};
+        const std::int64_t dh = dr != nullptr ? std::int64_t{dr->bottom} - dr->top : std::int64_t{to.height};
+        if (w != dw || hh != dh || w <= 0 || hh <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx + w > from.width ||
+            sy + hh > from.height || dx + w > to.width || dy + hh > to.height) {
+            return;
+        }
+        // Draws and a pending clear of the current target land before the resolve reads it.
+        flush_pending_draw();
+        if (!render_pass_active && (pending_clear_color || pending_clear_depth)) (void)ensure_render_pass_active();
+        end_render_pass_locked();
+        if (!ensure_frame_recording() || *from.layout == VK_IMAGE_LAYOUT_UNDEFINED) return;  // never drawn into
+
+        image_barrier(from.img, VK_IMAGE_ASPECT_COLOR_BIT, 1U, 1U, *from.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        image_barrier(to.img, VK_IMAGE_ASPECT_COLOR_BIT, to.levels, to.layers, *to.layout,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT);
+        const SurfaceObj* ds = dst != 0U ? &dit->second : nullptr;
+        const bool is_texture = ds != nullptr && ds->parent_tex != 0U;
+        VkImageResolve r{};
+        r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
+        r.srcOffset = {sx, sy, 0};
+        r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, is_texture ? ds->level : 0U, is_texture ? ds->face : 0U, 1U};
+        r.dstOffset = {dx, dy, 0};
+        r.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(hh), 1U};
+        vk.cmd_resolve_image(frame_cmd, from.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.img,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &r);
+
+        // The multisampled target is drawn into again; a texture is sampled next.
+        image_barrier(from.img, VK_IMAGE_ASPECT_COLOR_BIT, 1U, 1U, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        *from.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        const VkImageLayout after =
+            is_texture ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        image_barrier(to.img, VK_IMAGE_ASPECT_COLOR_BIT, to.levels, to.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, after,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        *to.layout = after;
+        if (is_texture && ds->level == 0U) {
+            if (const auto tit = textures.find(ds->parent_tex); tit != textures.end()) tit->second.mips_dirty = true;
+        }
+    }
+
     bool ensure_render_pass_active() {
         if (!ensure_frame_recording()) return false;
         if (render_pass_active) return true;
@@ -6168,6 +6251,7 @@ void main() {
         Target dt{};
         bool has_depth = depth_target(active_ds, dt);
         if (has_depth && (dt.width < ct.width || dt.height < ct.height)) has_depth = false;  // D3D9 needs depth >= target
+        if (has_depth && dt.samples != ct.samples) has_depth = false;  // and the same multisample type
 
         const bool do_clear_c = pending_clear_color || *ct.layout == VK_IMAGE_LAYOUT_UNDEFINED;
         const bool do_clear_d = has_depth && (pending_clear_depth || *dt.layout == VK_IMAGE_LAYOUT_UNDEFINED);
@@ -6186,7 +6270,7 @@ void main() {
             *ct.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         }
         const VkFormat depth_fmt = has_depth ? dt.fmt : VK_FORMAT_UNDEFINED;
-        VkRenderPass rp = get_render_pass({ct.fmt, depth_fmt, do_clear_c, do_clear_d});
+        VkRenderPass rp = get_render_pass({ct.fmt, depth_fmt, do_clear_c, do_clear_d, static_cast<std::uint8_t>(ct.samples)});
         if (rp == VK_NULL_HANDLE) return false;
         VkFramebuffer fb = (active_rt == 0U && has_depth && active_ds == 0U)
                                ? bb_fb
@@ -6226,6 +6310,7 @@ void main() {
         if (has_depth) *dt.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         rp_color_fmt = ct.fmt;
         rp_depth_fmt = depth_fmt;
+        rp_samples = ct.samples;
         rp_width = ct.width;
         rp_height = ct.height;
         bound_pipeline = VK_NULL_HANDLE;
@@ -6516,7 +6601,7 @@ void main() {
 
         VkPipelineMultisampleStateCreateInfo ms{};
         ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = static_cast<VkSampleCountFlagBits>(key.samples);
 
         VkPipelineDepthStencilStateCreateInfo ds{};
         ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -6553,7 +6638,7 @@ void main() {
         dyn.dynamicStateCount = static_cast<std::uint32_t>(kDyn.size());
         dyn.pDynamicStates = kDyn.data();
 
-        VkRenderPass compat_rp = get_render_pass({key.color_fmt, key.depth_fmt, false, false});
+        VkRenderPass compat_rp = get_render_pass({key.color_fmt, key.depth_fmt, false, false, key.samples});
         if (compat_rp == VK_NULL_HANDLE) return VK_NULL_HANDLE;
 
         VkGraphicsPipelineCreateInfo gp{};
@@ -6693,7 +6778,8 @@ void main() {
         if (st.pipeline_gen != 0U && last_pipeline.gen == draw_cache_gen &&
             last_pipeline.state_gen == st.pipeline_gen && last_pipeline.prim_type == prim_type &&
             last_pipeline.present_mask == present_mask && last_pipeline.inst_mask == inst_mask &&
-            last_pipeline.color_fmt == rp_color_fmt && last_pipeline.depth_fmt == rp_depth_fmt) {
+            last_pipeline.color_fmt == rp_color_fmt && last_pipeline.depth_fmt == rp_depth_fmt &&
+            last_pipeline.samples == rp_samples) {
             pip = last_pipeline.pip;
             eff_alpha_func = last_pipeline.alpha_func;
         } else {
@@ -6729,6 +6815,7 @@ void main() {
             pkey.stream_present_mask = present_mask;
             pkey.color_fmt = rp_color_fmt;
             pkey.depth_fmt = rp_depth_fmt;
+            pkey.samples = static_cast<std::uint8_t>(rp_samples);
             pkey.prim_type = static_cast<std::uint8_t>(prim_type);
             pkey.cull_mode = static_cast<std::uint8_t>(st.rs[22]);
             pkey.fill_mode = static_cast<std::uint8_t>(st.rs[8]);
@@ -6768,6 +6855,7 @@ void main() {
             last_pipeline.inst_mask = inst_mask;
             last_pipeline.color_fmt = rp_color_fmt;
             last_pipeline.depth_fmt = rp_depth_fmt;
+            last_pipeline.samples = rp_samples;
             last_pipeline.alpha_func = eff_alpha_func;
         }
         if (out_pip != nullptr) *out_pip = pip;
@@ -7693,6 +7781,7 @@ bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>
     const auto sit = impl_->surfaces.find(id);
     if (sit == impl_->surfaces.end() || sit->second.depth) return false;
     Impl::SurfaceObj& s = sit->second;
+    if (s.samples > 1U) return false;  // a multisampled target is read through its resolve
     VkImage img = VK_NULL_HANDLE;
     VkImageLayout* layout = nullptr;
     VkFormat fmt = VK_FORMAT_UNDEFINED;
@@ -7766,9 +7855,32 @@ bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>
     return true;
 }
 
+bool VulkanD3d9Backend::supports_multisample(std::uint32_t fmt, std::uint32_t samples) {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    if (!impl_->gpu_ready || impl_->vk.cmd_resolve_image == nullptr ||
+        (samples != 2U && samples != 4U && samples != 8U && samples != 16U)) {
+        return false;
+    }
+    bool depth = false;
+    const VkFormat vf = impl_->target_format(fmt, depth);
+    const VkPhysicalDeviceLimits& lim = impl_->phys_props.limits;
+    if (depth) return (lim.framebufferDepthSampleCounts & lim.framebufferStencilSampleCounts & samples) != 0U;
+    if ((lim.framebufferColorSampleCounts & samples) == 0U) return false;
+    VkFormatProperties fp{};
+    impl_->vk.get_phys_format_props(impl_->h.physical_device, vf, &fp);
+    return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U;
+}
+
+void VulkanD3d9Backend::stretch_rect(std::uint64_t src, const D3d9Rect* src_rect, std::uint64_t dst,
+                                     const D3d9Rect* dst_rect) {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    impl_->stretch_rect_locked(src, src_rect, dst, dst_rect);
+}
+
 void VulkanD3d9Backend::create_surface(std::uint64_t id, std::uint32_t width, std::uint32_t height,
                                        std::uint32_t fmt, std::uint32_t usage,
-                                       std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level) {
+                                       std::uint64_t parent_tex, std::uint32_t face, std::uint32_t level,
+                                       std::uint32_t samples) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     if (const auto old = impl_->surfaces.find(id); old != impl_->surfaces.end()) {
         if (impl_->gpu_ready && old->second.view != VK_NULL_HANDLE) {
@@ -7786,6 +7898,7 @@ void VulkanD3d9Backend::create_surface(std::uint64_t id, std::uint32_t width, st
     s.height = std::max<std::uint32_t>(1U, height);
     s.d3d_fmt = fmt;
     s.usage = usage;
+    s.samples = parent_tex == 0U && samples > 1U ? samples : 1U;
     bool depth_fmt = false;
     s.vk_fmt = impl_->target_format(fmt, depth_fmt);
     s.depth = depth_fmt || (usage & 2U) != 0U;

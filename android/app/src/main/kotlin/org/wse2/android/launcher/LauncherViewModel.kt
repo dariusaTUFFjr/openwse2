@@ -1316,7 +1316,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         failToast: String
     ) {
         val saved = RglConfigStore.saveForModule(filesDir, moduleName, next)
-        if (saved) rglOnDisk = next.copy(ini = RglConfigCodec.toIni(next))
+        if (saved) rglOnDisk = next.copy(ini = RglConfigCodec.toIni(next), presetWrites = emptyList())
         val shown = rglOnDisk ?: RglConfigState()
         mainHandler.post {
             if (isCleared.get()) return@post

@@ -172,6 +172,31 @@ class RglConfigTest {
     }
 
     @Test
+    fun qualityPresetsWriteWse2sOwnPresetValues() {
+        val base = RglConfigCodec.parse(wse2Ini)
+        val medium = RglIni.parse(RglConfigCodec.serialize(base.withQualityPreset("medium")))
+        assertEquals("2", medium.get("Graphics", "iPreset"))
+        assertEquals("1", medium.get("PostFx", "iHighDynamicRange"))
+        assertEquals("2048", medium.get("ShadowMap", "iShadowMapTextureSize"))
+        assertEquals("1", medium.get("Graphics", "iShaderQuality"))
+        assertEquals("true", medium.get("ShadowMap", "bShadowMap"))
+        assertEquals("true", medium.get("FakeCharacterShadows", "bFakeCharacterShadows"))
+        assertEquals("0.700000", medium.get("Scene", "fCharacterDetail"))
+        val veryHigh = RglIni.parse(RglConfigCodec.serialize(base.withQualityPreset("very_high")))
+        assertEquals("4", veryHigh.get("Graphics", "iPreset"))
+        assertEquals("2", veryHigh.get("PostFx", "iHighDynamicRange"))
+        assertEquals("2", veryHigh.get("PostFx", "iSmaa"))
+        assertEquals("0", veryHigh.get("Flora", "iFloraLod"))
+        val noHighHdr = RglConfigCodec.parse(
+            RglIni.parse(RglConfigCodec.serialize(base)).with("PostFx", "bDisableHighHDR", "true").serialize()
+        )
+        val capped = RglIni.parse(RglConfigCodec.serialize(noHighHdr.withQualityPreset("high")))
+        assertEquals("1", capped.get("PostFx", "iHighDynamicRange"))
+        // The launcher's frame-rate setting keeps [General] iMaxFrameRate.
+        assertEquals(base.ini.get("General", "iMaxFrameRate"), veryHigh.get("General", "iMaxFrameRate"))
+    }
+
+    @Test
     fun everyEditedKeyIsDistinct() {
         val keys = RglConfigCodec.EDITED_KEYS.map { it.lowercase() }
         assertEquals(keys.size, keys.toSet().size)

@@ -168,6 +168,9 @@ data class RglConfigState(
     // with this on), for finding which meshes those are.
     val showRenderStats: Boolean = false,
 
+    // A chosen preset's other keys (`Section.key` to the file's text), written with the next save.
+    val presetWrites: List<Pair<String, String>> = emptyList(),
+
     val ini: RglIni = RglIni()
 ) {
     /**
@@ -203,30 +206,31 @@ data class RglConfigState(
         return copy(battleSize = mult)
     }
 
-    // Graphics only: a picture preset never changes the size of the armies.
-    fun withQualityPreset(presetKey: String): RglConfigState = when (presetKey) {
-        "low" -> copy(
-            shadows = false,
-            characterShadows = false,
-            particles = false,
-            characterDetail = 0.35f,
-            floraDegradeDistance = 60f
+    /**
+     * WSE2's own graphics preset (Options > Graphics in the game): the same keys and values as
+     * `mbOptionsWindowHelper::applyPreset` (0x14016A000, v1.1.5.6), so choosing Medium here gives
+     * the file the game writes when Medium is chosen there. Two differences: `[General]
+     * iMaxFrameRate` stays with the launcher's frame-rate setting, and battle settings are never
+     * touched (a picture preset never changes the size of the armies).
+     */
+    fun withQualityPreset(presetKey: String): RglConfigState {
+        val level = RglConfigOptions.WSE2_PRESET_KEYS.indexOf(presetKey)
+        if (level < 0) return this
+        // High and Very high use HDR quality 2 unless `[PostFx] bDisableHighHDR` is set.
+        val disableHighHdr = ini.get("PostFx", "bDisableHighHDR")?.trim()?.lowercase(Locale.US) in setOf("true", "1")
+        val highHdr = if (disableHighHdr) "1" else "2"
+        val writes = RglConfigOptions.WSE2_PRESET_VALUES.mapNotNull { (key, values) ->
+            val v = values[level] ?: return@mapNotNull null
+            key to (if (v == "HDR") highHdr else v)
+        } + ("Graphics.iPreset" to (level + 1).toString())
+        return copy(
+            shadows = level >= 1,
+            characterShadows = level >= 1,
+            particles = level >= 1,
+            characterDetail = floatArrayOf(0.1f, 0.7f, 1.0f, 1.0f)[level],
+            floraDegradeDistance = floatArrayOf(75f, 100f, 125f, 150f)[level],
+            presetWrites = writes
         )
-        "medium" -> copy(
-            shadows = true,
-            characterShadows = false,
-            particles = true,
-            characterDetail = 0.5f,
-            floraDegradeDistance = 100f
-        )
-        "high" -> copy(
-            shadows = true,
-            characterShadows = true,
-            particles = true,
-            characterDetail = 1.0f,
-            floraDegradeDistance = 150f
-        )
-        else -> this
     }
 }
 
@@ -251,6 +255,46 @@ object RglConfigOptions {
     val HORSE_CAMERA_LABELS = listOf("Never", "On horse", "Always")
     const val BATTLE_SIZE_MAX_MULTIPLIER = 10.0f
     val BATTLE_SIZE_MAX_VALUES = listOf(150, 300, 500, 1000, 2000, 4000, 6000)
+
+    // WSE2's presets in `[Graphics] iPreset` order (1 to 4); "custom" is the launcher's own.
+    val WSE2_PRESET_KEYS = listOf("low", "medium", "high", "very_high")
+
+    // `mbOptionsWindowHelper::applyPreset` (v1.1.5.6): each key's text for Low, Medium, High,
+    // Very high; null where that preset leaves the key alone, "HDR" for the high HDR quality. The
+    // five keys the Settings screen shows (bShadowMap, bFakeCharacterShadows, bParticleSystems,
+    // fCharacterDetail, fFloraDegradeDistance) are set through their fields.
+    val WSE2_PRESET_VALUES: List<Pair<String, List<String?>>> = listOf(
+        "Battle.iBloodStains" to listOf("0", "1", "2", "2"),
+        "Battle.iMaxNumCorpses" to listOf("0", "20", "50", "100"),
+        "Battle.iMaxNumRagdolls" to listOf("0", "5", "10", "50"),
+        "Battle.iWeaponTrails" to listOf("0", "0", "2", "2"),
+        "FakeCharacterShadows.fFakeCharacterShadowDetail" to listOf("0.100000", "0.700000", "1.000000", "1.000000"),
+        "Flora.bFloraWind" to listOf("false", null, null, null),
+        "Flora.fGrassDensity" to listOf("0.000000", "0.500000", "1.000000", "1.000000"),
+        "Flora.fGrassDrawDistance" to listOf("50.000000", "50.000000", "75.000000", "100.000000"),
+        "Flora.iFloraLod" to listOf("3", "2", "1", "0"),
+        "Flora.iFloraShadows" to listOf("0", "1", "2", "2"),
+        "Graphics.bDynamicLighting" to listOf("false", "false", "true", "true"),
+        "Graphics.iAnisotropicFiltering" to listOf("0", "4", "8", "16"),
+        "Graphics.iMultisampleType" to listOf("0", "0", null, null),
+        "Graphics.iShaderQuality" to listOf("0", "1", "2", "3"),
+        "Graphics.iSkyCubeProbes" to listOf("1", "2", "4", "4"),
+        "Graphics.iTextureQuality" to listOf("1", "2", "3", "3"),
+        "ParticleSystems.fParticleSystemDegradeDistance" to listOf("10.000000", "15.000000", "40.000000", "60.000000"),
+        "PostFx.bAutoExposure" to listOf("false", "false", "true", "true"),
+        "PostFx.bDepthEffects" to listOf("false", "false", "false", "true"),
+        "PostFx.bGodRays" to listOf("false", "false", "false", "true"),
+        "PostFx.iFxaa" to listOf("0", "0", "1", "0"),
+        "PostFx.iHighDynamicRange" to listOf("0", "1", "HDR", "HDR"),
+        "PostFx.iPostProcess" to listOf("0", "0", null, null),
+        "PostFx.iSmaa" to listOf("0", "0", "0", "2"),
+        "PostFx.iSsao" to listOf("0", "0", "0", "2"),
+        "Reflections.iReflectionsMode" to listOf("0", "1", "2", "2"),
+        "Reflections.iReflectionsTextureSize" to listOf("128", "128", "256", "512"),
+        "Scene.bSunFlare" to listOf("false", "false", "true", "true"),
+        "ShadowMap.bSoftShadows" to listOf("false", "false", "true", "true"),
+        "ShadowMap.iShadowMapTextureSize" to listOf("1024", "2048", "4096", "4096")
+    )
 
     fun nearestIndex(values: List<Float>, v: Float): Int =
         values.indices.minByOrNull { abs(values[it] - v) } ?: 0
@@ -386,6 +430,10 @@ object RglConfigCodec {
         var ini = state.ini
         for (key in KEYS) {
             if (key.changed(state, before)) ini = key.write(ini, state)
+        }
+        for ((sectionKey, value) in state.presetWrites) {
+            val dot = sectionKey.indexOf('.')
+            ini = ini.with(sectionKey.substring(0, dot), sectionKey.substring(dot + 1), value)
         }
         return ini
     }

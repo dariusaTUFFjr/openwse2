@@ -6043,6 +6043,89 @@ void test_fx_effects() {
     expect(truncations_fail && !fx::parse(bad_tag, scratch) && !fx::parse(huge, scratch),
            "fx: truncated, mistagged and oversized effects are refused");
 
+    // Post effects compiled on the PC (post_effect.h, tools/compile_post_effects.ps1): the key is
+    // the PC tool's (FNV-1a over the source, its includes once each, then the settings sorted,
+    // the scene's values left out), and the scene's values go into the wse_postfx_* parameters.
+    {
+        namespace pe = wse::recomp::post_effect;
+        const std::string src = "#include \"inc.h\"\nfloat4 a;\n";
+        const std::string inc = "float4 b;\n#include \"src.fx\"\n";
+        auto read = [&](const std::string& path, std::vector<std::uint8_t>& out) {
+            const std::string& t = path == "dir\\src.fx" ? src : path == "dir\\inc.h" ? inc : std::string();
+            if (t.empty()) return false;
+            out.assign(t.begin(), t.end());
+            return true;
+        };
+        const pe::Defines defines = {{"postfxParams1", "(float4( 1.00000f, 2.50000f, -3.00000f, 4.00000f))"},
+                                     {"PS_3", "1"},
+                                     {"postfxTonemapOp", "((int)2)"},
+                                     {"FXAA", "2"}};
+        // The same input through the PC tool's hash gives 4029b7f74c5d9558.
+        expect(pe::key(read, "dir\\src.fx", defines) == "4029b7f74c5d9558" && pe::key(read, "dir\\none.fx", defines).empty(),
+               "post effect: the phone's key for a source and its settings is the PC tool's");
+        fx::Effect e;
+        const bool parsed = fx::parse(file, e);
+        long color = -1;
+        for (std::size_t i = 0; i < e.parameters.size(); ++i) {
+            if (e.parameters[i].type.name == "color") color = static_cast<long>(i);
+        }
+        float got[4] = {};
+        float op[4] = {};
+        if (parsed && color >= 0) {
+            e.parameters[static_cast<std::size_t>(color)].type.name = "wse_postfx_p1";
+            fx::Parameter opp = e.parameters[static_cast<std::size_t>(color)];
+            opp.type.name = "wse_postfx_op";
+            e.parameters.push_back(opp);
+            pe::apply_scene_values(e, defines);
+            std::memcpy(got, e.parameters[static_cast<std::size_t>(color)].value.data(), 16);
+            std::memcpy(op, e.parameters.back().value.data(), 16);
+        }
+        expect(parsed && color >= 0 && got[0] == 1.0F && got[1] == 2.5F && got[2] == -3.0F && got[3] == 4.0F && op[0] == 2.0F,
+               "post effect: the scene's values the game passed as defines become the parameters' values");
+
+        // In the D3D9 shim: HLSL source loads the compiled file of its key; without one it fails,
+        // as D3DX does when it cannot compile, so the game turns its post effects off.
+        using d3d_test::com;
+        using u32_test::call;
+        namespace sh = wse::recomp::shim;
+        Runtime rt;
+        sh::D3d9 d3d(rt);
+        d3d.read_file = read;
+        std::string asked;
+        bool have_compiled = true;
+        d3d.read_compiled_effect = [&](const std::string& name, std::vector<std::uint8_t>& out) {
+            asked = name;
+            if (!have_compiled) return false;
+            out = file;
+            return true;
+        };
+        (void)d3d.install();
+        GuestStack stack(256 * 1024);
+        CpuState s;
+        stack.prepare(s);
+        rt.attach(s);
+        auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+        const char* names[] = {"postfxParams1", "PS_3", "postfxTonemapOp", "FXAA"};
+        const char* values[] = {"(float4( 1.00000f, 2.50000f, -3.00000f, 4.00000f))", "1", "((int)2)", "2"};
+        std::uint64_t macros[10] = {};
+        for (int i = 0; i < 4; ++i) {
+            macros[2 * i] = va(names[i]);
+            macros[2 * i + 1] = va(values[i]);
+        }
+        std::uint64_t effect = 0;
+        const bool loaded = call(rt, s, "d3dx9_43.dll", "D3DXCreateEffectFromFileA",
+                                 {0, va("dir\\src.fx"), va(macros), 0, 0, 0, va(&effect), 0}) == 0 &&
+                            effect != 0 && asked == "4029b7f74c5d9558.fxo" &&
+                            com(s, effect, wse::recomp::com::kID3DXEffect, "GetParameterByName", {0, va("color")}) != 0;
+        have_compiled = false;
+        std::uint64_t none = 1;
+        const bool refused = static_cast<std::uint32_t>(call(rt, s, "d3dx9_43.dll", "D3DXCreateEffectFromFileA",
+                                                             {0, va("dir\\src.fx"), va(macros), 0, 0, 0, va(&none), 0})) ==
+                             sh::kD3dxErrInvalidData;
+        expect(loaded && refused,
+               "post effect: HLSL source loads the PC-compiled file of its key, and fails without one");
+    }
+
     // The ID3DXEffect of the D3D9 shim answers from a parsed effect.
     {
         using d3d_test::com;
@@ -6342,7 +6425,17 @@ void test_d3d9_backend_and_preshader() {
             return true;
         }
         void destroy_texture(std::uint64_t) override {}
-        void create_surface(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t) override {}
+        std::map<std::uint64_t, std::uint32_t> surface_samples;
+        void create_surface(std::uint64_t id, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t samples) override {
+            surface_samples[id] = samples;
+        }
+        bool supports_multisample(std::uint32_t fmt, std::uint32_t samples) override { return fmt == 21U && samples == 4U; }
+        struct Stretch { std::uint64_t src = 0, dst = 0; bool src_rect = false, dst_rect = false; D3d9Rect dr{}; };
+        std::vector<Stretch> stretches;
+        void stretch_rect(std::uint64_t src, const D3d9Rect* sr, std::uint64_t dst, const D3d9Rect* dr) override {
+            stretches.push_back({src, dst, sr != nullptr, dr != nullptr, dr != nullptr ? *dr : D3d9Rect{}});
+        }
         void destroy_surface(std::uint64_t) override {}
         void create_vertex_decl(std::uint64_t, std::span<const D3d9VertexElement>) override { ++decls; }
         void destroy_vertex_decl(std::uint64_t) override {}
@@ -6677,6 +6770,27 @@ void test_d3d9_backend_and_preshader() {
         const auto* px = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(bits));
         expect(read && locked && bits != 0 && pitch == 8 && px[0] == 0x10 && px[7] == 0x17 && px[8] == 0x18 && px[15] == 0x1F,
                "d3d9: GetRenderTargetData copies the render target's texels into the surface");
+
+        // MSAA: CheckDeviceMultiSampleType offers what the backend can draw into and resolve (one
+        // quality level); a multisampled target reaches the backend with its sample count and
+        // GetDesc reports it; an unsupported count fails; StretchRect reaches the backend.
+        std::uint32_t q4 = 9, q2 = 9;
+        const bool chk = com(s, d9, comi::kIDirect3D9, "CheckDeviceMultiSampleType", {0, 1, 21, 1, 4, va(&q4)}) == 0 && q4 == 1 &&
+                         com(s, d9, comi::kIDirect3D9, "CheckDeviceMultiSampleType", {0, 1, 21, 1, 2, va(&q2)}) != 0 && q2 == 0;
+        std::uint64_t ms_rt = 0, bad_rt = 0x55, tex = 0, lvl = 0;
+        const bool ms_made = com(s, dev, comi::kIDirect3DDevice9, "CreateRenderTarget", {64, 32, 21, 4, 0, 0, va(&ms_rt), 0}) == 0 && ms_rt != 0;
+        const bool bad = com(s, dev, comi::kIDirect3DDevice9, "CreateRenderTarget", {64, 32, 21, 2, 0, 0, va(&bad_rt), 0}) != 0 && bad_rt == 0;
+        std::uint32_t ms_desc[8] = {};
+        const bool desc_ms = ms_made && com(s, ms_rt, comi::kIDirect3DSurface9, "GetDesc", {va(ms_desc)}) == 0 && ms_desc[4] == 4;
+        (void)com(s, dev, comi::kIDirect3DDevice9, "CreateTexture", {64, 32, 1, 1U, 21, 0, va(&tex), 0});
+        (void)com(s, tex, comi::kIDirect3DTexture9, "GetSurfaceLevel", {0, va(&lvl)});
+        alignas(8) std::int32_t drect[4] = {0, 0, 64, 32};
+        const bool stretched = lvl != 0 && com(s, dev, comi::kIDirect3DDevice9, "StretchRect", {ms_rt, 0, lvl, va(drect), 0}) == 0 &&
+                               !mock.stretches.empty() && mock.stretches.back().src == ms_rt && mock.stretches.back().dst == lvl &&
+                               !mock.stretches.back().src_rect && mock.stretches.back().dst_rect && mock.stretches.back().dr.right == 64 &&
+                               mock.stretches.back().dr.bottom == 32;
+        expect(chk && ms_made && mock.surface_samples[ms_rt] == 4 && bad && desc_ms && stretched,
+               "d3d9: MSAA targets are offered, created and resolved through the backend (4x yes, 2x no)");
 
         // GenerateMipSubLevels and D3DXFilterTexture dispatch backend->generate_mipmaps for
         // multi-mip 2D/cube textures and skip single-level (levels == 1) textures.
@@ -7366,6 +7480,50 @@ void test_r6_input_shims_and_adaptive_touch() {
         mhub.tick_frame();  // release frame 3
         mhub.fill_dinput_mouse_state(ms, sizeof(ms));
         expect(ms[12] == 0x00U, "R6 Tap Reliability: releases LMB cleanly on frame 3");
+        mhub.get_cursor_pos(cx, cy);
+        const bool still_over = cx == 900 && cy == 400;
+        mhub.tick_frame();
+        mhub.tick_frame();
+        mhub.get_cursor_pos(cx, cy);
+        expect(still_over && cx == -1 && cy == -1,
+               "Menu tap: the cursor leaves the window a few frames after the click (no lingering highlight)");
+
+        // An up/down drag in a list scrolls by the finger's distance as it moves (120 per 36 px),
+        // not in whole 120 notches, and clicks nothing.
+        mhub.on_touch_event(42, 0, 1200.0F, 500.0F);
+        mhub.tick_frame();
+        mhub.fill_dinput_mouse_state(ms, sizeof(ms));
+        mhub.on_touch_event(42, 2, 1200.0F, 580.0F);
+        mhub.on_touch_event(42, 1, 1200.0F, 580.0F);
+        mhub.tick_frame();
+        mhub.fill_dinput_mouse_state(ms, sizeof(ms));
+        std::int32_t drag_lz = 0;
+        std::memcpy(&drag_lz, ms + 8U, 4U);
+        expect(ms[12] == 0U && drag_lz >= 260 && drag_lz <= 270,
+               "Menu scroll: an 80 px drag scrolls by ~267 wheel units at once, not whole 120 notches");
+
+        // A sideways drag on a menu screen is a mouse drag from where the finger landed (the
+        // character designer's sliders): pressed, follows the finger, released on lift; no scrolling.
+        mhub.set_inferred_scene(TouchScene::screens);
+        for (int i = 0; i < 4; ++i) mhub.tick_frame();
+        mhub.on_touch_event(43, 0, 600.0F, 500.0F);
+        mhub.tick_frame();
+        mhub.fill_dinput_mouse_state(ms, sizeof(ms));
+        const bool slider_up_first = ms[12] == 0U;
+        mhub.on_touch_event(43, 2, 700.0F, 505.0F);
+        mhub.tick_frame();
+        mhub.on_touch_event(43, 2, 760.0F, 505.0F);
+        mhub.fill_dinput_mouse_state(ms, sizeof(ms));
+        std::int32_t slider_lz = 0;
+        std::memcpy(&slider_lz, ms + 8U, 4U);
+        const bool slider_held = ms[12] == 0x80U && slider_lz == 0;
+        mhub.get_cursor_pos(cx, cy);
+        const bool follows = cx > 700;
+        mhub.on_touch_event(43, 1, 760.0F, 505.0F);
+        for (int i = 0; i < 3; ++i) mhub.tick_frame();
+        mhub.fill_dinput_mouse_state(ms, sizeof(ms));
+        expect(slider_up_first && slider_held && follows && ms[12] == 0U,
+               "Menu slider: a sideways drag holds LMB from touch-down to lift and the cursor follows the finger");
 
         // 8. UI & Input Upgrades (contextual use/mount/dismount, aimable shield/zoom, map double-tap RMB,
         //    ESC/TAB/trade Ctrl/removed dialog buttons, gesture mode, gamepad translator, v2 layout+theme JSON):
@@ -7811,7 +7969,7 @@ void test_r7_scripted_input_and_d3d9_hooks() {
             void upload_texture_level(std::uint64_t, std::uint32_t, std::uint32_t, std::span<const std::uint8_t>, std::uint32_t) override {}
             void upload_texture_dds(std::uint64_t, std::span<const std::uint8_t>) override {}
             void destroy_texture(std::uint64_t) override {}
-            void create_surface(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t) override {}
+            void create_surface(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t) override {}
             void destroy_surface(std::uint64_t) override {}
             void create_vertex_decl(std::uint64_t, std::span<const D3d9VertexElement>) override {}
             void destroy_vertex_decl(std::uint64_t) override {}

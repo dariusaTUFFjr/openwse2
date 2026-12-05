@@ -267,6 +267,7 @@ enum class QualityPreset : std::uint8_t {
     Medium = 1,
     High = 2,
     Custom = 3,
+    VeryHigh = 4,  // WSE2's fourth preset; after Custom so stored values keep their meaning
 };
 
 [[nodiscard]] constexpr std::string_view quality_preset_key(QualityPreset preset) noexcept {
@@ -277,6 +278,8 @@ enum class QualityPreset : std::uint8_t {
         return "medium";
     case QualityPreset::High:
         return "high";
+    case QualityPreset::VeryHigh:
+        return "very_high";
     case QualityPreset::Custom:
         return "custom";
     }
@@ -295,6 +298,10 @@ enum class QualityPreset : std::uint8_t {
     }
     if (lower == "high") {
         out = QualityPreset::High;
+        return true;
+    }
+    if (lower == "very_high") {
+        out = QualityPreset::VeryHigh;
         return true;
     }
     if (lower == "custom") {
@@ -439,7 +446,7 @@ inline void sanitize_performance_settings(PerformanceSettings& s) noexcept {
     };
     s.version = 1;
     if (static_cast<std::uint8_t>(s.quality_preset) >
-        static_cast<std::uint8_t>(QualityPreset::Custom)) {
+        static_cast<std::uint8_t>(QualityPreset::VeryHigh)) {
         s.quality_preset = def.quality_preset;
     }
     s.frame_rate_cap = frame_rate_cap_from_hz(frame_rate_cap_hz(s.frame_rate_cap));
@@ -481,7 +488,8 @@ inline void apply_quality_preset(PerformanceSettings& s, QualityPreset preset) n
         s.max_texture_size = 1024U;
         break;
     case QualityPreset::High:
-        s.quality_preset = QualityPreset::High;
+    case QualityPreset::VeryHigh:  // the app's own part of the preset is High's
+        s.quality_preset = preset;
         s.frame_rate_cap = FrameRateCap::Fps60;
         s.max_texture_size = 2048U;
         break;

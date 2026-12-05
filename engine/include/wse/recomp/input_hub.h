@@ -1357,6 +1357,19 @@ public:
                 }
             }
 
+            // A finger is not a mouse: after a menu tap, move the cursor out of the window so the
+            // item under the finger does not stay highlighted (Warband highlights what the cursor
+            // is over). Waits until the click is released and a few frames more.
+            if (park_frames_ > 0) {
+                if (tap_phase_ != TapPhase::idle || count_cursor_touches_locked() != 0U || !parks_cursor_locked()) {
+                    if (tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 0U) park_frames_ = 0;
+                } else if (--park_frames_ == 0) {
+                    cursor_x_ = -1;
+                    cursor_y_ = -1;
+                    queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+                }
+            }
+
             // Continuous gamepad stick translation (battle movement/aim + cursor/map camera/scroll).
             if (cfg_.gamepad_enabled && input_mode_ == ActiveInputMode::gamepad && pads_[0].connected) {
                 tick_gamepad_locked(queued_msgs, dt_scale);
@@ -2157,6 +2170,19 @@ private:
                 if (scene_ == TouchScene::dialog || scene_ == TouchScene::screens) {
                     if (std::fabs(total_dy) > slop || dist_sq > (slop * 1.4F) * (slop * 1.4F)) {
                         t->dragged = true;
+                        // Sideways on a menu screen: a mouse drag from where the finger landed, so
+                        // sliders (the character designer's) follow the finger; up and down scrolls.
+                        // Not in conversations, where a press would pick a reply.
+                        if (scene_ == TouchScene::screens && std::fabs(total_dx) > std::fabs(total_dy) &&
+                            !t->long_press_fired && tap_phase_ == TapPhase::idle) {
+                            t->defer_tap = false;
+                            t->press_at_start = true;
+                            map_screen_to_game_locked(t->start_x, t->start_y, cursor_x_, cursor_y_);
+                            tap_rmb_ = false;
+                            tap_ctrl_ = false;
+                            tap_phase_ = TapPhase::hover_then_down;
+                            tap_release_queued_ = false;
+                        }
                     }
                 } else if (dist_sq > slop * slop) {
                     t->dragged = true;
@@ -2179,17 +2205,15 @@ private:
                 add_mouse_delta_float_locked(dx * 0.8F, dy * 0.8F);
                 return;
             }
-            if (t->dragged && (scene_ == TouchScene::dialog || scene_ == TouchScene::screens)) {
-                t->scroll_accum += dy;
-                while (t->scroll_accum >= 36.0F) {
-                    mouse_dz_ += 120;
-                    push_mouse_event_locked(8U, 120U);
-                    t->scroll_accum -= 36.0F;
-                }
-                while (t->scroll_accum <= -36.0F) {
-                    mouse_dz_ -= 120;
-                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
-                    t->scroll_accum += 36.0F;
+            if (t->dragged && !t->press_at_start && (scene_ == TouchScene::dialog || scene_ == TouchScene::screens)) {
+                // Warband scrolls a list by the wheel amount it reads, any amount, so the list
+                // follows the finger: 120 (one notch) per 36 px, sent as the finger moves.
+                t->scroll_accum += dy * (120.0F / 36.0F);
+                const int step = static_cast<int>(t->scroll_accum);  // the whole part; the rest waits
+                if (step != 0) {
+                    mouse_dz_ += step;
+                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(step));
+                    t->scroll_accum -= static_cast<float>(step);
                 }
             }
             // Only move cursor during an active drag so slight thumb jitter on a tap stays locked
@@ -2281,6 +2305,7 @@ private:
                 map_screen_to_game_locked(final_x, final_y, cursor_x_, cursor_y_);
                 out_move_cx = cursor_x_;
                 out_move_cy = cursor_y_;
+                park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
                 if (t.defer_tap) {
                     // Only click if the user tapped cleanly without scrolling/dragging or triggering hold-Ctrl!
                     if (!t.dragged && !t.long_press_fired) {
@@ -3398,6 +3423,15 @@ private:
     float gyro_lp_y_ = 0.0F;
 
     TapPhase tap_phase_ = TapPhase::idle;
+    // Frames left before the cursor leaves the window after a menu tap (0: not pending).
+    int park_frames_ = 0;
+    static constexpr int kParkCursorFrames = 3;
+    // Screens where the cursor only points at menu items (not battle, orders or the world map).
+    [[nodiscard]] bool parks_cursor_locked() const noexcept {
+        return input_mode_ == ActiveInputMode::touch && cursor_visible_ &&
+               (scene_ == TouchScene::main_menu || scene_ == TouchScene::party || scene_ == TouchScene::trade ||
+                scene_ == TouchScene::dialog || scene_ == TouchScene::screens);
+    }
     bool tap_release_queued_ = false;
     int tap_hold_frames_ = 0;
     bool tap_rmb_ = false;

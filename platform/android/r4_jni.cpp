@@ -1873,11 +1873,19 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
 
     // Hook into the R4/R5/R6 shims without modifying `r4_startup.cpp` (preserves translator_fingerprint).
-    wse::recomp::shim::D3d9::created_hook() = [](wse::recomp::shim::D3d9& d3d) {
+    wse::recomp::shim::D3d9::created_hook() = [fx_dir = work / "fxcache"](wse::recomp::shim::D3d9& d3d) {
         const std::lock_guard<std::mutex> lock(g_vk_m);
         g_d3d9_shim.store(&d3d, std::memory_order_release);
         if (g_vk_backend) d3d.backend = g_vk_backend.get();
         d3d.input_hub = &wse::recomp::shim::RecompInputHub::shared();
+        // The game's post effects (HDR, depth of field, FXAA, SMAA), compiled on the PC
+        // (tools/compile_post_effects.ps1, post_effect.h); the zip import puts them here.
+        d3d.read_compiled_effect = [fx_dir](const std::string& name, std::vector<std::uint8_t>& bytes) {
+            std::ifstream f(fx_dir / name, std::ios::binary);
+            if (!f) return false;
+            bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+            return !bytes.empty();
+        };
     };
     wse::recomp::shim::User32::created_hook() = [](wse::recomp::shim::User32& u) {
         u.input_hub = &wse::recomp::shim::RecompInputHub::shared();
