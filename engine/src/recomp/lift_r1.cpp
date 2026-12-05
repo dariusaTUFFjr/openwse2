@@ -477,6 +477,7 @@ void Ctx::flush() { flush(0xFFFFFFFFU); }
 void Ctx::reload() { reload(0xFFFFFFFFU); }
 
 void Ctx::flush(std::uint32_t mask, bool arith_flags) {
+    mask &= used_regs;
     for (int r = 0; r < 16; ++r) {
         if (owns_gpr(r) && ((mask >> r) & 1U) != 0U) {
             B.CreateStore(B.CreateLoad(B.getInt64Ty(), gpr_slot[r]), state_ptr(cpu_offset::gpr + 8U * r));
@@ -495,6 +496,7 @@ void Ctx::flush(std::uint32_t mask, bool arith_flags) {
 }
 
 void Ctx::reload(std::uint32_t mask, bool arith_flags) {
+    mask &= used_regs;
     for (int r = 0; r < 16; ++r) {
         if (owns_gpr(r) && ((mask >> r) & 1U) != 0U) {
             B.CreateStore(B.CreateLoad(B.getInt64Ty(), state_ptr(cpu_offset::gpr + 8U * r)), gpr_slot[r]);
@@ -780,6 +782,59 @@ bool function_has_sync(const DFunction& fn, const ImageInfo& image) {
     return false;
 }
 
+// The GPRs (bit r) and xmm registers (bit 16 + r) a function's own instructions can read or write:
+// every register Zydis lists for them, visible or hidden (`rep` counts, `cpuid`, `div`, `push`),
+// as a value or in an address, plus rsp. A function with a call also gets the registers a
+// register-passing call hands over and takes back (rax rcx rdx r8-r11, xmm0-3): that call reads
+// them from this frame's slots, so a value passed through unnamed must be loaded too. One that
+// saves or restores the whole register file, or did not decode, gets every register.
+// The others stay in CpuState all along: every exit and call stores what this function changed,
+// and every reload after a call reads what the callee left, as before (2026-12-05: floorf,
+// 7 registers named, loaded and stored all 32 on every call).
+static std::uint32_t function_register_mask(const DFunction& fn) {
+    if (!fn.error.empty()) return 0xFFFFFFFFU;
+    std::uint32_t mask = 1U << 4;
+    auto add = [&mask](ZydisRegister reg) {
+        if (reg == ZYDIS_REGISTER_NONE) return;
+        if (const int g = Ctx::gpr_index(reg); g >= 0) mask |= 1U << g;
+        if (const int x = Ctx::xmm_index(reg); x >= 0) mask |= 1U << (16 + x);
+    };
+    bool calls = !fn.call_targets.empty() || !fn.tail_targets.empty();
+    for (const auto& [va, d] : fn.insns) {
+        (void)va;
+        switch (d.ins.mnemonic) {
+        case ZYDIS_MNEMONIC_FXSAVE: case ZYDIS_MNEMONIC_FXSAVE64: case ZYDIS_MNEMONIC_FXRSTOR:
+        case ZYDIS_MNEMONIC_FXRSTOR64: case ZYDIS_MNEMONIC_XSAVE: case ZYDIS_MNEMONIC_XSAVE64:
+        case ZYDIS_MNEMONIC_XSAVEC: case ZYDIS_MNEMONIC_XSAVEC64: case ZYDIS_MNEMONIC_XSAVEOPT:
+        case ZYDIS_MNEMONIC_XSAVEOPT64: case ZYDIS_MNEMONIC_XSAVES: case ZYDIS_MNEMONIC_XSAVES64:
+        case ZYDIS_MNEMONIC_XRSTOR: case ZYDIS_MNEMONIC_XRSTOR64: case ZYDIS_MNEMONIC_XRSTORS:
+        case ZYDIS_MNEMONIC_XRSTORS64:
+            return 0xFFFFFFFFU;
+        default:
+            break;
+        }
+        const auto cat = d.ins.meta.category;
+        if (cat == ZYDIS_CATEGORY_CALL) calls = true;
+        if (cat == ZYDIS_CATEGORY_STRINGOP) {
+            add(ZYDIS_REGISTER_RAX);
+            add(ZYDIS_REGISTER_RCX);
+            add(ZYDIS_REGISTER_RSI);
+            add(ZYDIS_REGISTER_RDI);
+        }
+        for (std::uint8_t i = 0; i < d.ins.operand_count; ++i) {
+            const ZydisDecodedOperand& o = d.ops[i];
+            if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                add(o.reg.value);
+            } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                add(o.mem.base);
+                add(o.mem.index);
+            }
+        }
+    }
+    if (calls) mask |= Ctx::kFastGprMask | (0xFU << 16);
+    return mask;
+}
+
 bool function_uses_rbp_frame(const DFunction& fn) {
     bool initialized_in_entry = false;
     std::uint64_t va = fn.entry;
@@ -1044,6 +1099,7 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
     c.fn_relaxed_tso =
         impl.image.relaxed_tso && impl.image.strict_tso_fns.count(fn.entry) == 0 && !function_has_sync(fn, impl.image);
     c.rbp_is_frame_ptr = function_uses_rbp_frame(fn);
+    if (!fast_abi) c.used_regs = function_register_mask(fn);
     c.stack_reg_mask = static_cast<std::uint16_t>((1U << 4) | (c.rbp_is_frame_ptr ? (1U << 5) : 0U));
     c.keep_volatile = impl.image.resumable.count(fn.entry) != 0;
     c.abi_keeper = impl.image.abi_keepers.count(fn.entry) != 0;

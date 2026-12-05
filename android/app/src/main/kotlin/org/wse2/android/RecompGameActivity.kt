@@ -290,6 +290,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                         val maxY = (rootContainer.height - v.height - minPad).coerceAtLeast(minPad)
                         v.x = (pillStartX + dx).coerceIn(minPad, maxX)
                         v.y = (pillStartY + dy).coerceIn(minPad, maxY)
+                        // Every FPS text change relays out the screen, and the layout listener puts
+                        // the badge back at the saved position: keep that position under the finger
+                        // (saved to the profile on release), or the badge jumps back and forth.
+                        fpsPillXFrac = (v.x / rootContainer.width.toFloat()).coerceIn(0f, 0.95f)
+                        fpsPillYFrac = (v.y / rootContainer.height.toFloat()).coerceIn(0f, 0.95f)
                     }
                     true
                 }

@@ -43,6 +43,7 @@
 #include "recomp_llvm.h"
 #include "wse/platform/vfs.h"
 #include "wse/recomp/batch_budget.h"
+#include "wse/recomp/crt_native.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/pdb_reader.h"
 #include "wse/recomp/pe_image.h"
@@ -1014,6 +1015,15 @@ std::atomic<std::uint64_t> g_calls{0};
 constexpr std::size_t kRecent = 16;
 std::array<std::atomic<std::uint64_t>, kRecent> g_ring{};
 std::atomic<std::uint64_t> g_ring_pos{0};
+// The newest import of each thread (one cache line per thread, so a store touches no other
+// thread's line): the import a stalled or crashed thread is in, even when the shared ring above
+// skipped it. A thread takes an entry on its first import call; past kThreadNow they share the last.
+constexpr std::size_t kThreadNow = 128;
+struct alignas(64) ThreadNow {
+    std::atomic<std::uint64_t> slot{0};
+};
+std::array<ThreadNow, kThreadNow> g_thread_now{};
+std::atomic<std::size_t> g_thread_now_count{0};
 std::unordered_map<std::uint64_t, std::size_t> g_slot_index;  // filled before the run, then read-only
 std::unique_ptr<std::atomic<bool>[]> g_slot_seen;
 Runtime* g_rt = nullptr;
@@ -1147,9 +1157,24 @@ std::vector<std::uint64_t> recent_slots() {
     return r;
 }
 
+// The newest import of each thread that called one, in the order the threads first did.
+std::vector<std::uint64_t> thread_latest_slots() {
+    std::vector<std::uint64_t> r;
+    const std::size_t n = std::min(g_thread_now_count.load(std::memory_order_acquire), kThreadNow);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint64_t slot = g_thread_now[i].slot.load(std::memory_order_relaxed);
+        if (slot != 0) r.push_back(slot);
+    }
+    return r;
+}
+
 void print_recent() {
     out("last imports called (oldest first):\n");
     for (const std::uint64_t slot : recent_slots()) {
+        out("  %s\n", g_rt->import_name(slot).c_str());
+    }
+    out("newest import of each thread:\n");
+    for (const std::uint64_t slot : thread_latest_slots()) {
         out("  %s\n", g_rt->import_name(slot).c_str());
     }
     out("%llu import calls, %zu distinct\n", static_cast<unsigned long long>(g_calls.load()), g_distinct.load());
@@ -1233,6 +1258,10 @@ void write_crash_report(const std::string& summary) {
     }
     body += "last imports called (oldest first):\n";
     for (const std::uint64_t slot : recent_slots()) {
+        body += "  " + (g_rt != nullptr ? g_rt->import_name(slot) : std::string("?")) + "\n";
+    }
+    body += "newest import of each thread:\n";
+    for (const std::uint64_t slot : thread_latest_slots()) {
         body += "  " + (g_rt != nullptr ? g_rt->import_name(slot) : std::string("?")) + "\n";
     }
     {
@@ -1413,11 +1442,32 @@ int run_startup(StartupOptions& o) {
         // per-thread cache), so most calls touch no shared cache line but the ring's.
         thread_local std::uint32_t pending = 0;
         thread_local std::uint64_t seen_here[256] = {};
+        // The thread's own newest import (`g_thread_now`): a plain store to its own line.
+        thread_local std::atomic<std::uint64_t>* now = nullptr;
+        if (now == nullptr) {
+            const std::size_t i = g_thread_now_count.fetch_add(1, std::memory_order_acq_rel);
+            now = &g_thread_now[std::min(i, kThreadNow - 1)].slot;
+        }
+        now->store(slot, std::memory_order_relaxed);
+        // The shared "latest" ring: a call goes in when this thread made none to that import among
+        // its last 4 ring entries, and once every 64 calls of a thread anyway. A thread repeating a
+        // few imports in a loop (an idle ConcRT worker calls QueryPerformanceCounter millions of
+        // times a second, 2026-12-05) no longer takes the shared ring position on every call, so
+        // the ring can miss a repeat; the per-thread entry above always holds the newest.
+        thread_local std::uint64_t recent_here[4] = {};
+        thread_local std::uint32_t recent_next = 0;
+        bool ring = pending == 63U;
         if (++pending == 64) {
             g_calls.fetch_add(64, std::memory_order_relaxed);
             pending = 0;
         }
-        g_ring[g_ring_pos.fetch_add(1, std::memory_order_relaxed) % kRecent].store(slot, std::memory_order_relaxed);
+        if (!ring) {
+            ring = recent_here[0] != slot && recent_here[1] != slot && recent_here[2] != slot && recent_here[3] != slot;
+        }
+        if (ring) {
+            recent_here[recent_next++ & 3U] = slot;
+            g_ring[g_ring_pos.fetch_add(1, std::memory_order_relaxed) % kRecent].store(slot, std::memory_order_relaxed);
+        }
         std::uint64_t& cached = seen_here[(slot >> 3) & 255U];
         if (cached == slot) return;
         cached = slot;
@@ -1474,6 +1524,21 @@ int run_startup(StartupOptions& o) {
             g_script_telemetry.orig_block_exec != nullptr ? "on" : "off",
             g_script_telemetry.orig_stmt_exec != nullptr ? "on" : "off",
             g_orig_end_batch != nullptr ? "on" : "off");
+        // Host C runtime functions (`crt_native.h`); memmove is the same function as memcpy.
+        const std::pair<const char*, GuestFn> crt[] = {{"memcpy", &crt_native::memmove_fn},
+                                                       {"memset", &crt_native::memset_fn},
+                                                       {"floorf", &crt_native::floorf_fn},
+                                                       {"ceilf", &crt_native::ceilf_fn}};
+        std::string crt_on;
+        for (const auto& [name, fn] : crt) {
+            for (const PdbSym& sym : g_pdb_syms) {
+                if (sym.name == name && rt.override_function(sym.va, fn) != nullptr) {
+                    crt_on += crt_on.empty() ? name : std::string(" ") + name;
+                    break;
+                }
+            }
+        }
+        out("native C runtime: %s\n", crt_on.empty() ? "none" : crt_on.c_str());
     }
     {
         std::size_t patched_edges = 0;
@@ -1868,6 +1933,8 @@ int run_startup(StartupOptions& o) {
                 const std::uint64_t calls = g_calls.load();
                 std::string latest;
                 for (const std::uint64_t slot : recent_slots()) latest += " " + g_rt->import_name(slot);
+                latest += "; per thread:";
+                for (const std::uint64_t slot : thread_latest_slots()) latest += " " + g_rt->import_name(slot);
                 out("\n[%.0f s] %llu import calls (+%llu), %llu frames presented; latest:%s\n", ms_since(t0) / 1000.0,
                     static_cast<unsigned long long>(calls), static_cast<unsigned long long>(calls - last_calls),
                     static_cast<unsigned long long>(d3d9.frames()), latest.c_str());

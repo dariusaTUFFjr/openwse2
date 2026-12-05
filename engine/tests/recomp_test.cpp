@@ -28,6 +28,7 @@
 #include "wse/platform/mod_controls_detector.h"
 #include "wse/platform/touch_icons.h"
 #include "wse/recomp/combat_haptics.h"
+#include "wse/recomp/crt_native.h"
 #include "wse/recomp/d3d9_capture.h"
 #include "wse/recomp/d3d9_shader.h"
 #include "wse/recomp/fx_effect.h"
@@ -8477,6 +8478,61 @@ int run_recomp_suite(const char* fixture_path) {
             (void)thr_test::call(s, "CloseHandle", {wargs.ev});
             thr.join_all();
         }
+    }
+    // crt_native: host memcpy/memmove/memset/floorf/ceilf return like the x86 functions.
+    {
+        namespace cn = wse::recomp::crt_native;
+        alignas(16) std::uint64_t stack[4] = {0, 0, 0, 0};
+        auto call = [&](GuestFn fn, CpuState& st) {
+            stack[1] = 0x140001234ULL;  // return VA on top of the guest stack
+            st.gpr[4] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&stack[1]));
+            fn(&st);
+            return st.rip == 0x140001234ULL &&
+                   st.gpr[4] == static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&stack[2]));
+        };
+        auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+        char buf[32] = "abcdefghijklmnopqrstuvwxyz";
+        CpuState st{};
+        st.gpr[1] = va(buf + 2);
+        st.gpr[2] = va(buf);
+        st.gpr[8] = 10;
+        expect(call(&cn::memmove_fn, st) && st.gpr[0] == va(buf + 2) &&
+                   std::memcmp(buf, "ababcdefghijmnop", 16) == 0,
+               "crt_native: memmove copies overlapping bytes, returns dst and pops the return VA");
+        st = CpuState{};
+        st.gpr[1] = va(buf);
+        st.gpr[2] = 0x17A;  // only the low byte is the fill value
+        st.gpr[8] = 3;
+        expect(call(&cn::memset_fn, st) && st.gpr[0] == va(buf) && buf[0] == 'z' && buf[2] == 'z' && buf[3] == 'b',
+               "crt_native: memset fills with the low byte of edx and returns dst");
+        auto round_f = [&](GuestFn fn, float in) {
+            CpuState fs{};
+            std::memset(fs.xmm[0], 0x55, 16);
+            std::memcpy(fs.xmm[0], &in, 4);
+            const bool ok = call(fn, fs);
+            float out = 0;
+            std::memcpy(&out, fs.xmm[0], 4);
+            return ok ? out : 12345.0f;
+        };
+        expect(round_f(&cn::floorf_fn, -1.5f) == -2.0f && round_f(&cn::floorf_fn, 2.75f) == 2.0f &&
+                   round_f(&cn::ceilf_fn, -1.5f) == -1.0f && round_f(&cn::ceilf_fn, 2.25f) == 3.0f &&
+                   std::isnan(round_f(&cn::floorf_fn, std::nanf(""))),
+               "crt_native: floorf/ceilf round xmm0's low float and return");
+        const float inf = std::numeric_limits<float>::infinity();
+        expect(std::signbit(round_f(&cn::floorf_fn, -0.0f)) && std::signbit(round_f(&cn::ceilf_fn, -0.5f)) &&
+                   round_f(&cn::ceilf_fn, -0.5f) == 0.0f && round_f(&cn::floorf_fn, -inf) == -inf &&
+                   round_f(&cn::ceilf_fn, inf) == inf && std::isnan(round_f(&cn::ceilf_fn, std::nanf(""))),
+               "crt_native: floorf/ceilf keep -0.0 and infinities");
+        char back[32] = "abcdefghijklmnop";
+        st = CpuState{};
+        st.gpr[1] = va(back);
+        st.gpr[2] = va(back + 2);
+        st.gpr[8] = 10;
+        expect(call(&cn::memmove_fn, st) && st.gpr[0] == va(back) && std::memcmp(back, "cdefghijklklmnop", 16) == 0,
+               "crt_native: memmove copies a backward overlap");
+        st = CpuState{};
+        st.gpr[8] = 0;  // n == 0 with null pointers touches nothing
+        expect(call(&cn::memmove_fn, st) && st.gpr[0] == 0, "crt_native: memmove of 0 bytes returns dst");
     }
     // Runtime::override_function, ScriptTelemetry (trigger_burst + trigger_opcodes), and
     // rglAsyncTaskPool::endBatch host spin-yield replacement.

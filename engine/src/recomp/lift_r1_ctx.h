@@ -126,6 +126,10 @@ public:
     // that keep the convention need not store or load them (`guest_call`, `ret`).
     void flush(std::uint32_t mask, bool arith_flags = true);
     void reload(std::uint32_t mask, bool arith_flags = true);
+    // The registers this function can read or write (`function_register_mask`, same bits as
+    // `mask`). flush()/reload() carry only these: a register the function never names keeps its
+    // value in CpuState the whole time, where callees and the caller read it.
+    std::uint32_t used_regs = 0xFFFFFFFFU;
     // This function keeps the Win64 contract (`ImageInfo::abi_keepers`): its `ret` leaves the
     // arithmetic flags out (its callers do not read them).
     bool abi_keeper = false;
