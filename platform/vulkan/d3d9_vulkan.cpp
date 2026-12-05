@@ -1652,7 +1652,10 @@ struct VulkanD3d9Backend::Impl {
     // display's own orientation, so the compositor does not rotate every frame. A frame that
     // cannot take that pass (a readback, a letterboxed back buffer) turns it off for the session
     // and the swapchain is rebuilt unrotated, as before.
-    bool prerotate_off = false;
+    // Off until it is checked on a device: on the reference phone (OPPO Reno 11, Mali-G68,
+    // 2026-12-05) the picture came out turned and squeezed into a 1080-pixel strip, with garbage
+    // beside it, and no frame failed so the fallback never ran.
+    bool prerotate_off = true;
     std::vector<VkImage> sc_images;
     std::vector<VkImageView> sc_views;
     std::vector<VkFramebuffer> sc_post_fbs;
