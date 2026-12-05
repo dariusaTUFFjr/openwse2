@@ -1134,6 +1134,16 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             }
         }
     }
+    // The script fast path (`script_fast_path.h`): `<work>/script_fast.off` turns it off,
+    // `<work>/script_shadow.enable` runs it in shadow mode (both checked; adb run-as touch).
+    {
+        std::error_code fec;
+        if (fs::exists(work / "script_fast.off", fec)) {
+            o.script_fast = 0;
+        } else if (fs::exists(work / "script_shadow.enable", fec)) {
+            o.script_fast = 2;
+        }
+    }
     if (hud) hud->update("Reading the game…");
     if (!game_install->read_file("mb_warband_wse2_x64.exe", o.exe) ||
         !game_install->read_file("lua5164.dll", o.lua) ||

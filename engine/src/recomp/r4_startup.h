@@ -52,6 +52,9 @@ struct StartupOptions {
     bool reuse = false;              // keep cached batches whatever their key (never their functions)
     bool quiet = false;              // no per-import / per-method first-call lines
     bool strict_tso = false;         // force strict TSO memory ordering (disables R9 relaxation)
+    // Host versions of the most-run mod-script operations (`script_fast_path.h`): 0 off, 1 on,
+    // 2 shadow (both run, the game keeps the translated result, any difference is logged).
+    int script_fast = 1;
     std::string profile_in;          // optional PGO guest-VA profile path (drives hot-5% -O3 / cold-95% -O1)
     std::string profile_out;         // optional PGO sampling output path (1 kHz SIGPROF)
     std::string crash_report_path;   // optional file path for PDB-symbolized fault/signal reports

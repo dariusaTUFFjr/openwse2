@@ -751,6 +751,50 @@ void guest_call(Ctx& c, std::uint64_t ret_va, llvm::BasicBlock* resume, std::uin
     c.B.SetInsertPoint(ok);
 }
 
+// A direct `call __chkstk` (`ImageInfo::chkstk_vas`) when this thread has a TEB, done inline. The
+// x86 helper (MSVC's, 0x14049E2F0 in v1.1.5.6) takes the frame size in rax; when the new stack
+// bottom (call-site rsp - rax, 0 on a borrow) is below the TEB's StackLimit (gs:[0x10]) it writes
+// one zero byte per page, from the page below StackLimit down to the bottom's page; it changes no
+// register but the flags (r10 and r11 are saved and restored). The caller must not read the flags
+// after it (`flags_rewritten_next`). Its memory writes below rsp (the return address, the saved r10/r11) are dead.
+// As a call it stored and reloaded the caller's registers each time: 2026-12-05, Reno 11, sped-up
+// world map: mbStatement::execute, which runs every mod script statement and calls __chkstk for
+// its 0x29570-byte frame, spent over half its own time around that call. A thread without a TEB
+// makes the call as before (`plain_call`).
+template <typename PlainCall>
+void emit_chkstk_inline(Ctx& c, PlainCall&& plain_call) {
+    llvm::Value* teb = c.B.CreateLoad(c.B.getInt64Ty(), c.state_ptr(cpu_offset::teb));
+    llvm::BasicBlock* probe = llvm::BasicBlock::Create(c.C, "chkstk_inline", c.F);
+    llvm::BasicBlock* call = llvm::BasicBlock::Create(c.C, "chkstk_call", c.F);
+    llvm::BasicBlock* page = llvm::BasicBlock::Create(c.C, "chkstk_page", c.F);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(c.C, "chkstk_done", c.F);
+    c.B.CreateCondBr(c.B.CreateICmpNE(teb, c.B.getInt64(0)), probe, call);
+
+    c.B.SetInsertPoint(probe);
+    llvm::Value* rsp = c.gpr64(4);
+    llvm::Value* size = c.gpr64(0);
+    llvm::Value* bottom =
+        c.B.CreateSelect(c.B.CreateICmpULT(rsp, size), c.B.getInt64(0), c.B.CreateSub(rsp, size));
+    llvm::Value* limit = c.load(c.B.CreateAdd(teb, c.B.getInt64(0x10)), 64, r1::Mem::stack);
+    llvm::Value* last = c.B.CreateAnd(bottom, c.B.getInt64(~std::uint64_t{0xFFF}));
+    llvm::BasicBlock* probe_end = c.B.GetInsertBlock();
+    c.B.CreateCondBr(c.B.CreateICmpULT(bottom, limit), page, done);
+
+    c.B.SetInsertPoint(page);
+    llvm::PHINode* at = c.B.CreatePHI(c.B.getInt64Ty(), 2);
+    at->addIncoming(limit, probe_end);
+    llvm::Value* next = c.B.CreateSub(at, c.B.getInt64(0x1000));
+    c.store(next, c.B.getInt8(0), r1::Mem::stack);
+    at->addIncoming(next, page);
+    c.B.CreateCondBr(c.B.CreateICmpNE(next, last), page, done);
+
+    c.B.SetInsertPoint(call);
+    plain_call();
+    c.B.CreateBr(done);
+
+    c.B.SetInsertPoint(done);
+}
+
 llvm::CallInst* call_dispatch(Ctx& c, llvm::Value* target) {
     return c.call_hook(offsetof(RuntimeHooks, dispatch), {target}, {c.B.getInt64Ty()});
 }
@@ -1086,6 +1130,18 @@ bool caller_reads_flags_after(const DFunction& fn, std::uint64_t ret_va) {
         va = d.next();
     }
     return true;
+}
+
+// After `call __chkstk` the caller does `sub rsp, rax`, which sets all six status flags without
+// reading any, so it never sees the helper's flags. `caller_reads_flags_after` stops at the first
+// conditional branch (in `mbStatement::execute`, 22 instructions later) and says yes.
+bool flags_rewritten_next(const DFunction& fn, std::uint64_t ret_va) {
+    const DInsn* d = fn.at(ret_va);
+    if (d == nullptr || d->ins.cpu_flags == nullptr || d->ins.cpu_flags->tested != 0) return false;
+    constexpr std::uint32_t kStatus = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF |
+                                      ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
+    const std::uint32_t set = d->ins.cpu_flags->modified | d->ins.cpu_flags->set_0 | d->ins.cpu_flags->set_1;
+    return (set & kStatus) == kStatus && (d->ins.cpu_flags->undefined & kStatus) == 0;
 }
 
 }  // namespace
@@ -1424,17 +1480,26 @@ bool R1Translator::Impl::lift_body(Impl& impl, const DFunction& fn, llvm::Functi
                     } else {
                         const std::uint32_t save =
                             impl.image.abi_keepers.count(target) != 0 ? c.abi_call_mask : 0xFFFFFFFFU;
-                        guest_call(c, ret_va, resume, save, [&] {
-                            if (impl.functions.count(target) != 0) {
-                                c.B.CreateCall(impl.function(target), {c.state});
-                            } else if (const auto il = impl.inline_leaves.find(target); il != impl.inline_leaves.end()) {
-                                c.B.CreateCall(il->second, {c.state});
-                            } else {
-                                llvm::LoadInst* fp = c.B.CreateLoad(c.ptr(), impl.ext_call_slot_ptr(c.B, target));
-                                fp->setAlignment(llvm::Align(8));
-                                c.B.CreateCall(impl.guest_fn_ty(), fp, {c.state});
-                            }
-                        });
+                        auto plain_call = [&] {
+                            guest_call(c, ret_va, resume, save, [&] {
+                                if (impl.functions.count(target) != 0) {
+                                    c.B.CreateCall(impl.function(target), {c.state});
+                                } else if (const auto il = impl.inline_leaves.find(target);
+                                           il != impl.inline_leaves.end()) {
+                                    c.B.CreateCall(il->second, {c.state});
+                                } else {
+                                    llvm::LoadInst* fp = c.B.CreateLoad(c.ptr(), impl.ext_call_slot_ptr(c.B, target));
+                                    fp->setAlignment(llvm::Align(8));
+                                    c.B.CreateCall(impl.guest_fn_ty(), fp, {c.state});
+                                }
+                            });
+                        };
+                        if (impl.image.chkstk_vas.count(target) != 0 &&
+                            (flags_rewritten_next(fn, ret_va) || !caller_reads_flags_after(fn, ret_va))) {
+                            emit_chkstk_inline(c, plain_call);
+                        } else {
+                            plain_call();
+                        }
                     }
                 } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY && o.mem.base == ZYDIS_REGISTER_RIP &&
                            o.mem.index == ZYDIS_REGISTER_NONE) {

@@ -1196,6 +1196,98 @@ void test_r9_features(const char* dir) {
     }
 }
 
+// `call __chkstk` lifted inline (`ImageInfo::chkstk_vas`, `emit_chkstk_inline`) against the same
+// call to the translated MSVC helper (its bytes from v1.1.5.6): the same pages probed, the same
+// registers after it, with the TEB's StackLimit above the new stack bottom and below it.
+void test_chkstk_inline(const char* dir) {
+    constexpr std::uint64_t kBase = 0x400000ULL;
+    constexpr std::uint64_t kChk = 0x401000ULL, kCaller = 0x401100ULL;
+    std::vector<std::uint8_t> img(0x2000U, 0xCCU);
+    const std::uint8_t chk[] = {
+        0x48, 0x83, 0xEC, 0x10, 0x4C, 0x89, 0x14, 0x24, 0x4C, 0x89, 0x5C, 0x24, 0x08, 0x4D, 0x33, 0xDB,
+        0x4C, 0x8D, 0x54, 0x24, 0x18, 0x4C, 0x2B, 0xD0, 0x4D, 0x0F, 0x42, 0xD3, 0x65, 0x4C, 0x8B, 0x1C,
+        0x25, 0x10, 0x00, 0x00, 0x00, 0x4D, 0x3B, 0xD3, 0x73, 0x16, 0x66, 0x41, 0x81, 0xE2, 0x00, 0xF0,
+        0x4D, 0x8D, 0x9B, 0x00, 0xF0, 0xFF, 0xFF, 0x41, 0xC6, 0x03, 0x00, 0x4D, 0x3B, 0xD3, 0x75, 0xF0,
+        0x4C, 0x8B, 0x14, 0x24, 0x4C, 0x8B, 0x5C, 0x24, 0x08, 0x48, 0x83, 0xC4, 0x10, 0xC3};
+    std::copy(std::begin(chk), std::end(chk), img.begin() + static_cast<std::ptrdiff_t>(kChk - kBase));
+    // mov eax,0x3000; call kChk; sub rsp,rax; test eax,eax; jne +0; add rsp,rax; ret (a flag
+    // test and branch after the frame setup, as in mbStatement::execute)
+    const std::uint8_t caller[] = {0xB8, 0x00, 0x30, 0x00, 0x00, 0xE8, 0xF6, 0xFE, 0xFF, 0xFF, 0x48,
+                                   0x29, 0xC4, 0x85, 0xC0, 0x75, 0x00, 0x48, 0x01, 0xC4, 0xC3};
+    std::copy(std::begin(caller), std::end(caller), img.begin() + static_cast<std::ptrdiff_t>(kCaller - kBase));
+    const ImageView view(img.data(), kBase, img.size(), kBase + 0x1000U, kBase + 0x1200U);
+    const std::set<std::uint64_t> entries{kChk, kCaller};
+    Discoverer disc(view);
+    struct Seen {
+        bool ran = false;
+        std::uint64_t rax = 0, r10 = 0, r11 = 0;
+        std::vector<std::uint8_t> page_bytes;  // the first byte of each 4 KiB page below the limit
+        std::uint8_t saved_r10 = 0;            // the helper's save slot for r10 (rsp - 0x18)
+    };
+    auto run = [&](bool inline_chkstk, bool limit_above_bottom) {
+        Seen seen;
+        ImageInfo info;
+        info.base = kBase;
+        if (inline_chkstk) info.chkstk_vas.insert(kChk);
+        R1Translator tr(info);
+        tr.declare({kChk, kCaller});
+        std::string why;
+        const bool lifted = tr.lift(disc.discover(kChk, entries), &why) && tr.lift(disc.discover(kCaller, entries), &why);
+        std::vector<char> obj;
+        std::string err;
+        if (!lifted || !tr.emit_object(2, obj, nullptr, &err) || obj.empty()) return seen;
+        const std::string tag = std::string(inline_chkstk ? "i" : "c") + (limit_above_bottom ? "a" : "b");
+        const std::string o = std::string(dir) + "/chkstk_" + tag + ".o";
+        const std::string so = std::string(dir) + "/chkstk_" + tag + ".so";
+        std::ofstream(o, std::ios::binary).write(obj.data(), static_cast<std::streamsize>(obj.size()));
+        std::string log;
+        if (!link_shared_object({o}, so, &log)) return seen;
+        void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (h == nullptr) return seen;
+        LoadedCode code;
+        code.adopt_handle(h);
+        Runtime rt;
+        rt.add_table(static_cast<const FnRow*>(code.sym("wse_fn_table")),
+                     static_cast<std::size_t>(*static_cast<const std::uint64_t*>(code.sym("wse_fn_table_count"))));
+        GuestStack stack;
+        CpuState s;
+        stack.prepare(s);
+        const std::uint64_t rsp = s.gpr[4];
+        // StackLimit: one page below rsp's page (above the new bottom, rsp - 8 - 0x3000), or far
+        // below it (no page to probe).
+        const std::uint64_t limit = (rsp & ~std::uint64_t{0xFFF}) - (limit_above_bottom ? 0x1000U : 0x8000U);
+        alignas(16) std::uint64_t teb[8] = {};
+        teb[2] = limit;
+        s.teb = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(teb));
+        auto* const low = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(rsp - 0x6000U));
+        std::memset(low, 0xAA, 0x6000U);
+        s.gpr[10] = 0x1010;
+        s.gpr[11] = 0x1111;
+        seen.ran = rt.run(s, kCaller);
+        seen.rax = s.gpr[0];
+        seen.r10 = s.gpr[10];
+        seen.r11 = s.gpr[11];
+        seen.saved_r10 = *reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(rsp - 0x18U));
+        for (std::uint64_t a = (rsp & ~std::uint64_t{0xFFF}) - 0x5000U; a < (rsp & ~std::uint64_t{0xFFF}); a += 0x1000U) {
+            seen.page_bytes.push_back(*reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(a)));
+            seen.page_bytes.push_back(*reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(a + 1U)));
+        }
+        return seen;
+    };
+    for (int above = 0; above < 2; ++above) {
+        const Seen call = run(false, above == 1);
+        const Seen inl = run(true, above == 1);
+        bool probed = false;
+        for (std::size_t i = 0; i < call.page_bytes.size(); i += 2) probed = probed || call.page_bytes[i] == 0;
+        expect(call.ran && inl.ran && call.rax == 0x3000U && inl.rax == 0x3000U && call.r10 == 0x1010U &&
+                   inl.r10 == 0x1010U && call.r11 == 0x1111U && inl.r11 == 0x1111U &&
+                   call.page_bytes == inl.page_bytes && probed == (above == 1) && call.saved_r10 == 0x10U &&
+                   inl.saved_r10 == 0xAAU,
+               above == 1 ? "chkstk inline: probes the same pages as the translated helper, registers kept"
+                          : "chkstk inline: probes nothing when StackLimit is below the new bottom, as the helper");
+    }
+}
+
 // B1 (`abi_contract.h`): which functions keep the Win64 contract for nonvolatile registers, and
 // what a call to one of them stores and reloads (`ImageInfo::abi_keepers`, `guest_call`).
 void test_abi_contract(const char* dir) {
@@ -1409,6 +1501,7 @@ int main(int argc, char** argv) {
     test_cross_batch_direct_calls(dir);
     test_r9_features(dir);
     test_abi_contract(dir);
+    test_chkstk_inline(dir);
     if (corpus != nullptr) {
         test_corpus(corpus);
     } else {

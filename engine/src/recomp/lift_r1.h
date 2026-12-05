@@ -59,6 +59,10 @@ struct ImageInfo {
     // Frame registers named by `.pdata` unwind info (function entry -> GPR index), kept stored at
     // such calls so an unwind can find the frame.
     std::map<std::uint64_t, int> frame_regs;
+    // The stack-probe helper (`__chkstk` / `_alloca_probe`, found by PDB name): a direct call to it
+    // is lifted inline (`lift_r1.cpp`, `emit_chkstk_inline`), without storing and reloading the
+    // caller's registers around a call.
+    std::set<std::uint64_t> chkstk_vas;
 };
 
 struct LiftReport {

@@ -44,6 +44,7 @@
 #include "wse/platform/vfs.h"
 #include "wse/recomp/batch_budget.h"
 #include "wse/recomp/crt_native.h"
+#include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/pdb_reader.h"
 #include "wse/recomp/pe_image.h"
@@ -861,6 +862,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             if (fr >= 0) info.frame_regs[e] = fr;
         }
         info.abi_keepers = abi::keepers(facts);
+        info.chkstk_vas = chkstk;
         out("%s: %zu of %zu functions keep the nonvolatile register contract (%.1f s)\n", m.tag.c_str(),
             info.abi_keepers.size(), all.size(), ms_since(ta) / 1000.0);
     }
@@ -1035,6 +1037,8 @@ GuestFn g_orig_end_batch = nullptr;
 void hook_trigger_mgr_execute(CpuState* s) { g_script_telemetry.on_trigger_manager_execute(s); }
 void hook_block_execute(CpuState* s) { g_script_telemetry.on_block_execute(s); }
 void hook_stmt_execute(CpuState* s) { g_script_telemetry.on_statement_execute(s); }
+script_fast::ScriptFastPath g_script_fast;
+void fast_stmt_execute(CpuState* s) { g_script_fast.execute(s); }
 void hook_end_batch(CpuState* s) {
     if (g_rt != nullptr && g_end_batch_kern != nullptr && g_task_pool_va != 0) {
         run_async_task_pool_end_batch(*s, *g_rt, *g_end_batch_kern, g_task_pool_va);
@@ -1514,6 +1518,26 @@ int run_startup(StartupOptions& o) {
         }
         if (stmt_exec_va != 0) {
             g_script_telemetry.orig_stmt_exec = rt.override_function(stmt_exec_va, &hook_stmt_execute);
+            // The script fast path sits under the telemetry hook (its timings include it).
+            const char* fast_state = "off";
+            if (o.script_fast != 0 && g_script_telemetry.orig_stmt_exec != nullptr) {
+                const auto pdb_va = [](const char* name) -> std::uint64_t {
+                    for (const PdbSym& sym : g_pdb_syms) {
+                        if (sym.name == name) return sym.va;
+                    }
+                    return 0;
+                };
+                if (g_script_fast.matches_build(pdb_va, exe.img.image_base)) {
+                    g_script_fast.mode = o.script_fast == 2 ? script_fast::Mode::shadow : script_fast::Mode::native;
+                    g_script_fast.orig = g_script_telemetry.orig_stmt_exec;
+                    g_script_fast.log_fn = [](const std::string& line) { out("%s", line.c_str()); };
+                    g_script_telemetry.orig_stmt_exec = &fast_stmt_execute;
+                    fast_state = o.script_fast == 2 ? "shadow" : "on";
+                } else {
+                    fast_state = "off (different game build)";
+                }
+            }
+            out("script fast path: %s\n", fast_state);
         }
         if (end_batch_va != 0 && task_pool_va != 0) {
             g_task_pool_va = task_pool_va;

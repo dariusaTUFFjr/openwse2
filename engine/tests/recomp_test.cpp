@@ -40,6 +40,7 @@
 #include "wse/recomp/r2_rig.h"
 #include "wse/recomp/runtime.h"
 #include "wse/recomp/script_telemetry.h"
+#include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/scripted_input.h"
 #include "wse/recomp/session_replay.h"
 #include "wse/recomp/shim_advapi.h"
@@ -8533,6 +8534,218 @@ int run_recomp_suite(const char* fixture_path) {
         st = CpuState{};
         st.gpr[8] = 0;  // n == 0 with null pointers touches nothing
         expect(call(&cn::memmove_fn, st) && st.gpr[0] == 0, "crt_native: memmove of 0 bytes returns dst");
+    }
+    // script_fast_path: the host script operations against a synthetic game (heap memory laid out
+    // like v1.1.5.6's: globals, g_basicGame, a mission with agents, a game with a party table).
+    // The equivalence with the real handlers is the phone's shadow mode; this checks the reading
+    // of the statement, the operations, the epilogue and every fall-back.
+    {
+        namespace sf = wse::recomp::script_fast;
+        auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+        auto put32 = [](std::uint64_t a, std::int32_t v) { std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(a)), &v, 4); };
+        auto put64 = [](std::uint64_t a, std::uint64_t v) { std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(a)), &v, 8); };
+        auto get64 = [](std::uint64_t a) { std::int64_t v; std::memcpy(&v, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(a)), 8); return v; };
+        auto get32 = [](std::uint64_t a) { std::int32_t v; std::memcpy(&v, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(a)), 4); return v; };
+
+        std::vector<std::uint64_t> globals_mem(0x2000 / 8, 0);         // the globals block
+        std::vector<std::uint64_t> basic_mem((0x670 + 128 * 64) / 8, 0);  // g_basicGame
+        std::vector<std::int32_t> override_tbl((0xA0 + 4 * 3000) / 4, -2);
+        std::vector<std::uint64_t> mission_mem(0xA000 / 8, 0);
+        std::vector<std::uint8_t> agents(16U * 0x9620U, 0);
+        std::vector<std::uint64_t> game_mem(0x14000 / 8, 0);
+        std::vector<std::uint8_t> parties(16U * 0x5810U, 0);
+        std::vector<std::int64_t> gvars = {10, 20, 30};
+        std::vector<std::int64_t> agent_slots(16, 0);
+        agent_slots[7] = 444;
+        std::vector<std::int64_t> party_slots(64, 0);
+        party_slots[3] = 55;
+        std::array<float, 16> identity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
+        std::array<std::uint8_t, 64> entity_frame{};
+        for (std::size_t i = 0; i < entity_frame.size(); ++i) entity_frame[i] = static_cast<std::uint8_t>(i + 1);
+        std::vector<std::uint8_t> entity(0x60 + 64, 0);
+        std::memcpy(entity.data() + 0x60, entity_frame.data(), 64);
+
+        sf::ScriptFastPath fp;
+        const std::uint64_t g = va(globals_mem.data());
+        fp.layout.skip_statement = g + 0x10;
+        fp.layout.script_error = g + 0x20;
+        fp.layout.game = g + 0x30;
+        fp.layout.mission = g + 0x38;
+        fp.layout.identity_rows = va(identity.data());
+        fp.layout.basic_game = va(basic_mem.data());
+        fp.layout.op_override_table = va(override_tbl.data());
+        put64(fp.layout.globals_vec(), va(gvars.data()));
+        put64(fp.layout.globals_vec() + 8, va(gvars.data() + gvars.size()));
+
+        // Mission: 8 agents; agent 3 alive, human, team 9 (clamped to 7), slot 7 = 444, no entity,
+        // origin (1.5, 2.5, 3.5); agent 4 has an entity; agent 5 is a free slot. Teams 2 and 5 are
+        // enemies.
+        const std::uint64_t m = va(mission_mem.data());
+        const std::uint64_t agent_chunks[1] = {va(agents.data())};
+        put64(g + 0x38, m);
+        put32(m + 0xC, 8);
+        put64(m + 0x28, va(agent_chunks));
+        put32(m + 0x98DC + 4 * (2 * 16 + 5), -1);
+        auto agent_at = [&](int id) { return va(agents.data()) + static_cast<std::uint64_t>(id) * 0x9620U; };
+        for (int id : {3, 4}) {
+            const std::uint64_t a = agent_at(id);
+            put32(a + 8, 1);
+            put32(a + 0x30, 1);
+            put32(a + 0x28, 0);
+            put32(a + 0x9F8, 9);
+            put64(a + 0xF8, va(agent_slots.data()));
+            put64(a + 0x100, va(agent_slots.data() + agent_slots.size()));
+            const float origin[4] = {1.5f, 2.5f, 3.5f, 0.0f};
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(a + 0x3C)), origin, 16);
+        }
+        put64(agent_at(4) + 0xAB0, va(entity.data()));
+
+        // Game: parties 5 (direct slot) and 0x2717 + 3 (found by probing) at raw indexes 2 and 17.
+        const std::uint64_t gm = va(game_mem.data());
+        const std::uint64_t hv = gm + 0x4F8;
+        const std::uint64_t party_chunks[2] = {va(parties.data()), va(parties.data())};
+        put64(g + 0x30, gm);
+        put32(hv + 0x138F0, 0x2717 + 10);
+        put64(hv + 0x138D8, va(party_chunks));
+        put32(hv + 8 * 5, 5);
+        put32(hv + 8 * 5 + 4, 2);
+        put32(hv + 8 * 3, 3);  // slot 3 holds id 3: id 0x2717 + 3 probes on
+        put32(hv + 8 * (3 + 0x4F), 0x2717 + 3);
+        put32(hv + 8 * (3 + 0x4F) + 4, 17);
+        for (int raw : {2, 1}) {  // raw 17 is chunk 1, index 1 (the same block)
+            const std::uint64_t pa = va(parties.data()) + static_cast<std::uint64_t>(raw) * 0x5810U;
+            put32(pa + 8, 1);
+            put64(pa + 0x52D0, va(party_slots.data()));
+            put64(pa + 0x52D8, va(party_slots.data() + party_slots.size()));
+        }
+
+        static int orig_calls = 0;
+        static std::uint64_t orig_rax = 0;
+        static std::int64_t orig_dest_value = 0;
+        static std::uint64_t orig_dest_va = 0;
+        orig_calls = 0;
+        fp.orig = [](CpuState* st) {
+            ++orig_calls;
+            if (orig_dest_va != 0) std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(orig_dest_va)), &orig_dest_value, 8);
+            wse::recomp::win64_return(*st, orig_rax);
+        };
+        std::string fast_log;
+        fp.log_fn = [&](const std::string& line) { fast_log += line; };
+        fp.mode = sf::Mode::native;
+
+        std::int64_t locals[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        alignas(16) std::uint64_t stack[4] = {0, 0, 0, 0};
+        struct Out {
+            bool returned;
+            std::uint64_t rax;
+            int orig;
+        };
+        auto exec = [&](std::uint32_t word, std::vector<std::uint64_t> ops, std::uint64_t r9 = 0) {
+            std::vector<std::uint64_t> stmt(1 + ops.size() + 1, 0);
+            const std::uint32_t count = static_cast<std::uint32_t>(ops.size());
+            stmt[0] = word | (static_cast<std::uint64_t>(count) << 32);
+            for (std::size_t i = 0; i < ops.size(); ++i) stmt[1 + i] = ops[i];
+            CpuState st{};
+            stack[1] = 0x140001234ULL;
+            st.gpr[4] = va(&stack[1]);
+            st.gpr[1] = va(stmt.data());
+            st.gpr[2] = va(locals);
+            st.gpr[9] = r9;
+            const int before = orig_calls;
+            fp.execute(&st);
+            return Out{st.rip == 0x140001234ULL && st.gpr[4] == va(&stack[2]), st.gpr[0], orig_calls - before};
+        };
+        auto res = [&](std::uint32_t word, std::vector<std::uint64_t> ops) {
+            const Out o = exec(word, std::move(ops));
+            return o.returned && o.orig == 0 ? static_cast<int>(o.rax) : -1;
+        };
+        constexpr std::uint64_t kReg = 1ULL << 56, kGlobal = 2ULL << 56, kLocal = 17ULL << 56;
+        constexpr std::uint32_t kNeg = 0x80000000U, kOrNext = 0x40000000U;
+        auto skip = [&] { return get32(fp.layout.skip_statement); };
+
+        put64(fp.layout.registers() + 8 * 4, 7);
+        locals[2] = 7;
+        put32(fp.layout.script_error, 1);
+        expect(res(31, {5, 5}) == 1 && res(31, {5, 6}) == 0 && res(31 | kNeg, {5, 5}) == 0 &&
+                   res(31, {kReg | 4, kLocal | 2}) == 1 && res(30, {kReg | 4, 8}) == 0 && res(30, {8, kReg | 4}) == 1 &&
+                   res(30, {static_cast<std::uint64_t>(-3), 0}) == 0 && get32(fp.layout.script_error) == 0,
+               "script fast path: eq/ge on constants, registers, locals and negatives; clears the script error");
+        expect(res(31, {kGlobal | 1, 20}) == 1 && res(31, {kGlobal | 3, 0}) == 1 && res(31, {(5ULL << 56) | 9, 9}) == 1 &&
+                   res(31, {5}) == 0 && res(31, {}) == 1,
+               "script fast path: global variables (0 outside), other tags as values, missing operands are 0");
+        expect(res(31 | kOrNext, {1, 1}) == 1 && skip() == 1, "script fast path: this_or_next true sets g_skipStatement");
+        put32(fp.layout.skip_statement, 0);
+        expect(res(31 | kOrNext, {1, 2}) == 1 && skip() == 0, "script fast path: this_or_next false continues, no skip");
+        put32(fp.layout.skip_statement, 1);
+        orig_rax = 1;
+        const Out skipped = exec(31, {1, 2});
+        put32(fp.layout.skip_statement, 0);
+        override_tbl[(0xA0 + 4 * 31) / 4] = 3;
+        const Out claimed = exec(31, {1, 2});
+        const Out forced = exec(31, {1, 2}, 1);
+        override_tbl[(0xA0 + 4 * 31) / 4] = -2;
+        expect(skipped.orig == 1 && claimed.orig == 1 && forced.orig == 0 && forced.rax == 0 && exec(32, {1}).orig == 1,
+               "script fast path: skipping, a Lua override (unless r9b), and other opcodes go to the game");
+
+        expect(res(541, {5, 3, 55}) == 1 && res(541, {5, 4, 55}) == 0 && res(541, {0x2717 + 3, 3, 55}) == 1 &&
+                   res(541, {5, 0x100000, 0}) == 0 && res(541, {5, 999, 0}) == 1 && exec(541, {6, 3, 55}).orig == 1 &&
+                   exec(541, {0x2717 + 20, 3, 55}).orig == 1,
+               "script fast path: party_slot_eq finds parties directly and by probing; bad parties go to the game");
+        expect(res(545, {3, 7, 444}) == 1 && res(545, {3, static_cast<std::uint64_t>(-1), 0}) == 0 &&
+                   res(1702, {3}) == 1 && res(1704, {3}) == 1 && exec(1702, {5}).orig == 1 && exec(1702, {8}).orig == 1 &&
+                   res(1788, {2, 5}) == 1 && res(1788, {5, 2}) == 0 && res(1788, {9, 0}) == 1,
+               "script fast path: agent_slot_eq, agent_is_alive/human, teams_are_enemies (true outside 0-7)");
+        Out o = exec(525, {kReg | 6, 3, 7});
+        const bool got_slot = o.orig == 0 && o.rax == 1 && get64(fp.layout.registers() + 8 * 6) == 444;
+        o = exec(1770, {kLocal | 5, 3});
+        const bool got_team = o.orig == 0 && locals[5] == 7;
+        expect(got_slot && got_team && exec(525, {kReg | 6, 3, 0x100000}).orig == 1 && exec(525, {kGlobal | 1, 3, 7}).orig == 1 &&
+                   exec(1770, {kReg | 6, 5}).orig == 1,
+               "script fast path: agent_get_slot/agent_get_team write registers and locals; bad slots, globals, free agents go to the game");
+
+        auto pos = [&](int i) { return fp.layout.positions() + 64ULL * static_cast<unsigned>(i); };
+        o = exec(1710, {1, 3});
+        std::array<std::uint8_t, 64> want{};
+        std::memcpy(want.data(), identity.data(), 48);
+        std::memcpy(want.data() + 48, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(agent_at(3) + 0x3C)), 16);
+        const bool pos_plain = o.orig == 0 && std::memcmp(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pos(1))), want.data(), 64) == 0;
+        o = exec(1710, {2, 4});
+        const bool pos_entity = o.orig == 0 && std::memcmp(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pos(2))), entity_frame.data(), 64) == 0;
+        expect(pos_plain && pos_entity && exec(1710, {128, 3}).orig == 1,
+               "script fast path: agent_get_position copies the entity frame, or identity + the agent's origin");
+        const float p3[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        const float p4[4] = {3.0f, 4.0f, 0.0f, 0.0f};
+        std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pos(3) + 48)), p3, 16);
+        std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pos(4) + 48)), p4, 16);
+        o = exec(710, {kReg | 9, 3, 4});
+        const bool dist = o.orig == 0 && get64(fp.layout.registers() + 8 * 9) == 500;
+        const float pn[4] = {std::nanf(""), 0.0f, 0.0f, 0.0f};
+        std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pos(5) + 48)), pn, 16);
+        o = exec(710, {kReg | 9, 3, 5});
+        expect(dist && o.orig == 0 && get64(fp.layout.registers() + 8 * 9) == std::numeric_limits<std::int64_t>::min() &&
+                   exec(710, {kReg | 9, 3, 200}).orig == 1,
+               "script fast path: get_distance_between_positions in cm, NaN as cvttss2si, bad positions to the game");
+
+        // Shadow: the game's result decides; a difference turns that operation off.
+        fp.mode = sf::Mode::shadow;
+        orig_rax = 1;
+        orig_dest_va = 0;
+        const Out same = exec(31, {4, 4});
+        orig_rax = 0;
+        const Out differs = exec(31, {4, 4});
+        const Out after = exec(31, {4, 4});
+        orig_dest_va = fp.layout.registers() + 8 * 6;
+        orig_dest_value = 444;
+        orig_rax = 1;
+        const Out slot_same = exec(525, {kReg | 6, 3, 7});
+        orig_dest_va = 0;
+        expect(same.orig == 1 && same.rax == 1 && differs.orig == 1 && differs.rax == 0 && after.orig == 1 &&
+                   slot_same.orig == 1 && fp.shadow_checked() == 3 && fp.shadow_differed() == 1 &&
+                   fast_log.find("op31 eq differs") != std::string::npos,
+               "script fast path: shadow mode keeps the game's result and switches a differing operation off");
+        fp.mode = sf::Mode::native;
+        expect(exec(31, {4, 4}).orig == 1 && res(30, {4, 4}) == 1,
+               "script fast path: an operation switched off stays with the game; the others stay on");
     }
     // Runtime::override_function, ScriptTelemetry (trigger_burst + trigger_opcodes), and
     // rglAsyncTaskPool::endBatch host spin-yield replacement.
