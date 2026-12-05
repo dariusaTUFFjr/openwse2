@@ -2,9 +2,9 @@
 // translated ones with `Runtime::override_function` (callers in other batches and indirect calls).
 //
 // Measured on the reference phone (OPPO Reno 11, Mali-G68, Chronotest battle, 2026-12-05):
-//   - memcpy/memmove (one MSVC function) took 27% of the render thread. It holds two
-//     `lock or byte ptr [rsp], 0` fences (0x140495B4A, 0x140495CDA, its non-temporal path), so
-//     the whole function keeps x86 store order: an STLR or a DMB on every 8 bytes copied.
+//   - memcpy/memmove (one MSVC function) took 27% of the render thread. Its non-temporal path
+//     holds two `lock or byte ptr [rsp], 0` fences, so the whole function keeps x86 store
+//     order: an STLR or a DMB on every 8 bytes copied.
 //   - floorf took 2% of the game thread. Its rarely taken error call makes it a CpuState-passing
 //     function, so every call loaded and stored the whole register file.
 // Each does what the x86 function returns, by the Win64 convention (rcx rdx r8 in, rax or xmm0
