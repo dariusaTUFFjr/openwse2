@@ -356,6 +356,7 @@ private:
         dx("D3DXCreateEffectFromFileA", [this](CpuState& s) {
             if (win64_arg(s, 7) != 0) put<std::uint64_t>(win64_arg(s, 7), 0);
             if (win64_arg(s, 6) == 0) return win64_return(s, kD3dErrInvalidCall);
+            put<std::uint64_t>(win64_arg(s, 6), 0);
             std::shared_ptr<EffectState> st;
             std::vector<std::uint8_t> bytes;
             const std::string file = win64_arg(s, 1) != 0 ? crt_detail::guest_string(win64_arg(s, 1)) : std::string();
@@ -379,6 +380,7 @@ private:
                     }
                     bytes = std::move(compiled);
                     std::memcpy(&tag, bytes.data(), 4);
+                    if (tag != fx::kFx20Tag) return win64_return(s, kD3dxErrInvalidData);
                 }
                 if (tag == fx::kFx20Tag) {
                     st = std::make_shared<EffectState>();
@@ -870,6 +872,7 @@ private:
         std::string name = file;
         if (const auto cut = name.find_last_of("\\/"); cut != std::string::npos) name.erase(0, cut + 1);
         const std::lock_guard<std::mutex> lock(fx_note_m_);
+        if (fx_noted_.size() >= kFxNotes) return;
         tex_names_[id] = std::move(name);
     }
     void note_fx_pass(const EffectState& fx, const D3d9DrawState& draw) {
@@ -892,6 +895,7 @@ private:
                 line += " s" + std::to_string(i) + "=" + (it != tex_names_.end() ? it->second : "(" + size_of(t) + ")");
             }
             line += "\n";
+            if (fx_noted_.size() >= kFxNotes) tex_names_.clear();
         }
         on_fx_note(line);
     }
@@ -1063,20 +1067,21 @@ private:
         }
     }
     // Vertices (or indices) a primitive count of `type` takes: list, strip and fan.
-    static std::uint32_t prim_vertices(std::uint32_t type, std::uint32_t count) {
+    static std::uint64_t prim_vertices(std::uint32_t type, std::uint32_t count) {
+        const std::uint64_t n = count;
         switch (type) {
-        case 1: return count;                         // D3DPT_POINTLIST
-        case 2: return count * 2U;                    // D3DPT_LINELIST
-        case 3: return count == 0U ? 0U : count + 1U;  // D3DPT_LINESTRIP
-        case 4: return count * 3U;                    // D3DPT_TRIANGLELIST
-        case 5: case 6: return count == 0U ? 0U : count + 2U;  // TRIANGLESTRIP, TRIANGLEFAN
-        default: return 0U;
+        case 1: return n;                               // D3DPT_POINTLIST
+        case 2: return n * 2ULL;                        // D3DPT_LINELIST
+        case 3: return n == 0U ? 0ULL : n + 1ULL;       // D3DPT_LINESTRIP
+        case 4: return n * 3ULL;                        // D3DPT_TRIANGLELIST
+        case 5: case 6: return n == 0U ? 0ULL : n + 2ULL;  // TRIANGLESTRIP, TRIANGLEFAN
+        default: return 0ULL;
         }
     }
     static constexpr std::uint64_t kMaxUpBytes = 16U << 20U;  // more than any real call
     // Copies `n` bytes of the game's at `src` into the DrawPrimitiveUP vertex (or index) buffer,
     // made larger when needed; DISCARD, as draws queued earlier still read the last call's.
-    bool up_upload(bool index, std::uint64_t src, std::uint32_t n, std::uint32_t idx_fmt) {
+    void up_upload(bool index, std::uint64_t src, std::uint32_t n, std::uint32_t idx_fmt) {
         std::uint32_t& size = index ? up_index_size_ : up_vertex_size_;
         const std::uint64_t id = index ? kUpIndices : kUpVertices;
         if (size < n || (index && up_index_fmt_ != idx_fmt)) {
@@ -1088,7 +1093,6 @@ private:
         backend->update_buffer(
             id, 0U, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(src)), n),
             0x2000U);  // D3DLOCK_DISCARD
-        return true;
     }
     // After a ...UP draw stream 0 (and the indices) are unset, as D3D9 does.
     static void up_unbind(DeviceState& st, bool indices) {
@@ -1364,8 +1368,9 @@ private:
                     bool sweep_now = false;
                     if (left == 0 && freeable(o)) {
                         const std::lock_guard<std::mutex> lock(m_);
-                        released_.insert(self);
-                        sweep_now = released_.size() >= kSweepReleasedAt && present_thread_ == std::this_thread::get_id();
+                        if (released_.insert(self).second) ++released_since_sweep_;
+                        sweep_now = released_since_sweep_ >= kSweepReleasedAt &&
+                                    present_thread_ == std::this_thread::get_id();
                     }
                     // A reload with no Present between (WSE2 reloads every texture when a graphics
                     // setting changes) would otherwise keep the old set alive next to the new one.
@@ -1436,7 +1441,7 @@ private:
         const std::lock_guard<std::mutex> lock(m_);
         for (const auto& [addr, o] : objs_) {
             (void)addr;
-            if (o->fx) for (std::uint64_t t : o->fx->textures) b.insert(t);
+            if (o->fx && o->refs > 0) for (std::uint64_t t : o->fx->textures) b.insert(t);
         }
         b.erase(0);
         return b;
@@ -1445,6 +1450,7 @@ private:
         std::vector<std::uint64_t> cands;
         {
             const std::lock_guard<std::mutex> lock(m_);
+            released_since_sweep_ = 0;
             cands.assign(released_.begin(), released_.end());
         }
         if (cands.empty()) return;
@@ -1475,11 +1481,17 @@ private:
             else if (o.kind == Kind::surface) backend->destroy_surface(addr);
             else backend->destroy_texture(addr);
         }
-        const std::lock_guard<std::mutex> lock(m_);
-        for (auto& m : o.memory) std::vector<std::uint8_t>().swap(m);
-        capture_.shadow.erase(addr);
-        capture_.locks.erase(addr);
-        ++freed_;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            for (auto& m : o.memory) std::vector<std::uint8_t>().swap(m);
+            capture_.shadow.erase(addr);
+            capture_.locks.erase(addr);
+            ++freed_;
+        }
+        if (on_fx_note) {
+            const std::lock_guard<std::mutex> lock(fx_note_m_);
+            tex_names_.erase(addr);
+        }
     }
 
     DeviceState* dev(std::uint64_t addr) {
@@ -1624,6 +1636,7 @@ private:
     };
     ObjIndex index_;
     std::set<std::uint64_t> released_;  // count reached zero; freed at the next Present when unused
+    std::size_t released_since_sweep_ = 0;  // new releases since last sweep (avoids rescanning pinned objects)
     // The thread that presents (it owns the device state `sweep_released` reads); guarded by `m_`.
     std::thread::id present_thread_{};
     std::uint64_t freed_ = 0;
@@ -1753,6 +1766,10 @@ inline void D3d9::build_vtables() {
              st->present.assign(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(pp)),
                                 reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(pp)) + 64);
              reset_buffers(d, *st);
+             {
+                 const std::lock_guard<std::mutex> lock(m_);
+                 if (present_thread_ == std::thread::id{}) present_thread_ = std::this_thread::get_id();
+             }
              put<std::uint64_t>(out, d);
              ret(s, 0);
          }},
@@ -1923,11 +1940,11 @@ inline void D3d9::build_vtables() {
          }},
         {"GetFrontBufferData", [ret](CpuState& s, Obj&, std::uint64_t) { ret(s, 0); }},
         // StretchRect(src, pSrcRect, dst, pDstRect, filter): WSE2 resolves its multisampled scene with it.
-        {"StretchRect", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
+        {"StretchRect", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
              std::uint64_t src = win64_arg(s, 1), dst = win64_arg(s, 3);
              if (obj(src) == nullptr || obj(dst) == nullptr) return ret(s, kD3dErrInvalidCall);
              // The backend's backbuffer is target 0 (as SetRenderTarget gives it).
-             const std::uint64_t bb = dev(self)->backbuffer;
+             const std::uint64_t bb = o.dev_state->backbuffer;
              if (src == bb) src = 0;
              if (dst == bb) dst = 0;
              if (backend != nullptr) {
@@ -2295,9 +2312,11 @@ inline void D3d9::build_vtables() {
              const auto count = static_cast<std::uint32_t>(win64_arg(s, 2));
              const auto stride = static_cast<std::uint32_t>(win64_arg(s, 4));
              const std::uint64_t data = win64_arg(s, 3);
-             const std::uint64_t vbytes = std::uint64_t{prim_vertices(type, count)} * stride;
+             const std::uint64_t verts = prim_vertices(type, count);
+             const std::uint64_t vbytes = verts <= kMaxUpBytes ? verts * stride : kMaxUpBytes + 1ULL;
              if (data == 0U || vbytes == 0U || vbytes > kMaxUpBytes) return ret(s, kD3dErrInvalidCall);
-             if (backend != nullptr && up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U)) {
+             if (backend != nullptr) {
+                 up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U);
                  DeviceState& st = *o.dev_state;
                  apply_sb_op(st, SbOp{SbOpKind::stream, 0U, 0U, stride, kUpVertices});
                  backend->draw_primitive(st.draw, type, 0U, count);
@@ -2316,14 +2335,17 @@ inline void D3d9::build_vtables() {
              const auto idx_fmt = static_cast<std::uint32_t>(win64_arg(s, 6));
              const std::uint64_t data = win64_arg(s, 7);
              const auto stride = static_cast<std::uint32_t>(win64_arg(s, 8));
-             const std::uint64_t vbytes = (std::uint64_t{min_v} + num_v) * stride;
-             const std::uint64_t ibytes = std::uint64_t{prim_vertices(type, count)} * (idx_fmt == 102U ? 4U : 2U);
-             if (data == 0U || idx == 0U || vbytes == 0U || ibytes == 0U || vbytes > kMaxUpBytes || ibytes > kMaxUpBytes ||
-                 (idx_fmt != 101U && idx_fmt != 102U)) {
+             const std::uint64_t nverts = std::uint64_t{min_v} + num_v;
+             const std::uint64_t vbytes = nverts <= kMaxUpBytes ? nverts * stride : kMaxUpBytes + 1ULL;
+             const std::uint64_t nidx = prim_vertices(type, count);
+             const std::uint64_t ibytes = nidx <= kMaxUpBytes ? nidx * (idx_fmt == 102U ? 4ULL : 2ULL) : kMaxUpBytes + 1ULL;
+             if (data == 0U || idx == 0U || num_v == 0U || vbytes == 0U || ibytes == 0U || vbytes > kMaxUpBytes ||
+                 ibytes > kMaxUpBytes || (idx_fmt != 101U && idx_fmt != 102U)) {
                  return ret(s, kD3dErrInvalidCall);
              }
-             if (backend != nullptr && up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U) &&
-                 up_upload(true, idx, static_cast<std::uint32_t>(ibytes), idx_fmt)) {
+             if (backend != nullptr) {
+                 up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U);
+                 up_upload(true, idx, static_cast<std::uint32_t>(ibytes), idx_fmt);
                  DeviceState& st = *o.dev_state;
                  apply_sb_op(st, SbOp{SbOpKind::stream, 0U, 0U, stride, kUpVertices});
                  apply_sb_op(st, SbOp{SbOpKind::indices, 0U, 0U, 0U, kUpIndices});
@@ -2571,8 +2593,9 @@ inline void D3d9::build_vtables() {
                  // sent once on the last Unlock; a direct map is finished first, then locked anew.
                  std::uint32_t outer_depth = 0U;
                  if (o.locked) {
-                     std::vector<std::uint8_t>* cur = o.lock_direct ? nullptr : bytes(o, 0);
-                     if (cur != nullptr && off < cur->size()) {
+                     if (!o.lock_direct) {
+                         std::vector<std::uint8_t>* cur = bytes(o, 0);
+                         if (cur == nullptr || (off >= cur->size() && !cur->empty())) return ret(s, kD3dErrInvalidCall);
                          const std::size_t total = cur->size();
                          const std::size_t end1 = (o.lock_size == 0U) ? total : std::min<std::size_t>(total, std::size_t{o.lock_offset} + o.lock_size);
                          const std::size_t end2 = (sz == 0U) ? total : std::min<std::size_t>(total, std::size_t{off} + sz);
@@ -2584,6 +2607,7 @@ inline void D3d9::build_vtables() {
                          crt_detail::put<std::uint64_t>(win64_arg(s, 3), static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(cur->data() + off)));
                          return ret(s, 0);
                      }
+                     if (o.desc.size > 0U && off >= o.desc.size) return ret(s, kD3dErrInvalidCall);
                      outer_depth = o.lock_depth;
                      finish_buffer_lock(o, self);
                  }

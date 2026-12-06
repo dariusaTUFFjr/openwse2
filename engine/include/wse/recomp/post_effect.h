@@ -64,11 +64,12 @@ inline constexpr std::uint64_t kFnvBasis = 14695981039346656037ULL;
 namespace detail {
 inline void add_source(const ReadFn& read, const std::string& dir, const std::string& name,
                        std::set<std::string>& seen, std::uint64_t& h) {
-    std::vector<std::uint8_t> bytes;
-    if (!read(dir + name, bytes)) return;
     std::string low = name;
     for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (!seen.insert(low).second) return;
+    if (seen.count(low) != 0U) return;
+    std::vector<std::uint8_t> bytes;
+    if (!read(dir + name, bytes)) return;
+    seen.insert(std::move(low));
     h = fnv1a(h, bytes.data(), bytes.size());
     for (const std::string& inc : includes(bytes)) add_source(read, dir, inc, seen, h);
 }
@@ -103,7 +104,8 @@ inline void add_source(const ReadFn& read, const std::string& dir, const std::st
     const std::size_t at = text.find(after);
     const char* p = text.c_str() + (at == std::string::npos ? 0U : at + std::strlen(after));
     while (*p != '\0' && out.size() < 4U) {
-        if (std::strchr("0123456789.+-", *p) == nullptr) {
+        if (std::strchr("0123456789.+-", *p) == nullptr ||
+            (p > text.c_str() && std::isalpha(static_cast<unsigned char>(p[-1])) != 0)) {
             ++p;
             continue;
         }

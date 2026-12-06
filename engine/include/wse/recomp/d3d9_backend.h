@@ -1115,7 +1115,7 @@ public:
                 fx.in_pass = true;
                 fx.commit(state_);
             } else if (m == "CommitChanges") {
-                fx.commit(state_);
+                fx.commit_changes(state_);
             } else if (m == "EndPass") {
                 fx.in_pass = false;
             } else if (m == "End") {
@@ -1155,9 +1155,7 @@ public:
                 }
             } else if (m == "SetTexture") {
                 const int pi = resolve_p();
-                if (pi >= 0 && static_cast<std::size_t>(pi) < fx.textures.size()) {
-                    fx.textures[static_cast<std::size_t>(pi)] = c.args[1];
-                }
+                if (pi >= 0) fx.set_texture(static_cast<std::size_t>(pi), c.args[1]);
             }
             return true;
         }
@@ -1392,7 +1390,9 @@ public:
                 const bool has_d = dd != nullptr && dd->bytes.size() >= 16U;
                 if (has_s) std::memcpy(&sr, ds->bytes.data(), 16U);
                 if (has_d) std::memcpy(&dr, dd->bytes.data(), 16U);
-                backend_.stretch_rect(c.args[0], has_s ? &sr : nullptr, c.args[2], has_d ? &dr : nullptr);
+                const std::uint64_t src = c.args[0] == backbuffer_id_ ? 0U : c.args[0];
+                const std::uint64_t dst = c.args[2] == backbuffer_id_ ? 0U : c.args[2];
+                backend_.stretch_rect(src, has_s ? &sr : nullptr, dst, has_d ? &dr : nullptr);
             } else if (m == "Clear") {
                 const auto flags = static_cast<std::uint32_t>(c.args[2]);
                 const auto argb = static_cast<std::uint32_t>(c.args[3]);

@@ -6121,9 +6121,19 @@ void test_fx_effects() {
         std::uint64_t none = 1;
         const bool refused = static_cast<std::uint32_t>(call(rt, s, "d3dx9_43.dll", "D3DXCreateEffectFromFileA",
                                                              {0, va("dir\\src.fx"), va(macros), 0, 0, 0, va(&none), 0})) ==
-                             sh::kD3dxErrInvalidData;
-        expect(loaded && refused,
-               "post effect: HLSL source loads the PC-compiled file of its key, and fails without one");
+                                 sh::kD3dxErrInvalidData &&
+                             none == 0;
+        d3d.read_compiled_effect = [](const std::string&, std::vector<std::uint8_t>& out) {
+            out = {0, 0, 0, 0};  // corrupt .fxo (missing fx_2_0 tag)
+            return true;
+        };
+        std::uint64_t bad = 1;
+        const bool refused_bad = static_cast<std::uint32_t>(call(rt, s, "d3dx9_43.dll", "D3DXCreateEffectFromFileA",
+                                                                 {0, va("dir\\src.fx"), va(macros), 0, 0, 0, va(&bad), 0})) ==
+                                     sh::kD3dxErrInvalidData &&
+                                 bad == 0;
+        expect(loaded && refused && refused_bad,
+               "post effect: HLSL source loads the PC-compiled file of its key, and fails cleanly without a valid one");
     }
 
     // The ID3DXEffect of the D3D9 shim answers from a parsed effect.
@@ -6916,6 +6926,9 @@ void test_d3d9_backend_and_preshader() {
             std::uint64_t ib_after = 1;
             (void)com(s, dev, comi::kIDirect3DDevice9, "GetIndices", {va(&ib_after)});
             const bool refused = com(s, dev, comi::kIDirect3DDevice9, "DrawPrimitiveUP", {5, 2, 0, 16}) != 0 &&
+                                 com(s, dev, comi::kIDirect3DDevice9, "DrawPrimitiveUP", {4, 0x55555556U, va(quad), 16}) != 0 &&
+                                 com(s, dev, comi::kIDirect3DDevice9, "DrawIndexedPrimitiveUP",
+                                     {4, 1, 0, 2, va(idx), 101, va(quad), 16}) != 0 &&
                                  mock.draws == draws0 + 2;
             expect(up && up_bytes && vb_after == 0U && idx_up && idx_bytes && ib_after == 0U && refused,
                    "d3d9: DrawPrimitiveUP and DrawIndexedPrimitiveUP draw the game's vertices and indices, then unset them");
