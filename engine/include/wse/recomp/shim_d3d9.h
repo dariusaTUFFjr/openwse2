@@ -37,6 +37,7 @@
 #include <memory>
 #include <atomic>
 #include <mutex>
+#include <thread>
 #include <set>
 #include <string>
 #include <vector>
@@ -220,6 +221,8 @@ public:
         const std::lock_guard<std::mutex> lock(m_);
         return objs_.size();
     }
+    // Released objects are freed at Present, or as soon as this many wait on the presenting thread.
+    static constexpr std::size_t kSweepReleasedAt = 256U;
     // Objects whose memory and backend resources were freed after their last Release.
     [[nodiscard]] std::uint64_t freed() const {
         const std::lock_guard<std::mutex> lock(m_);
@@ -1315,10 +1318,15 @@ private:
             } else if (name == "Release") {
                 m = [this](CpuState& s, Obj& o, std::uint64_t self) {
                     const std::uint32_t left = o.refs > 0 ? --o.refs : 0;
+                    bool sweep_now = false;
                     if (left == 0 && freeable(o)) {
                         const std::lock_guard<std::mutex> lock(m_);
                         released_.insert(self);
+                        sweep_now = released_.size() >= kSweepReleasedAt && present_thread_ == std::this_thread::get_id();
                     }
+                    // A reload with no Present between (WSE2 reloads every texture when a graphics
+                    // setting changes) would otherwise keep the old set alive next to the new one.
+                    if (sweep_now) sweep_released();
                     win64_return(s, left);
                 };
             } else if (recorded(name)) {
@@ -1447,6 +1455,10 @@ private:
 
     void handle_present() {
         ++frames_;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            present_thread_ = std::this_thread::get_id();
+        }
         if (backend != nullptr) {
             if (on_present_rgba && (!should_readback || should_readback(frames_))) {
                 std::uint32_t w = 0, h = 0;
@@ -1566,6 +1578,8 @@ private:
     };
     ObjIndex index_;
     std::set<std::uint64_t> released_;  // count reached zero; freed at the next Present when unused
+    // The thread that presents (it owns the device state `sweep_released` reads); guarded by `m_`.
+    std::thread::id present_thread_{};
     std::uint64_t freed_ = 0;
     CaptureState capture_;
     std::map<std::uint64_t, std::unique_ptr<DeviceState>> devices_;
@@ -1730,6 +1744,12 @@ inline void D3d9::build_vtables() {
              const std::uint64_t pp = win64_arg(s, 1);
              if (pp == 0) return ret(s, kD3dErrInvalidCall);
              DeviceState* st = dev(self);
+             bool own_thread = false;
+             {
+                 const std::lock_guard<std::mutex> lock(m_);
+                 own_thread = present_thread_ == std::this_thread::get_id();
+             }
+             if (own_thread) sweep_released();  // the game released its old resources before Reset
              st->present.assign(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(pp)),
                                 reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(pp)) + 64);
              reset_buffers(self, *st, true);

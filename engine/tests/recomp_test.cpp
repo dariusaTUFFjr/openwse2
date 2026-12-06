@@ -6928,6 +6928,21 @@ void test_d3d9_backend_and_preshader() {
         expect(vb_left == 0 && vb_freed && tex_kept_for_level && d3d.freed() == freed0 + 2,
                "shim::D3d9: frees released buffers and textures at Present once nothing holds them");
 
+        // A reload with no Present between: once kSweepReleasedAt released objects wait on the
+        // presenting thread they are freed right away, not at the next Present.
+        {
+            std::vector<std::uint64_t> many(decltype(d3d)::kSweepReleasedAt + 4U, 0U);
+            for (std::uint64_t& t : many) {
+                (void)com(s, dev, comi::kIDirect3DDevice9, "CreateTexture", {8, 8, 1, 0, d3s::kD3dFmtA8R8G8B8, 1, va(&t), 0});
+            }
+            const std::uint64_t base = d3d.freed();
+            for (const std::uint64_t t : many) (void)com(s, t, comi::kIDirect3DTexture9, "Release", {});
+            const bool early = d3d.freed() == base + decltype(d3d)::kSweepReleasedAt;
+            (void)com(s, dev, comi::kIDirect3DDevice9, "Present", {0, 0, 0, 0});
+            expect(early && d3d.freed() == base + many.size(),
+                   "shim::D3d9: frees released textures in bulk during a reload, before the next Present");
+        }
+
         // Direct-map dynamic buffer Lock/Unlock: skips shim CPU copy + update_buffer when
         // !on_call and dynamic (including READONLY live reads); falls back for static or on_call.
         {

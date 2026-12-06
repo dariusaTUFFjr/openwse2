@@ -127,6 +127,12 @@ constexpr std::uint32_t kLockDiscard = 0x2000U;
 // A dynamic buffer keeps at most this many renamed copies before it waits for the GPU.
 constexpr std::size_t kMaxDynInstances = 64U;
 constexpr VkDeviceSize kSharedAllocBlockBytes = 16ULL * 1024ULL * 1024ULL; // 16 MiB device blocks
+// Images share smaller blocks: a block is freed only once every image in it is, and thousands of
+// textures released (a reload, textures on demand) left 16 MiB blocks pinned by a few survivors.
+constexpr VkDeviceSize kSharedImageBlockBytes = 4ULL * 1024ULL * 1024ULL;
+// Retired texture images freed at once (the GPU waited for) when this many wait, so a reload with
+// no frame shown in between does not hold the old images until the next one.
+constexpr std::size_t kRetiredImagesFlush = 256U;
 
 struct StageUboData {
     float c[256][4];
@@ -701,7 +707,8 @@ public:
             size = align_up(size, atom_);
         }
 
-        const bool try_shared = size <= kSharedAllocBlockBytes / 2U;
+        const VkDeviceSize block_bytes = is_image ? kSharedImageBlockBytes : kSharedAllocBlockBytes;
+        const bool try_shared = size <= block_bytes / 2U;
         if (try_shared) {
             for (std::size_t bi = 0; bi < blocks_.size(); ++bi) {
                 Block& b = blocks_[bi];
@@ -713,7 +720,7 @@ public:
         }
 
         bool dedicated = !try_shared;
-        VkDeviceSize bsize = dedicated ? size : kSharedAllocBlockBytes;
+        VkDeviceSize bsize = dedicated ? size : block_bytes;
         VkMemoryAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         ai.allocationSize = bsize;
@@ -3371,7 +3378,10 @@ struct VulkanD3d9Backend::Impl {
             t.can_blit_mips = false;
             t.mips_dirty = false;
             ++draw_cache_gen;
-            if (++retired_views_since_reset < kRetiredViewsPerPoolReset) return;
+            if (++retired_views_since_reset < kRetiredViewsPerPoolReset) {
+                if (retired_bufs.size() >= kRetiredImagesFlush) wait_all_locked();  // frees them
+                return;
+            }
             retired_views_since_reset = 0U;
             wait_all_locked();
             sampler_set_cache.clear();
