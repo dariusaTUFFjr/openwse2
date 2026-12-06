@@ -93,9 +93,23 @@ inline std::uint64_t vk_ticks_to_ns(std::uint64_t ticks) noexcept {
 }
 
 // What a pass draws into, for that line: kind in the top 4 bits, then width and height.
-enum class PassKind : std::uint32_t { Start = 0, Screen = 1, Target = 2, PostFx = 3, Overlay = 4, MipGen = 5 };
+// Resolve: StretchRect's MSAA resolve (vkCmdResolveImage) with its layout barriers, sized as the copy.
+enum class PassKind : std::uint32_t { Start = 0, Screen = 1, Target = 2, PostFx = 3, Overlay = 4, MipGen = 5, Resolve = 6 };
 constexpr std::uint32_t pass_key(PassKind k, std::uint32_t w = 0U, std::uint32_t h = 0U) noexcept {
     return (static_cast<std::uint32_t>(k) << 28U) | ((w & 0x3FFFU) << 14U) | (h & 0x3FFFU);
+}
+std::string pass_name(std::uint32_t key) {
+    const std::string size = std::to_string((key >> 14U) & 0x3FFFU) + "x" + std::to_string(key & 0x3FFFU);
+    switch (static_cast<PassKind>(key >> 28U)) {
+    case PassKind::Start: return "start";
+    case PassKind::Screen: return "screen";
+    case PassKind::Target: return "rt" + size;
+    case PassKind::PostFx: return "postfx";
+    case PassKind::Overlay: return "overlay";
+    case PassKind::MipGen: return "mipgen";
+    case PassKind::Resolve: return "resolve" + size;
+    }
+    return "?";
 }
 // A fence wait at least this long means the GPU held the frame back (`advance_frame_slot`).
 constexpr double kGpuLimitedWaitMs = 1.0;
@@ -1141,6 +1155,7 @@ struct VulkanD3d9Backend::Impl {
         bool has_timestamps = false;
         std::uint32_t pass_ts_n = 0U;                               // pass timestamps written
         std::array<std::uint32_t, kMaxPassTimestamps> pass_ts_key{};  // `pass_key` of each
+        std::array<std::uint32_t, kMaxPassTimestamps> pass_ts_draws{};  // draws each recorded
 #ifdef __ANDROID__
         // Safe to reuse once this slot's fence has signaled: the submit that waited on it is done.
         VkSemaphore sc_acquire = VK_NULL_HANDLE;
@@ -1523,6 +1538,15 @@ struct VulkanD3d9Backend::Impl {
         std::uint32_t count = 0U;
     };
     std::map<std::uint32_t, PassGpuStats> pass_gpu_sum;
+    // The last measured frame's passes in order ("gpu frame:" line): key, work ms, gap ms, draws.
+    struct FramePass {
+        std::uint32_t key = 0U;
+        double work_ms = 0.0;
+        double gap_ms = 0.0;
+        std::uint32_t draws = 0U;
+    };
+    std::vector<FramePass> last_frame_passes;
+    double last_frame_start_ms = 0.0;
     std::uint32_t pass_frames = 0U;
     double last_gpu_frame_ms = -1.0;
     double reported_gpu_ms = -1.0;
@@ -3217,17 +3241,21 @@ struct VulkanD3d9Backend::Impl {
                 last_gpu_frame_ms = static_cast<double>(ts[1] - ts[0]) * to_ms;
                 if (s.pass_ts_n != 0U) {
                     auto& st_entry = pass_gpu_sum[pass_key(PassKind::Start)];
-                    st_entry.work_ms += ts[2] >= ts[0] ? static_cast<double>(ts[2] - ts[0]) * to_ms : 0.0;
+                    last_frame_start_ms = ts[2] >= ts[0] ? static_cast<double>(ts[2] - ts[0]) * to_ms : 0.0;
+                    st_entry.work_ms += last_frame_start_ms;
                     ++st_entry.count;
+                    last_frame_passes.clear();
                     for (std::uint32_t i = 0; i < s.pass_ts_n; ++i) {
                         const std::uint64_t t_beg = ts[2U + 2U * i];
                         const std::uint64_t t_end = ts[2U + 2U * i + 1U];
                         const std::uint64_t t_next = (i + 1U < s.pass_ts_n) ? ts[2U + 2U * (i + 1U)] : ts[1];
                         const double work_ms = t_end >= t_beg ? static_cast<double>(t_end - t_beg) * to_ms : 0.0;
                         auto& e = pass_gpu_sum[s.pass_ts_key[i]];
+                        const double gap_ms = t_next >= t_end ? static_cast<double>(t_next - t_end) * to_ms : 0.0;
                         e.work_ms += work_ms;
-                        e.gap_ms += t_next >= t_end ? static_cast<double>(t_next - t_end) * to_ms : 0.0;
+                        e.gap_ms += gap_ms;
                         ++e.count;
+                        last_frame_passes.push_back({s.pass_ts_key[i], work_ms, gap_ms, s.pass_ts_draws[i]});
                         if (static_cast<PassKind>(s.pass_ts_key[i] >> 28U) == PassKind::MipGen) {
                             draw_stats.mip_gen_gpu_ms += work_ms;
                         }
@@ -5706,7 +5734,8 @@ void main() {
         }
         vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.query_pool,
                                2U + 2U * s.pass_ts_n);
-        s.pass_ts_key[s.pass_ts_n++] = key;
+        s.pass_ts_key[s.pass_ts_n] = key;
+        s.pass_ts_draws[s.pass_ts_n++] = static_cast<std::uint32_t>(draw_stats.draws);
         pass_ts_open = true;
     }
 
@@ -5718,6 +5747,8 @@ void main() {
         if (s.query_pool == VK_NULL_HANDLE || s.pass_ts_n == 0U) return;
         vk.cmd_write_timestamp(frame_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.query_pool,
                                2U + 2U * (s.pass_ts_n - 1U) + 1U);
+        std::uint32_t& d = s.pass_ts_draws[s.pass_ts_n - 1U];
+        d = static_cast<std::uint32_t>(draw_stats.draws) - d;
     }
 
     void end_render_pass_locked() {
@@ -6199,6 +6230,7 @@ void main() {
         end_render_pass_locked();
         if (!ensure_frame_recording() || *from.layout == VK_IMAGE_LAYOUT_UNDEFINED) return;  // never drawn into
 
+        mark_pass_start(pass_key(PassKind::Resolve, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(hh)));
         image_barrier(from.img, VK_IMAGE_ASPECT_COLOR_BIT, 1U, 1U, *from.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -6218,6 +6250,7 @@ void main() {
         r.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(hh), 1U};
         vk.cmd_resolve_image(frame_cmd, from.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.img,
                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &r);
+        mark_pass_end();
 
         // The multisampled target is drawn into again; a texture is sampled next.
         image_barrier(from.img, VK_IMAGE_ASPECT_COLOR_BIT, 1U, 1U, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -8404,18 +8437,8 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
     std::string line = "gpu passes: frames=" + std::to_string(frames);
     for (std::size_t i = 0; i < rows.size() && i < 12U; ++i) {
         const std::uint32_t key = rows[i].first;
-        const std::uint32_t w = (key >> 14U) & 0x3FFFU;
-        const std::uint32_t hgt = key & 0x3FFFU;
         const auto kind = static_cast<PassKind>(key >> 28U);
-        std::string name;
-        switch (kind) {
-        case PassKind::Start: name = "start"; break;
-        case PassKind::Screen: name = "screen"; break;
-        case PassKind::Target: name = "rt" + std::to_string(w) + "x" + std::to_string(hgt); break;
-        case PassKind::PostFx: name = "postfx"; break;
-        case PassKind::Overlay: name = "overlay"; break;
-        case PassKind::MipGen: name = "mipgen"; break;
-        }
+        const std::string name = pass_name(key);
         const double work_pf = rows[i].second.work_ms / static_cast<double>(frames);
         const double gap_pf = rows[i].second.gap_ms / static_cast<double>(frames);
         const double passes = static_cast<double>(rows[i].second.count) / static_cast<double>(frames);
@@ -8424,6 +8447,25 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
         } else {
             line += " " + name + " " + fixed(work_pf, 2) + "+" + fixed(gap_pf, 2) + "ms x" + fixed(passes, 1);
         }
+    }
+    return line;
+}
+
+std::string VulkanD3d9Backend::take_gpu_frame_passes() {
+    std::vector<Impl::FramePass> passes;
+    double start_ms = 0.0;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+        passes.swap(impl_->last_frame_passes);
+        start_ms = impl_->last_frame_start_ms;
+    }
+    if (passes.empty()) return {};
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "gpu frame: start %.2f", start_ms);
+    std::string line = buf;
+    for (const auto& p : passes) {
+        std::snprintf(buf, sizeof(buf), " | %s %.2f+%.2f d%u", pass_name(p.key).c_str(), p.work_ms, p.gap_ms, p.draws);
+        line += buf;
     }
     return line;
 }

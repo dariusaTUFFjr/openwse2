@@ -3919,6 +3919,12 @@ void test_r5a_vulkan_d3d9_backend() {
                     expect(gp_ok, "GPU pass summary (system): reports screen + postfx in work+gap ms format");
                     expect(bk.take_gpu_pass_summary().empty(),
                            "GPU pass summary (system): clears accumulators after take");
+                    const std::string gf = bk.take_gpu_frame_passes();
+                    const bool gf_ok = gf.rfind("gpu frame: start ", 0) == 0 && gf.find(" | ") != std::string::npos &&
+                                       gf.find(" d") != std::string::npos;
+                    if (!gf_ok) std::printf("  gpu frame passes: %s\n", gf.c_str());
+                    expect(gf_ok && bk.take_gpu_frame_passes().empty(),
+                           "GPU frame passes (system): the last frame's passes in order, with draws, once");
                 }
             }
         }

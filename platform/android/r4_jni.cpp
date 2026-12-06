@@ -901,6 +901,8 @@ void log_d3d_top_line() {
         if (bk) {
             const std::string passes = bk->take_gpu_pass_summary();
             if (!passes.empty()) report(passes + "\n");
+            const std::string order = bk->take_gpu_frame_passes();
+            if (!order.empty()) report(order + "\n");
         }
     }
     if (rows.empty()) return;
@@ -1498,6 +1500,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         static std::uint64_t prev_frame_draws = 0U, prev_frame_mip_gens = 0U;
         static std::size_t prev_frame_pip_total = 0U;
         static double prev_frame_present_ms = 0.0;
+        // Present's time that `shim_ns` has counted so far (each frame's Present is inside the
+        // shim's total from the next frame on), so the `fps:` line's d3d_ms can leave it out.
+        static double present_in_shim_ms = 0.0;
         static SelfThreadProcStats prev_frame_proc{};
         static wse::recomp::wait_stats::Snapshot prev_frame_waits{};
         static wse::recomp::wait_stats::WaitDetail interval_max_wait{};
@@ -1619,6 +1624,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         prev_frame_draws = cur_ds.draws;
         prev_frame_mip_gens = cur_ds.mip_gens;
         prev_frame_pip_total = cur_pip_total;
+        present_in_shim_ms += prev_frame_present_ms;
         prev_frame_present_ms = cur_ft.last_present_ms;
         prev_frame_proc = cur_proc;
         prev_frame_waits = cur_waits;
@@ -1642,7 +1648,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 // stores its targets on a tile-based GPU), and D3D9 COM calls through the shim.
                 // Where the frame's CPU time goes, per frame since the previous line:
                 //   rt_cpu_ms   CPU the presenting thread used (cpu_ms minus this: it waited)
-                //   d3d_ms      inside the D3D9/D3DX shims (our layer, the draw calls included)
+                //   d3d_ms      inside the D3D9/D3DX shims (our layer, the draw calls included),
+                //               without Present's wait for the GPU (that is present_ms)
                 //   vk_ms       of which inside the Vulkan backend's draw calls
                 //   proc_cpu_ms CPU all threads of the process used (the game's other threads)
                 // The game's own code on the presenting thread is about rt_cpu_ms - d3d_ms.
@@ -1651,7 +1658,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     static std::uint64_t last_tris = 0, last_sk_draws = 0, last_sk_tris = 0;
                     static std::uint64_t last_ubo_vs = 0, last_pip_binds = 0, last_vb_binds = 0;
                     static std::uint64_t last_shim_ns = 0, last_draw_ns = 0, last_mip_gens = 0;
-                    static double last_proc_ms = -1.0, last_mip_gpu_ms = 0.0;
+                    static double last_proc_ms = -1.0, last_mip_gpu_ms = 0.0, last_present_in_shim_ms = 0.0;
                     static SelfThreadProcStats last_self_proc{};
                     static wse::recomp::wait_stats::Snapshot last_self_waits{};
                     const auto& ds = cur_ds;
@@ -1678,7 +1685,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                                 " mipgen_pf=" + format_fixed2(static_cast<double>(ds.mip_gens - last_mip_gens) / static_cast<double>(nf)) +
                                 " mipgen_gpu_ms=" + format_fixed2((ds.mip_gen_gpu_ms - last_mip_gpu_ms) / static_cast<double>(nf));
                         if (ft.thread_cpu_ms >= 0.0) line += " rt_cpu_ms=" + format_fixed1(ft.thread_cpu_ms);
-                        line += " d3d_ms=" + format_fixed1(static_cast<double>(shim_ns - last_shim_ns) / 1e6 / static_cast<double>(nf)) +
+                        const double d3d_total_ms = static_cast<double>(shim_ns - last_shim_ns) / 1e6 -
+                                                    (present_in_shim_ms - last_present_in_shim_ms);
+                        line += " d3d_ms=" + format_fixed1(std::max(0.0, d3d_total_ms) / static_cast<double>(nf)) +
                                 " vk_ms=" + format_fixed1(static_cast<double>(ds.draw_ns - last_draw_ns) / 1e6 / static_cast<double>(nf));
                         if (proc_ms >= 0.0 && last_proc_ms >= 0.0) {
                             line += " proc_cpu_ms=" + format_fixed1((proc_ms - last_proc_ms) / static_cast<double>(nf));
@@ -1707,6 +1716,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     last_pip_binds = ds.pipeline_binds;
                     last_vb_binds = ds.vb_binds;
                     last_shim_ns = shim_ns;
+                    last_present_in_shim_ms = present_in_shim_ms;
                     last_draw_ns = ds.draw_ns;
                     last_mip_gens = ds.mip_gens;
                     last_mip_gpu_ms = ds.mip_gen_gpu_ms;

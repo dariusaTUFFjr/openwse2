@@ -205,6 +205,10 @@ public:
     // work+gap ms and passes per frame for each kind of render target since the last call (empty
     // without timestamp queries).
     [[nodiscard]] std::string take_gpu_pass_summary();
+    // "gpu frame: start 0.10 | rt1024x1024 1.80+0.30 d12 | resolve1024x1024 0.40+0.00 d0 | ...":
+    // the last measured frame's passes in order, with work+gap ms and draws each (empty when none
+    // was measured since the last call).
+    [[nodiscard]] std::string take_gpu_frame_passes();
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;
     [[nodiscard]] std::string active_presentation_path() const;
