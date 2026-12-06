@@ -69,7 +69,7 @@ struct Handled {
     std::uint64_t handler_va;
     const char* name;
 };
-inline constexpr std::array<Handled, 11> kHandled{{
+inline constexpr std::array<Handled, 16> kHandled{{
     {30, 0x1401C6585ULL, "ge"},
     {31, 0x1401C6592ULL, "eq"},
     {525, 0x1401C9EB2ULL, "agent_get_slot"},
@@ -81,6 +81,11 @@ inline constexpr std::array<Handled, 11> kHandled{{
     {1710, 0x1401D3BC5ULL, "agent_get_position"},
     {1770, 0x1401D5620ULL, "agent_get_team"},
     {1788, 0x1401D60BCULL, "teams_are_enemies"},
+    {520, 0x1401C9C28ULL, "troop_get_slot"},
+    {521, 0x1401C9CA9ULL, "party_get_slot"},
+    {2190, 0x1401DDD61ULL, "store_relation"},
+    {2204, 0x1401DDEFFULL, "store_faction_of_party"},
+    {2281, 0x1401DE4ADULL, "store_distance_to_party_from_party"},
 }};
 
 // `execute`'s switch: opcode - 30 indexes 32-bit image offsets at 0x1401E2470 (2738 slots).
@@ -112,6 +117,11 @@ inline int handled_index(std::uint32_t op) {
         case 1710: return 8;
         case 1770: return 9;
         case 1788: return 10;
+        case 520: return 11;
+        case 521: return 12;
+        case 2190: return 13;
+        case 2204: return 14;
+        case 2281: return 15;
         default: return -1;
     }
 }
@@ -207,6 +217,7 @@ public:
         win64_return(*s, res ? 1U : 0U);
     }
 
+    static bool round_like_game_for_test(float x, std::int64_t& out) { return round_like_game(x, out); }
     std::uint64_t shadow_checked() const { return checked_.load(std::memory_order_relaxed); }
     std::uint64_t shadow_differed() const { return differed_.load(std::memory_order_relaxed); }
 
@@ -309,6 +320,21 @@ private:
         return detail::rd<std::int32_t>(p + 8) == 1 ? p : 0;
     }
 
+    // `mbCheckTroop` (0x1401C50D0) then `mbGame::getTroop` (0x1400DC7C0): troops at g_game+0x13E30,
+    // 0xA28 bytes each, count at +0x13E38; 0 when the handler would report an error.
+    std::uint64_t troop(std::int32_t id) const {
+        const auto g = detail::rd<std::uint64_t>(layout.game);
+        if (g == 0 || id < 0 || id >= detail::rd<std::int32_t>(g + 0x13E38)) return 0;
+        return detail::rd<std::uint64_t>(g + 0x13E30) + static_cast<std::uint64_t>(id) * 0xA28ULL;
+    }
+    // `mbCheckFaction` (0x1401C5090) then `mbGame::getFaction` (0x1400DC930): factions at
+    // g_game+0x13E70, 0x5C0 bytes each, count at +0x13E78.
+    std::uint64_t faction(std::int32_t id) const {
+        const auto g = detail::rd<std::uint64_t>(layout.game);
+        if (g == 0 || id < 0 || id >= detail::rd<std::int32_t>(g + 0x13E78)) return 0;
+        return detail::rd<std::uint64_t>(g + 0x13E70) + static_cast<std::uint64_t>(id) * 0x5C0ULL;
+    }
+
     static bool slot_in_range(std::int32_t slot) { return slot >= 0 && slot < 0x100000; }  // rglBetween(slot, 0, 0x100000)
     static bool position_ok(std::int32_t p) { return static_cast<std::uint32_t>(p) <= 0x7FU; }  // mbCheckPosition (0x1401C4FE0)
 
@@ -387,8 +413,81 @@ private:
                 e.value = distance_cm(a1, a2);
                 return true;
             }
+            case 520: {  // troop_get_slot (0x1401C9C28): dest, troop, slot (troop slots at +0xA08)
+                const std::uint64_t t = troop(a1);
+                if (t == 0 || !slot_in_range(a2) || !dest(stmt, locals, e)) return false;
+                e.value = slot_get(t + 0xA08, a2);
+                return true;
+            }
+            case 521: {  // party_get_slot (0x1401C9CA9): dest, party, slot
+                const std::uint64_t p = party(a1);
+                if (p == 0 || !slot_in_range(a2) || !dest(stmt, locals, e)) return false;
+                e.value = slot_get(p + 0x52D0, a2);
+                return true;
+            }
+            case 2204: {  // store_faction_of_party (0x1401DDEFF): dest, party (mbParty +0x11C)
+                const std::uint64_t p = party(a1);
+                if (p == 0 || !dest(stmt, locals, e)) return false;
+                e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(p + 0x11C));
+                return true;
+            }
+            case 2190: {  // store_relation (0x1401DDD61): dest, faction, faction
+                // The relation of faction 1 towards 2: float vector at faction 1 + 0xA0 (read
+                // unchecked by the game, so outside it goes to the game), times 100, rglRound.
+                const std::uint64_t f = faction(a1);
+                if (f == 0 || faction(a2) == 0) return false;
+                const auto begin = detail::rd<std::uint64_t>(f + 0xA0);
+                const auto end = detail::rd<std::uint64_t>(f + 0xA8);
+                if (end < begin || static_cast<std::uint64_t>(a2) >= (end - begin) / 4U) return false;
+                const float rel = detail::rd<float>(begin + 4ULL * static_cast<std::uint32_t>(a2));
+                std::int64_t r = 0;
+                if (!round_like_game(rel * 100.0f, r) || !dest(stmt, locals, e)) return false;
+                e.value = r;
+                return true;
+            }
+            case 2281: {  // store_distance_to_party_from_party (0x1401DE4AD): dest, party, party
+                const std::uint64_t p1 = party(a1);
+                const std::uint64_t p2 = party(a2);
+                if (p1 == 0 || p2 == 0) return false;
+                std::int64_t r = 0;
+                if (!round_like_game(party_distance(p1, p2), r) || !dest(stmt, locals, e)) return false;
+                e.value = r;
+                return true;
+            }
             default: return false;
         }
+    }
+
+    // `mbParty::getPosition` (0x1401C30D0, party + 0xA8) of both, rglVector4 subtraction
+    // (0x140319AA0, first minus second) and length (0x140319990: x*x + y*y, then + z*z, sqrtss).
+    static float party_distance(std::uint64_t p1, std::uint64_t p2) {
+#pragma clang fp contract(off)
+        float a[3];
+        float b[3];
+        std::memcpy(a, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p1 + 0xA8)), sizeof(a));
+        std::memcpy(b, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p2 + 0xA8)), sizeof(b));
+        const float dx = a[0] - b[0];
+        const float dy = a[1] - b[1];
+        const float dz = a[2] - b[2];
+        const float xx = dx * dx;
+        const float yy = dy * dy;
+        const float zz = dz * dz;
+        const float sum_xy = xx + yy;
+        const float sum = sum_xy + zz;
+        return std::sqrt(sum);
+    }
+
+    // `rglRound` (0x1402A1B10): r = (int)floorf(x), plus one only when x - floorf(x) > 0.5f
+    // (so halves round down), then sign-extended. False outside the int32 range or for NaN,
+    // where `cvttss2si` gives 0x80000000 (left to the game).
+    static bool round_like_game(float x, std::int64_t& out) {
+#pragma clang fp contract(off)
+        if (!(x >= -2147483648.0f && x < 2147483648.0f)) return false;
+        const float f = std::floor(x);
+        auto r = static_cast<std::int32_t>(f);
+        if (x - f > 0.5f) ++r;
+        out = r;
+        return true;
     }
 
     // rglVector4 subtraction (0x140319AA0) and length (0x140319990, single precision, x*x + y*y

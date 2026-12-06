@@ -1902,9 +1902,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
 
     // Hook into the R4/R5/R6 shims without modifying `r4_startup.cpp` (preserves translator_fingerprint).
-    wse::recomp::shim::D3d9::created_hook() = [fx_dir = work / "fxcache"](wse::recomp::shim::D3d9& d3d) {
+    // `<work>/fxlog.enable` (adb run-as touch): the shim's "fx pass:" lines (`on_fx_note`).
+    bool fx_log = false;
+    {
+        std::error_code fxe;
+        fx_log = std::filesystem::exists(work / "fxlog.enable", fxe);
+    }
+    wse::recomp::shim::D3d9::created_hook() = [fx_dir = work / "fxcache", fx_log](wse::recomp::shim::D3d9& d3d) {
         const std::lock_guard<std::mutex> lock(g_vk_m);
         g_d3d9_shim.store(&d3d, std::memory_order_release);
+        if (fx_log) d3d.on_fx_note = [](const std::string& line) { report(line); };
         if (g_vk_backend) d3d.backend = g_vk_backend.get();
         d3d.input_hub = &wse::recomp::shim::RecompInputHub::shared();
         // The game's post effects (HDR, depth of field, FXAA, SMAA), compiled on the PC

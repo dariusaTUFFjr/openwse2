@@ -9005,6 +9005,60 @@ int run_recomp_suite(const char* fixture_path) {
                    exec(1770, {kReg | 6, 5}).orig == 1,
                "script fast path: agent_get_slot/agent_get_team write registers and locals; bad slots, globals, free agents go to the game");
 
+        // Troops (2, slots at +0xA08), factions (3, relation vectors at +0xA0), party factions
+        // (+0x11C) and positions (+0xA8): parties 5 (raw 2) and 0x2717 + 3 (raw 17, index 1).
+        {
+            std::vector<std::uint8_t> troops(2U * 0xA28U, 0);
+            std::vector<std::int64_t> troop_slots(8, 0);
+            troop_slots[2] = 77;
+            put64(va(troops.data()) + 0xA28 + 0xA08, va(troop_slots.data()));
+            put64(va(troops.data()) + 0xA28 + 0xA10, va(troop_slots.data() + troop_slots.size()));
+            put64(gm + 0x13E30, va(troops.data()));
+            put32(gm + 0x13E38, 2);
+            std::vector<std::uint8_t> factions(3U * 0x5C0U, 0);
+            std::array<float, 3> rel1 = {0.0f, 0.5f, -0.125f};  // faction 1 towards 0, 1, 2
+            put64(va(factions.data()) + 0x5C0 + 0xA0, va(rel1.data()));
+            put64(va(factions.data()) + 0x5C0 + 0xA8, va(rel1.data() + 2));  // only two entries
+            put64(gm + 0x13E70, va(factions.data()));
+            put32(gm + 0x13E78, 3);
+            const std::uint64_t pa5 = va(parties.data()) + 2U * 0x5810U;
+            const std::uint64_t pa17 = va(parties.data()) + 1U * 0x5810U;
+            put32(pa5 + 0x11C, -4);
+            const float at5[4] = {3.0f, 4.0f, 0.0f, 0.0f};
+            const float at17[4] = {0.0f, 0.0f, 12.0f, 0.0f};
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pa5 + 0xA8)), at5, 16);
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pa17 + 0xA8)), at17, 16);
+            Out t = exec(520, {kReg | 6, 1, 2});
+            const bool troop_slot = t.orig == 0 && get64(fp.layout.registers() + 8 * 6) == 77;
+            t = exec(521, {kLocal | 5, 5, 3});
+            const bool party_slot = t.orig == 0 && locals[5] == 55;
+            t = exec(2204, {kLocal | 5, 5});
+            const bool fac = t.orig == 0 && locals[5] == -4;
+            t = exec(2190, {kReg | 6, 1, 1});
+            const bool rel = t.orig == 0 && get64(fp.layout.registers() + 8 * 6) == 50;
+            t = exec(2281, {kLocal | 5, 5, 0x2717 + 3});
+            const bool dist = t.orig == 0 && locals[5] == 13;  // sqrt(9 + 16 + 144)
+            expect(troop_slot && party_slot && fac && rel && dist,
+                   "script fast path: troop/party_get_slot, store_faction_of_party, store_relation, party distance");
+            expect(exec(520, {kReg | 6, 2, 2}).orig == 1 && exec(520, {kReg | 6, 1, 0x100000}).orig == 1 &&
+                       exec(521, {kReg | 6, 6, 3}).orig == 1 && exec(2204, {kGlobal | 1, 5}).orig == 1 &&
+                       exec(2190, {kReg | 6, 3, 1}).orig == 1 && exec(2190, {kReg | 6, 1, 2}).orig == 1 &&
+                       exec(2281, {kReg | 6, 5, 6}).orig == 1,
+                   "script fast path: bad troops, slots, parties, factions, short relation vectors go to the game");
+            std::int64_t r = 0;
+            expect(sf::ScriptFastPath::round_like_game_for_test(0.5f, r) && r == 0 &&
+                       sf::ScriptFastPath::round_like_game_for_test(1.5f, r) && r == 1 &&
+                       sf::ScriptFastPath::round_like_game_for_test(-0.5f, r) && r == -1 &&
+                       sf::ScriptFastPath::round_like_game_for_test(2.51f, r) && r == 3 &&
+                       sf::ScriptFastPath::round_like_game_for_test(-12.5f, r) && r == -13 &&
+                       !sf::ScriptFastPath::round_like_game_for_test(3.0e9f, r),
+                   "script fast path: rglRound rounds halves down and leaves out-of-range values to the game");
+            put64(gm + 0x13E30, 0);
+            put32(gm + 0x13E38, 0);
+            put64(gm + 0x13E70, 0);
+            put32(gm + 0x13E78, 0);
+        }
+
         auto pos = [&](int i) { return fp.layout.positions() + 64ULL * static_cast<unsigned>(i); };
         o = exec(1710, {1, 3});
         std::array<std::uint8_t, 64> want{};

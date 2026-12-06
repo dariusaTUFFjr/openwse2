@@ -39,6 +39,7 @@
 #include <mutex>
 #include <thread>
 #include <set>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -187,6 +188,12 @@ public:
     std::function<bool(const std::string& name, std::vector<std::uint8_t>& bytes)> read_compiled_effect;
     // The first time each recorded method is called (bring-up log).
     std::function<void(const std::string& method)> on_first_call;
+    // Diagnostics (unset: off, nothing recorded): one line the first time each effect technique
+    // begins a pass on each render target, naming the textures bound to its samplers by file
+    // ("fx pass: diffuse_map_bump rt=screen s3=ground_earth_bump.dds s9=map_steppe.dds"), up to
+    // kFxNotes lines. It tells which texture a material really draws with, and what a pass draws.
+    std::function<void(const std::string& line)> on_fx_note;
+    static constexpr std::size_t kFxNotes = 600U;
     // After each Present (device or swap chain), with the frame count so far: the R4 startup
     // runner stops after a set number of frames.
     std::function<void(std::uint64_t frames)> on_present;
@@ -292,6 +299,7 @@ private:
             const bool have = read_file && read_file(file, bytes);
             if (read_file && !have) return win64_return(s, kD3dxErrInvalidData);
             texture_from_image(s, bytes, 2, 11, 13, Kind::texture);
+            note_texture_name(win64_arg(s, 13), file);
         });
         // D3DXCreateTextureFromFileInMemoryEx(dev, data, size, w, h, mips, usage, fmt, pool, filter, mipfilter, key, info, pal, ppTex)
         dx("D3DXCreateTextureFromFileInMemoryEx", [this](CpuState& s) {
@@ -852,6 +860,41 @@ private:
         if (first && on_first_call) on_first_call(name);
     }
     void first_call(const std::string& name) { first_call(name.c_str()); }
+
+    // `on_fx_note` support: texture file names by object, and the (effect, technique, target)
+    // pairs already reported.
+    void note_texture_name(std::uint64_t out_ptr, const std::string& file) {
+        if (!on_fx_note || out_ptr == 0) return;
+        const std::uint64_t id = crt_detail::get<std::uint64_t>(out_ptr);
+        if (id == 0 || obj(id) == nullptr) return;
+        std::string name = file;
+        if (const auto cut = name.find_last_of("\\/"); cut != std::string::npos) name.erase(0, cut + 1);
+        const std::lock_guard<std::mutex> lock(fx_note_m_);
+        tex_names_[id] = std::move(name);
+    }
+    void note_fx_pass(const EffectState& fx, const D3d9DrawState& draw) {
+        std::string line;
+        {
+            const std::lock_guard<std::mutex> lock(fx_note_m_);
+            if (fx_noted_.size() >= kFxNotes) return;
+            if (!fx_noted_.emplace(&fx, fx.current, draw.render_target).second) return;
+            auto size_of = [this](std::uint64_t id) {
+                const Obj* so = obj(id);
+                return so == nullptr ? std::string("?") : std::to_string(so->desc.width) + "x" + std::to_string(so->desc.height);
+            };
+            line = "fx pass: ";
+            line += fx.current < fx.effect.techniques.size() ? fx.effect.techniques[fx.current].name : std::string("?");
+            line += " rt=" + (draw.render_target == 0 ? std::string("screen") : size_of(draw.render_target));
+            for (std::size_t i = 0; i < draw.textures.size(); ++i) {
+                const std::uint64_t t = draw.textures[i];
+                if (t == 0) continue;
+                const auto it = tex_names_.find(t);
+                line += " s" + std::to_string(i) + "=" + (it != tex_names_.end() ? it->second : "(" + size_of(t) + ")");
+            }
+            line += "\n";
+        }
+        on_fx_note(line);
+    }
 
     // A guest object: 64 bytes whose first word is the vtable of `kind`.
     std::uint64_t create(Kind kind, int variant = 0, Desc desc = {}, std::uint64_t parent = 0, bool child = false) {
@@ -1478,6 +1521,9 @@ private:
     Runtime& rt_;
     D3d9Config cfg_;
     mutable std::mutex m_;
+    std::mutex fx_note_m_;  // `tex_names_`, `fx_noted_` (diagnostics only)
+    std::map<std::uint64_t, std::string> tex_names_;
+    std::set<std::tuple<const void*, std::uint32_t, std::uint64_t>> fx_noted_;
     std::atomic<std::uint64_t> com_calls_{0};
     std::atomic<std::uint64_t> shim_ticks_{0};
     std::atomic<std::uint64_t> unlock_bytes_{0}, unlock_whole_{0}, unlock_discard_{0}, unlock_nooverwrite_{0}, unlock_direct_{0};
@@ -2824,7 +2870,10 @@ inline void D3d9::build_vtables() {
              if (o.fx && o.fx->inst) {
                  o.fx->inst->current_pass = static_cast<std::uint32_t>(win64_arg(s, 1));
                  o.fx->inst->in_pass = true;
-                 if (DeviceState* ds = o.dev_state; ds != nullptr) o.fx->inst->commit(ds->draw);
+                 if (DeviceState* ds = o.dev_state; ds != nullptr) {
+                     o.fx->inst->commit(ds->draw);
+                     if (on_fx_note) note_fx_pass(*o.fx, ds->draw);
+                 }
              }
              ret(s, 0);
          }},
