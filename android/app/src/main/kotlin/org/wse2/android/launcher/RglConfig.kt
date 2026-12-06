@@ -23,8 +23,10 @@ data class RglIni(val lines: List<String> = emptyList(), val lineEnding: String 
 
     fun get(section: String, key: String): String? {
         var current = ""
+        var found: String? = null
         for (line in lines) {
             val t = line.trim()
+            if (t.isEmpty() || t.startsWith(";") || t.startsWith("#")) continue
             val header = sectionName(t)
             if (header != null) {
                 current = header
@@ -34,21 +36,39 @@ data class RglIni(val lines: List<String> = emptyList(), val lineEnding: String 
             val eq = t.indexOf('=')
             if (eq <= 0) continue
             if (t.substring(0, eq).trim().equals(key, ignoreCase = true)) {
-                return t.substring(eq + 1).trim()
+                found = t.substring(eq + 1).trim()
             }
         }
-        return null
+        return found
     }
 
-    // Replaces the key's line in place, or adds it at the end of its section (a new section at
-    // the end of the file when there is none).
+    // Replaces the last matching line in place (matching sequential INI parsers where the last
+    // occurrence wins), or adds it at the end of its section (or a new section at the end).
     fun with(section: String, key: String, value: String): RglIni {
+        var targetIndex = -1
+        run {
+            var current = ""
+            for ((idx, line) in lines.withIndex()) {
+                val t = line.trim()
+                if (t.isEmpty() || t.startsWith(";") || t.startsWith("#")) continue
+                val header = sectionName(t)
+                if (header != null) {
+                    current = header
+                    continue
+                }
+                if (current.equals(section, ignoreCase = true)) {
+                    val eq = t.indexOf('=')
+                    if (eq > 0 && t.substring(0, eq).trim().equals(key, ignoreCase = true)) {
+                        targetIndex = idx
+                    }
+                }
+            }
+        }
         val out = ArrayList<String>(lines.size + 2)
         var current = ""
         var sectionSeen = false
         var lastLineOfSection = -1
-        var replaced = false
-        for (line in lines) {
+        for ((idx, line) in lines.withIndex()) {
             val t = line.trim()
             val header = sectionName(t)
             if (header != null) {
@@ -60,19 +80,18 @@ data class RglIni(val lines: List<String> = emptyList(), val lineEnding: String 
                 out.add(line)
                 continue
             }
-            if (current.equals(section, ignoreCase = true)) {
+            if (idx == targetIndex) {
                 val eq = t.indexOf('=')
-                if (!replaced && eq > 0 && t.substring(0, eq).trim().equals(key, ignoreCase = true)) {
-                    out.add("${t.substring(0, eq).trim()}=$value")
-                    replaced = true
-                    lastLineOfSection = out.size - 1
-                    continue
-                }
-                if (t.isNotEmpty()) lastLineOfSection = out.size
+                out.add("${t.substring(0, eq).trim()}=$value")
+                lastLineOfSection = out.size - 1
+                continue
+            }
+            if (current.equals(section, ignoreCase = true) && t.isNotEmpty()) {
+                lastLineOfSection = out.size
             }
             out.add(line)
         }
-        if (!replaced) {
+        if (targetIndex < 0) {
             if (sectionSeen) {
                 out.add(lastLineOfSection + 1, "$key=$value")
             } else {
@@ -219,16 +238,28 @@ data class RglConfigState(
         // High and Very high use HDR quality 2 unless `[PostFx] bDisableHighHDR` is set.
         val disableHighHdr = ini.get("PostFx", "bDisableHighHDR")?.trim()?.lowercase(Locale.US) in setOf("true", "1")
         val highHdr = if (disableHighHdr) "1" else "2"
+        val shadows = level >= 1
+        val characterShadows = level >= 1
+        val particles = level >= 1
+        val characterDetail = floatArrayOf(0.1f, 0.7f, 1.0f, 1.0f)[level]
+        val floraDegradeDistance = floatArrayOf(75f, 100f, 125f, 150f)[level]
         val writes = RglConfigOptions.WSE2_PRESET_VALUES.mapNotNull { (key, values) ->
             val v = values[level] ?: return@mapNotNull null
             key to (if (v == "HDR") highHdr else v)
-        } + ("Graphics.iPreset" to (level + 1).toString())
+        } + listOf(
+            "Graphics.iPreset" to (level + 1).toString(),
+            "ShadowMap.bShadowMap" to if (shadows) "true" else "false",
+            "FakeCharacterShadows.bFakeCharacterShadows" to if (characterShadows) "true" else "false",
+            "ParticleSystems.bParticleSystems" to if (particles) "true" else "false",
+            "Scene.fCharacterDetail" to String.format(Locale.US, "%.6f", characterDetail),
+            "Flora.fFloraDegradeDistance" to String.format(Locale.US, "%.6f", floraDegradeDistance)
+        )
         return copy(
-            shadows = level >= 1,
-            characterShadows = level >= 1,
-            particles = level >= 1,
-            characterDetail = floatArrayOf(0.1f, 0.7f, 1.0f, 1.0f)[level],
-            floraDegradeDistance = floatArrayOf(75f, 100f, 125f, 150f)[level],
+            shadows = shadows,
+            characterShadows = characterShadows,
+            particles = particles,
+            characterDetail = characterDetail,
+            floraDegradeDistance = floraDegradeDistance,
             presetWrites = writes
         )
     }

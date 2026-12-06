@@ -922,10 +922,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (clamped == current.selectedIndex) {
             return
         }
-        prefs().edit().putString(KEY_GPU_DRIVER, current.modeKeys[clamped]).apply()
+        val modeKey = current.modeKeys[clamped]
+        prefs().edit().putString(KEY_GPU_DRIVER, modeKey).apply()
+        if (!prefs().contains(KEY_CUSTOM_DRIVER_SHARED_BUFFERS)) {
+            _customDriverSharedBuffers.value = modeKey == "turnip"
+        }
         _driverState.value = current.copy(
             selectedIndex = clamped,
-            statusText = computeDriverStatusText(current.modeKeys[clamped])
+            statusText = computeDriverStatusText(modeKey)
         )
     }
 
@@ -1339,7 +1343,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _showFpsOverlay.value = prefs.getBoolean(KEY_SHOW_FPS_OVERLAY, false)
         _pictureSharpen.value = prefs.getBoolean(KEY_PICTURE_SHARPEN, true)
         _pictureFxaa.value = prefs.getBoolean(KEY_PICTURE_FXAA, false)
-        _customDriverSharedBuffers.value = prefs.getBoolean(KEY_CUSTOM_DRIVER_SHARED_BUFFERS, false)  // unset: by driver at launch
         _strictTso.value = prefs.getBoolean(KEY_STRICT_TSO, false)
         _recordPgoProfile.value = prefs.getBoolean(KEY_RECORD_PGO_PROFILE, false)
         refreshDiagnostics()
@@ -1349,6 +1352,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val driverIdx = DRIVER_MODE_KEYS.indexOf(savedDriver).takeIf { it >= 0 }
             ?: DRIVER_OPTIONS.indexOf(savedDriver).coerceAtLeast(0)
         val modeKey = DRIVER_MODE_KEYS[driverIdx]
+        _customDriverSharedBuffers.value = prefs.getBoolean(KEY_CUSTOM_DRIVER_SHARED_BUFFERS, modeKey == "turnip")
         prefs.edit().putString(KEY_GPU_DRIVER, modeKey).apply()
         _driverState.value = _driverState.value.copy(
             selectedIndex = driverIdx,
@@ -1425,8 +1429,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val path = RglConfigStore.moduleConfigFile(filesDir, moduleName).absolutePath
         rglLoaded = false
         settingsExecutor.execute {
-            val (cfg, source) = RglConfigStore.loadForModule(filesDir, moduleName)
             RglConfigStore.activateModuleConfig(filesDir, moduleName)
+            val (cfg, source) = RglConfigStore.loadForModule(filesDir, moduleName)
             // Defaults for a missing file are what the exe would write; an unreadable file is kept
             // (save moves it aside) and is not taken as the state on disk.
             rglOnDisk = if (source == RglConfigSource.LOADED) cfg else null

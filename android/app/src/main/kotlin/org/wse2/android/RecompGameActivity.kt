@@ -492,7 +492,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (!renderSizeChosen) {
+        if (R4Native.loadError == null && !renderSizeChosen && surfaceView.width > 0 && surfaceView.height > 0) {
             renderSizeChosen = true
             renderSize = cappedRenderSize(surfaceView.width, surfaceView.height)
             renderSize?.let { (w, h) ->

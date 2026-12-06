@@ -1143,6 +1143,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                                                           module_name.empty() ? std::string("Native") : module_name)) {
                 report("symmap: " + sym_map_path + "\n");
             }
+        } else {
+            wse::recomp::LoadedCode::set_sym_map_path({});
         }
     }
     // The script fast path (`script_fast_path.h`): `<work>/script_fast.off` turns it off,
@@ -1704,7 +1706,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                                 " mipgen_pf=" + format_fixed2(static_cast<double>(ds.mip_gens - last_mip_gens) / static_cast<double>(nf)) +
                                 " mipgen_gpu_ms=" + format_fixed2((ds.mip_gen_gpu_ms - last_mip_gpu_ms) / static_cast<double>(nf));
                         if (ft.thread_cpu_ms >= 0.0) line += " rt_cpu_ms=" + format_fixed1(ft.thread_cpu_ms);
-                        const double d3d_total_ms = static_cast<double>(shim_ns - last_shim_ns) / 1e6 -
+                        const std::uint64_t d_shim_ns = shim_ns >= last_shim_ns ? (shim_ns - last_shim_ns) : 0U;
+                        const double d3d_total_ms = static_cast<double>(d_shim_ns) / 1e6 -
                                                     (present_in_shim_ms - last_present_in_shim_ms);
                         line += " d3d_ms=" + format_fixed1(std::max(0.0, d3d_total_ms) / static_cast<double>(nf)) +
                                 " vk_ms=" + format_fixed1(static_cast<double>(ds.draw_ns - last_draw_ns) / 1e6 / static_cast<double>(nf));

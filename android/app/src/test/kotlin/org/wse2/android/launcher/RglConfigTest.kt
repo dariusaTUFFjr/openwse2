@@ -194,6 +194,23 @@ class RglConfigTest {
         assertEquals("1", capped.get("PostFx", "iHighDynamicRange"))
         // The launcher's frame-rate setting keeps [General] iMaxFrameRate.
         assertEquals(base.ini.get("General", "iMaxFrameRate"), veryHigh.get("General", "iMaxFrameRate"))
+        // Low preset must still write its false/75 defaults on a fresh INI missing those keys.
+        val low = RglIni.parse(RglConfigCodec.serialize(base.withQualityPreset("low")))
+        assertEquals("1", low.get("Graphics", "iPreset"))
+        assertEquals("false", low.get("ShadowMap", "bShadowMap"))
+        assertEquals("false", low.get("FakeCharacterShadows", "bFakeCharacterShadows"))
+        assertEquals("false", low.get("ParticleSystems", "bParticleSystems"))
+        assertEquals("0.100000", low.get("Scene", "fCharacterDetail"))
+        assertEquals("75.000000", low.get("Flora", "fFloraDegradeDistance"))
+    }
+
+    @Test
+    fun duplicateKeysUseLastOccurrenceAndSkipComments() {
+        val ini = RglIni.parse("[General]\n;iMaxFrameRate=10\niMaxFrameRate=60\niMaxFrameRate=120\n")
+        assertEquals("120", ini.get("General", "iMaxFrameRate"))
+        val updated = ini.with("General", "iMaxFrameRate", "90")
+        assertEquals("90", updated.get("General", "iMaxFrameRate"))
+        assertTrue(updated.lines.contains(";iMaxFrameRate=10"))
     }
 
     @Test
