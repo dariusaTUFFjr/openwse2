@@ -106,11 +106,15 @@ $valueDefs = @("(int(wse_postfx_op.x))", "(wse_postfx_p1)", "(wse_postfx_p2)", "
 $valueNames += @("ps_2_0", "ps_2_a", "ps_2_b", "PS_2_X", "vs_1_1", "vs_2_0", "vs_2_a")
 $valueDefs += @("ps_3_0", "ps_3_0", "ps_3_0", "ps_3_0", "vs_3_0", "vs_3_0", "vs_3_0")
 
-# The settings the game passes (rglRenderer::initPostFxShaders): FXAA is 0 when SMAA is on.
+# The settings the game passes: FXAA is 0 when SMAA is on. PS_3 is 1 when the device has
+# model 3 pixel shaders (rglRenderer::initPostFxShaders), and 0 in the support check before it
+# (rglGraphicsContext::checkLoadingPostEffects), which turns HDR off when that load fails.
 $sets = @()
-foreach ($pp in 0..3) {
-    foreach ($fxaa in 0..3) { $sets += , @(1, $fxaa, $pp, 0) }
-    foreach ($smaa in 1..3) { $sets += , @(1, 0, $pp, $smaa) }
+foreach ($ps3 in 0..1) {
+    foreach ($pp in 0..3) {
+        foreach ($fxaa in 0..3) { $sets += , @($ps3, $fxaa, $pp, 0) }
+        foreach ($smaa in 1..3) { $sets += , @($ps3, 0, $pp, $smaa) }
+    }
 }
 # D3DXFX_NOT_CLONEABLE | D3DXFX_LARGEADDRESSAWARE, as the game; no preshaders, which the phone does
 # not run: what they would work out once per frame the shaders work out per pixel instead.
@@ -152,7 +156,7 @@ try {
             $fx = [WseFx]::Compile($wrapper, ($names + $valueNames), ($vals + $valueDefs), $flags, [ref]$log)
             if ($fx -eq $null) {
                 if ($firstError -eq "") {
-                    $firstError = "FXAA=$($s[1]) POSTPROCESS=$($s[2]) SMAA=$($s[3]): " +
+                    $firstError = "PS_3=$($s[0]) FXAA=$($s[1]) POSTPROCESS=$($s[2]) SMAA=$($s[3]): " +
                         (($log -split "`n" | Where-Object { $_ -match "error" }) -join " ")
                 }
                 continue
