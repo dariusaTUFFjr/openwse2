@@ -162,9 +162,9 @@ inline void scan_mission_template_keys(std::string_view text, std::array<bool, 2
             prev1 = -1;
             continue;
         }
-        // Check for `(70|71) 1 <key_code>` or negated `(0x80000000 | (70|71)) 1 <key_code>`.
+        // Check for `(70|71) 1 <key_code>` with optional `neg` (0x80000000) / `this_or_next` (0x40000000).
         // Ignore 64-bit global-variable / register IDs (>= 256) and unrelated opcodes.
-        const std::uint64_t op_u = (prev2 >= 0) ? (static_cast<std::uint64_t>(prev2) & ~0x80000000ULL) : 0ULL;
+        const std::uint64_t op_u = (prev2 >= 0) ? (static_cast<std::uint64_t>(prev2) & ~0xC0000000ULL) : 0ULL;
         if (!overflow && (op_u == 70ULL || op_u == 71ULL) && prev1 == 1 && val > 0U && val < 256U) {
             keys_used[static_cast<std::size_t>(val)] = true;
         }
@@ -438,11 +438,15 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
     // hotkeys here, not from controls.dat; scripts.txt and simple_triggers.txt hold the ones called
     // from triggers.
     std::array<bool, 256> mt_keys{};
-    for (std::string_view fname : {"mission_templates.txt", "simple_triggers.txt", "scripts.txt"}) {
+    for (std::string_view fname : {"mission_templates.txt", "simple_triggers.txt"}) {
         std::string txt;
         if (vfs.read_text(join(fname), txt)) {
             mod_detect_detail::scan_mission_template_keys(txt, mt_keys);
         }
+    }
+    std::string scripts_txt;
+    if (vfs.read_text(join("scripts.txt"), scripts_txt)) {
+        mod_detect_detail::scan_mission_template_keys(scripts_txt, mt_keys);
     }
     std::array<bool, 256> custom_keys{};
     for (const auto& cs : bindings.custom_slots) {
@@ -460,19 +464,16 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
         }
     }
     // Also inspect script header names (skip body numbers to keep memory/time minimal).
-    {
-        std::string scripts_txt;
-        if (vfs.read_text(join("scripts.txt"), scripts_txt)) {
-            std::size_t pos = 0U;
-            while (pos < scripts_txt.size()) {
-                std::size_t end = scripts_txt.find('\n', pos);
-                if (end == std::string_view::npos) end = scripts_txt.size();
-                const std::string_view line = std::string_view(scripts_txt).substr(pos, end - pos);
-                pos = (end < scripts_txt.size()) ? end + 1U : end;
-                if (!line.empty() && std::isalpha(static_cast<unsigned char>(line.front()))) {
-                    corpus += mod_detect_detail::to_lower_ascii(line);
-                    corpus.push_back('\n');
-                }
+    if (!scripts_txt.empty()) {
+        std::size_t pos = 0U;
+        while (pos < scripts_txt.size()) {
+            std::size_t end = scripts_txt.find('\n', pos);
+            if (end == std::string_view::npos) end = scripts_txt.size();
+            const std::string_view line = std::string_view(scripts_txt).substr(pos, end - pos);
+            pos = (end < scripts_txt.size()) ? end + 1U : end;
+            if (!line.empty() && std::isalpha(static_cast<unsigned char>(line.front()))) {
+                corpus += mod_detect_detail::to_lower_ascii(line);
+                corpus.push_back('\n');
             }
         }
     }

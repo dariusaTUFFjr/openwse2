@@ -72,6 +72,7 @@ if ($null -eq $game) {
     if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { Fail "No folder chosen." }
     $game = $dlg.SelectedPath
 }
+$game = $game.TrimEnd('\', '/')
 foreach ($f in @("mb_warband_wse2_x64.exe", "mb_warband_wse2_x64.pdb", "lua5164.dll")) {
     if (-not (Test-Path (Join-Path $game $f))) {
         Fail "$f is missing from $game. Choose the Warband folder that has WSE2 installed."

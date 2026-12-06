@@ -39,12 +39,15 @@ public static class WseFx {
     }
     static byte[] Take(IntPtr buf) {
         if (buf == IntPtr.Zero) return new byte[0];
-        IntPtr p = Method<BufPtrFn>(buf, 3)(buf);
-        uint n = Method<BufSizeFn>(buf, 4)(buf);
-        byte[] b = new byte[n];
-        Marshal.Copy(p, b, 0, (int)n);
-        Method<ReleaseFn>(buf, 2)(buf);
-        return b;
+        try {
+            IntPtr p = Method<BufPtrFn>(buf, 3)(buf);
+            uint n = Method<BufSizeFn>(buf, 4)(buf);
+            byte[] b = new byte[n];
+            if (n > 0 && p != IntPtr.Zero) Marshal.Copy(p, b, 0, (int)n);
+            return b;
+        } finally {
+            Method<ReleaseFn>(buf, 2)(buf);
+        }
     }
     // FNV-1a, 64 bits: the key the phone computes for the same source and settings (shim_d3d9.h).
     public static ulong Fnv(ulong h, byte[] bytes) {
@@ -116,8 +119,8 @@ foreach ($ps3 in 0..1) {
         foreach ($smaa in 1..3) { $sets += , @($ps3, 0, $pp, $smaa) }
     }
 }
-# D3DXFX_NOT_CLONEABLE | D3DXFX_LARGEADDRESSAWARE, as the game; no preshaders, which the phone does
-# not run: what they would work out once per frame the shaders work out per pixel instead.
+# D3DXFX_NOT_CLONEABLE (0x800) | D3DXSHADER_NO_PRESHADER (0x100): fold per-frame expressions into
+# the shaders so each compiled post-effect pass is self-contained.
 $flags = [uint32](0x800 -bor 0x100)
 
 # The game loads the module's PostFx.fx, else the one in the game folder: every one there is.

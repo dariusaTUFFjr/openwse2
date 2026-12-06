@@ -2287,6 +2287,7 @@ private:
                     return;
                 }
                 if (t.long_press_fired) {
+                    park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
                     return;
                 }
                 // Record clean single taps for double-tap RMB detection on World Map.
@@ -2298,17 +2299,19 @@ private:
                         map_last_tap_valid_ = true;
                     }
                 }
-                // Keep quick taps anchored to touch-down coords so finger-lift roll doesn't miss
-                // small Warband buttons; dragged items drop at the final lift position.
-                const float final_x = t.dragged ? x_px : t.start_x;
-                const float final_y = t.dragged ? y_px : t.start_y;
+                // Keep quick taps (and press-at-start drags whose LMB press has not fired yet)
+                // anchored to touch-down coords so finger-lift roll or a fast flick doesn't miss
+                // small Warband buttons or slider handles; active drags drop at the lift position.
+                const bool keep_start = !t.dragged || (t.press_at_start && tap_phase_ == TapPhase::hover_then_down);
+                const float final_x = keep_start ? t.start_x : x_px;
+                const float final_y = keep_start ? t.start_y : y_px;
                 map_screen_to_game_locked(final_x, final_y, cursor_x_, cursor_y_);
                 out_move_cx = cursor_x_;
                 out_move_cy = cursor_y_;
                 park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
                 if (t.defer_tap) {
-                    // Only click if the user tapped cleanly without scrolling/dragging or triggering hold-Ctrl!
-                    if (!t.dragged && !t.long_press_fired) {
+                    // Only click if the user tapped cleanly without scrolling/dragging.
+                    if (!t.dragged) {
                         tap_rmb_ = false;
                         tap_ctrl_ = false;
                         tap_phase_ = TapPhase::hover_then_down;
