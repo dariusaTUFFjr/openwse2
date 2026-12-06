@@ -9102,6 +9102,34 @@ int run_recomp_suite(const char* fixture_path) {
         fp.mode = sf::Mode::native;
         expect(exec(31, {4, 4}).orig == 1 && res(30, {4, 4}) == 1,
                "script fast path: an operation switched off stays with the game; the others stay on");
+
+        // Mode::off forwards every statement to the game.
+        fp.mode = sf::Mode::off;
+        orig_rax = 0;
+        const Out off_out = exec(30, {4, 4});
+        expect(off_out.orig == 1 && off_out.rax == 0, "script fast path: Mode::off leaves every operation to the game");
+
+        // Shadow mode: destination aliasing an input operand must not poison the input before orig runs.
+        fp.mode = sf::Mode::shadow;
+        const std::uint64_t reg6_va = fp.layout.registers() + 8 * 6;
+        put64(reg6_va, 3);
+        orig_rax = 1;
+        orig_dest_va = 0;
+        const auto saved_orig = fp.orig;
+        static std::int64_t s_seen_in_orig = -1;
+        static std::uint64_t s_alias_reg_va = 0;
+        s_seen_in_orig = -1;
+        s_alias_reg_va = reg6_va;
+        fp.orig = [](CpuState* st) {
+            std::memcpy(&s_seen_in_orig, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(s_alias_reg_va)), 8);
+            const std::int64_t out_val = s_seen_in_orig == 3 ? 444 : -1;
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s_alias_reg_va)), &out_val, 8);
+            win64_return(*st, 1U);
+        };
+        const Out alias_out = exec(525, {kReg | 6, kReg | 6, 7});
+        fp.orig = saved_orig;
+        expect(alias_out.rax == 1 && s_seen_in_orig == 3 && get64(reg6_va) == 444 && fp.shadow_differed() == 1,
+               "script fast path: shadow mode does not poison an aliased input operand before calling orig");
     }
     // Runtime::override_function, ScriptTelemetry (trigger_burst + trigger_opcodes), and
     // rglAsyncTaskPool::endBatch host spin-yield replacement.
@@ -9193,8 +9221,8 @@ int run_recomp_suite(const char* fixture_path) {
             static ScriptTelemetry* s_tel = nullptr;
             static std::uint64_t s_conseq_va = 0;
             static std::uint32_t s_stmt_call_script = 1U;                         // op 1 (call_script)
-            static std::uint32_t s_stmt_leaf_a = 1700U | 0x40000000U;             // op 1700 with neg flag
-            static std::uint32_t s_stmt_leaf_b = 710U | 0x80000000U;              // op 710 with this_or_next flag
+            static std::uint32_t s_stmt_leaf_a = 1700U | 0x40000000U;             // op 1700 with this_or_next flag
+            static std::uint32_t s_stmt_leaf_b = 710U | 0x80000000U;              // op 710 with neg flag
             static std::uint64_t s_inner_blk_va = 0;
 
             ScriptTelemetry tel;

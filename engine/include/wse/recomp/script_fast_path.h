@@ -6,8 +6,8 @@
 // sped-up world map (3-7 FPS, 65% of the game thread in the script interpreter) are those
 // statements. A plain `eq` cost about 105 ns, nearly all of it the translated `execute` itself: its
 // 0x29570-byte frame, the register file stored and reloaded around each operand read, and the
-// stores of the WSE2 frame setup. Measured shares of traced script time: battle, the ten operations
-// below 68%; map, eq + party_slot_eq about 40%.
+// stores of the WSE2 frame setup. Measured shares of traced script time: battle, the first ten
+// operations below 68%; map, eq + party_slot_eq about 40%.
 //
 // Each operation does exactly what the retail handler does (read from its disassembly, cited at
 // each). Any case the handler would report as a script error, write through a global variable,
@@ -175,7 +175,7 @@ public:
         const std::uint32_t word = detail::rd<std::uint32_t>(stmt);
         const std::uint32_t op = word & 0x0FFFFFFFU;
         const int hi = detail::handled_index(op);
-        if (hi < 0 || off_[static_cast<std::size_t>(hi)].load(std::memory_order_relaxed) ||
+        if (mode == Mode::off || hi < 0 || off_[static_cast<std::size_t>(hi)].load(std::memory_order_relaxed) ||
             detail::rd<std::int32_t>(layout.skip_statement) != 0 ||
             ((s->gpr[9] & 0xFFU) == 0 &&
              detail::rd<std::int32_t>(layout.op_override_table + 0xA0U + 4ULL * op) != -2)) {
@@ -198,16 +198,31 @@ public:
         if (!res && this_or_next) res = true;
 
         if (mode == Mode::shadow) {
-            // A wrong value where the result goes (the game writes it on every path taken here),
-            // so a slot that already held the right value cannot hide a wrong address.
-            if (e.dest_kind != 0) detail::wr<std::int64_t>(e.dest_va, ~e.value);
+            // A wrong value where the result goes (unless the destination aliases an input operand
+            // such as `agent_get_slot(":a", ":a", 7)`), so a slot that already held the right value
+            // cannot hide a wrong address. Save the prior bytes so an error path in the game that
+            // does not write cannot leave poisoned memory behind.
+            const bool alias_dest = e.dest_kind != 0 && dest_aliases_input(stmt, locals, count, e.dest_va);
+            const std::int64_t saved_dest = e.dest_kind != 0 ? detail::rd<std::int64_t>(e.dest_va) : 0;
+            std::uint8_t saved_pos[64]{};
+            std::uint8_t poison_pos[64]{};
+            if (e.dest_kind != 0 && !alias_dest) detail::wr<std::int64_t>(e.dest_va, ~e.value);
             if (e.pos_index >= 0) {
-                std::uint8_t poison[64];
-                for (std::size_t i = 0; i < sizeof(poison); ++i) poison[i] = static_cast<std::uint8_t>(~e.pos[i]);
-                std::memcpy(pos_ptr(e.pos_index), poison, sizeof(poison));
+                std::memcpy(saved_pos, pos_ptr(e.pos_index), sizeof(saved_pos));
+                for (std::size_t i = 0; i < sizeof(poison_pos); ++i) {
+                    poison_pos[i] = static_cast<std::uint8_t>(~e.pos[i]);
+                }
+                std::memcpy(pos_ptr(e.pos_index), poison_pos, sizeof(poison_pos));
             }
             orig(s);
-            compare(op, hi, e, res, sets_skip, s);
+            if (!compare(op, hi, e, res, sets_skip, s)) {
+                if (e.dest_kind != 0 && !alias_dest && detail::rd<std::int64_t>(e.dest_va) == ~e.value) {
+                    detail::wr<std::int64_t>(e.dest_va, saved_dest);
+                }
+                if (e.pos_index >= 0 && std::memcmp(pos_ptr(e.pos_index), poison_pos, sizeof(poison_pos)) == 0) {
+                    std::memcpy(pos_ptr(e.pos_index), saved_pos, sizeof(saved_pos));
+                }
+            }
             return;
         }
         detail::wr<std::uint8_t>(layout.script_error, 0);
@@ -267,6 +282,18 @@ private:
         return true;
     }
 
+    bool dest_aliases_input(std::uint64_t stmt, std::uint64_t locals, std::int32_t count, std::uint64_t va) const {
+        for (int i = 1; i < 3 && i < count; ++i) {
+            const auto raw = detail::rd<std::int64_t>(stmt + 8 + 8ULL * static_cast<unsigned>(i));
+            if (raw <= 0) continue;
+            const int tag = static_cast<int>((raw >> 56) & 0x7F);
+            const auto idx = static_cast<std::int64_t>(static_cast<std::int32_t>(raw & 0x00FFFFFFFFFFFFFFLL));
+            if (tag == 1 && layout.registers() + 8 * idx == va) return true;
+            if (tag == 17 && locals + 8 * idx == va) return true;
+        }
+        return false;
+    }
+
     // `mbSlots::get` (0x140218520): 0 outside the vector.
     static std::int64_t slot_get(std::uint64_t slots, std::int32_t i) {
         if (i < 0) return 0;
@@ -290,10 +317,7 @@ private:
     // by 0x4F over 0x2717 slots, 1000 probes; -1 when not found.
     static std::int32_t raw_index(std::uint64_t hv, std::int32_t id) {
         constexpr std::int32_t kSlots = 0x2717;
-        if (id < kSlots && detail::rd<std::int32_t>(hv + 8 * static_cast<std::int64_t>(id)) == id) {
-            return detail::rd<std::int32_t>(hv + 8 * static_cast<std::int64_t>(id) + 4);
-        }
-        std::int32_t h = id % kSlots;
+        std::int32_t h = id < kSlots ? id : (id % kSlots);
         if (detail::rd<std::int32_t>(hv + 8 * static_cast<std::int64_t>(h)) == id) {
             return detail::rd<std::int32_t>(hv + 8 * static_cast<std::int64_t>(h) + 4);
         }
@@ -458,14 +482,14 @@ private:
         }
     }
 
-    // `mbParty::getPosition` (0x1401C30D0, party + 0xA8) of both, rglVector4 subtraction
-    // (0x140319AA0, first minus second) and length (0x140319990: x*x + y*y, then + z*z, sqrtss).
-    static float party_distance(std::uint64_t p1, std::uint64_t p2) {
+    // rglVector4 subtraction (0x140319AA0, first minus second) and length (0x140319990: single
+    // precision, x*x + y*y first, then + z*z, sqrtss, no fused multiply-add).
+    static float vec3_distance(std::uint64_t va1, std::uint64_t va2) {
 #pragma clang fp contract(off)
         float a[3];
         float b[3];
-        std::memcpy(a, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p1 + 0xA8)), sizeof(a));
-        std::memcpy(b, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p2 + 0xA8)), sizeof(b));
+        std::memcpy(a, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(va1)), sizeof(a));
+        std::memcpy(b, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(va2)), sizeof(b));
         const float dx = a[0] - b[0];
         const float dy = a[1] - b[1];
         const float dz = a[2] - b[2];
@@ -475,6 +499,11 @@ private:
         const float sum_xy = xx + yy;
         const float sum = sum_xy + zz;
         return std::sqrt(sum);
+    }
+
+    // `mbParty::getPosition` (0x1401C30D0, party + 0xA8) of both.
+    static float party_distance(std::uint64_t p1, std::uint64_t p2) {
+        return vec3_distance(p1 + 0xA8, p2 + 0xA8);
     }
 
     // `rglRound` (0x1402A1B10): r = (int)floorf(x), plus one only when x - floorf(x) > 0.5f
@@ -490,28 +519,17 @@ private:
         return true;
     }
 
-    // rglVector4 subtraction (0x140319AA0) and length (0x140319990, single precision, x*x + y*y
-    // first, no fused multiply-add), times 100.0f, truncated to an int64 (`cvttss2si`).
+    // Position origins (+48), times 100.0f, truncated to an int64 (`cvttss2si`).
     std::int64_t distance_cm(std::int32_t p1, std::int32_t p2) const {
 #pragma clang fp contract(off)
-        float a[3];
-        float b[3];
-        std::memcpy(a, reinterpret_cast<const char*>(pos_ptr(p1)) + 48, sizeof(a));
-        std::memcpy(b, reinterpret_cast<const char*>(pos_ptr(p2)) + 48, sizeof(b));
-        const float dx = a[0] - b[0];
-        const float dy = a[1] - b[1];
-        const float dz = a[2] - b[2];
-        const float xx = dx * dx;
-        const float yy = dy * dy;
-        const float zz = dz * dz;
-        const float sum_xy = xx + yy;
-        const float sum = sum_xy + zz;
-        const float len = std::sqrt(sum);
+        const float len = vec3_distance(
+            static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reinterpret_cast<const char*>(pos_ptr(p1)) + 48)),
+            static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reinterpret_cast<const char*>(pos_ptr(p2)) + 48)));
         const float cm = len * 100.0f;
         return detail::cvttss2si64(cm);
     }
 
-    void compare(std::uint32_t op, int hi, const Effects& e, bool res, bool sets_skip, const CpuState* s) {
+    bool compare(std::uint32_t op, int hi, const Effects& e, bool res, bool sets_skip, const CpuState* s) {
         const std::uint64_t n = checked_.fetch_add(1, std::memory_order_relaxed) + 1;
         const bool orig_res = (s->gpr[0] & 0xFFU) != 0;
         const bool orig_skip = detail::rd<std::int32_t>(layout.skip_statement) != 0;
@@ -542,6 +560,7 @@ private:
                           static_cast<unsigned long long>(differed_.load(std::memory_order_relaxed)));
             log_fn(line);
         }
+        return same;
     }
 };
 
