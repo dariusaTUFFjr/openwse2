@@ -320,14 +320,14 @@ private:
         return detail::rd<std::int32_t>(p + 8) == 1 ? p : 0;
     }
 
-    // `mbCheckTroop` (0x1401C50D0) then `mbGame::getTroop` (0x1400DC7C0): troops at g_game+0x13E30,
+    // `mbCheckTroop` then `mbGame::getTroop` (0x1400DC7C0): troops at g_game+0x13E30,
     // 0xA28 bytes each, count at +0x13E38; 0 when the handler would report an error.
     std::uint64_t troop(std::int32_t id) const {
         const auto g = detail::rd<std::uint64_t>(layout.game);
         if (g == 0 || id < 0 || id >= detail::rd<std::int32_t>(g + 0x13E38)) return 0;
         return detail::rd<std::uint64_t>(g + 0x13E30) + static_cast<std::uint64_t>(id) * 0xA28ULL;
     }
-    // `mbCheckFaction` (0x1401C5090) then `mbGame::getFaction` (0x1400DC930): factions at
+    // `mbCheckFaction` then `mbGame::getFaction` (0x1400DC930): factions at
     // g_game+0x13E70, 0x5C0 bytes each, count at +0x13E78.
     std::uint64_t faction(std::int32_t id) const {
         const auto g = detail::rd<std::uint64_t>(layout.game);
