@@ -7477,6 +7477,7 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     // thread while a frame is drawn, and a transcode under the lock held up every draw call.
     const auto t_start = std::chrono::steady_clock::now();
     bool prefer_bc = false, bc_supported = false, prefer_etc2 = false, etc2_supported = false, simulate_etc2 = false;
+    bool rgba8_bc3 = false;
     std::uint32_t max_texture_size = 0U;
     unsigned etc2_threads = 0U;
     std::string cache_dir;
@@ -7490,6 +7491,7 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
         prefer_etc2 = impl_->config.prefer_etc2;
         etc2_supported = impl_->report.texture_compression_etc2;
         simulate_etc2 = impl_->config.simulate_etc2;
+        rgba8_bc3 = impl_->config.rgba8_bc3;
         max_texture_size = impl_->config.max_texture_size;
         etc2_threads = impl_->config.etc2_threads;
         cache_dir = impl_->config.texture_cache_dir;
@@ -7508,6 +7510,9 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     const std::uint32_t layers = (kind == 1) ? 6U : 1U;
     const VkFormat bc_fmt = dds_bc_to_vk(view.format);
     const bool use_bc = prefer_bc && bc_supported && bc_fmt != VK_FORMAT_UNDEFINED;
+    // Test switch: BC3 decoded to RGBA8 (4x the memory of ETC2), so capped at 512 pixels.
+    const bool bc3_as_rgba8 = rgba8_bc3 && !use_bc && view.format == wse::asset::DdsFormat::BC3_UNORM;
+    if (bc3_as_rgba8 && (max_texture_size == 0U || max_texture_size > 512U)) max_texture_size = 512U;
 
     // Optional P10.7 mip cap when decoding to RGBA8 or transcoding to ETC2.
     std::uint32_t first_mip = use_bc ? 0U : wse::asset::first_mip_for_cap(view.width, view.height, view.mip_count, max_texture_size);
@@ -7515,7 +7520,7 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     std::uint32_t out_h = std::max<std::uint32_t>(1U, view.height >> first_mip);
     std::uint32_t out_levels = view.mip_count - first_mip;
 
-    const bool want_etc2 = !use_bc && ((prefer_etc2 && etc2_supported) || simulate_etc2);
+    const bool want_etc2 = !use_bc && !bc3_as_rgba8 && ((prefer_etc2 && etc2_supported) || simulate_etc2);
     wse::asset::etc2::Image etc_img;
     bool from_cache = false;
     std::uint64_t transcode_ns = 0U, cache_written = 0U;

@@ -1387,15 +1387,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         cfg.texture_cache_dir = tex_cache_dir.string();
     }
     cfg.max_texture_size = static_cast<std::uint32_t>(std::max<jint>(0, max_texture_size));
-    // Test switch, `<work>/etc2.off` (adb run-as touch): textures load uncompressed (RGBA8) instead
-    // of converted to ETC2, to tell a conversion fault from a drawing one. RGBA8 takes 4-8x the
-    // memory, so textures are also capped at 512 pixels (colors stay the same, only less sharp).
+    // Test switch, `<work>/etc2.off` (adb run-as touch): BC3 (DXT5) textures load uncompressed
+    // (RGBA8, at most 512 pixels) instead of converted to ETC2, to tell a conversion fault from a
+    // drawing one; other textures stay ETC2. Every texture as RGBA8 ran a 6 GB phone out of memory.
     {
         std::error_code eec;
         if (std::filesystem::exists(work / "etc2.off", eec)) {
-            cfg.prefer_etc2 = false;
-            if (cfg.max_texture_size == 0U || cfg.max_texture_size > 512U) cfg.max_texture_size = 512U;
-            report("textures: etc2.off present, loading uncompressed (RGBA8), at most 512 pixels\n");
+            cfg.rgba8_bc3 = true;
+            report("textures: etc2.off present, DXT5 textures load uncompressed (RGBA8), at most 512 pixels\n");
         }
     }
     cfg.native_window = init_win;
