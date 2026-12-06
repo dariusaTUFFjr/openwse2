@@ -270,7 +270,7 @@ struct VertexFetch {
     bool shorts = true;   // R16G16_SSCALED and R16G16B16A16_SSCALED (optional in Vulkan)
 };
 
-enum class VertexFix : std::uint8_t { none, bgra, u8, s16 };
+enum class VertexFix : std::uint8_t { none, bgra, u8, s16_2, s16_4 };
 
 [[nodiscard]] VkFormat map_decl_type(std::uint8_t type, const VertexFetch& hw, VertexFix& fix) noexcept {
     fix = VertexFix::none;
@@ -289,11 +289,11 @@ enum class VertexFix : std::uint8_t { none, bgra, u8, s16 };
         return VK_FORMAT_R8G8B8A8_UNORM;
     case 6:                                              // SHORT2
         if (hw.shorts) return VK_FORMAT_R16G16_SSCALED;
-        fix = VertexFix::s16;
+        fix = VertexFix::s16_2;
         return VK_FORMAT_R16G16_SNORM;
     case 7:                                              // SHORT4
         if (hw.shorts) return VK_FORMAT_R16G16B16A16_SSCALED;
-        fix = VertexFix::s16;
+        fix = VertexFix::s16_4;
         return VK_FORMAT_R16G16B16A16_SNORM;
     case 8: return VK_FORMAT_R8G8B8A8_UNORM;             // UBYTE4N
     case 9: return VK_FORMAT_R16G16_SNORM;               // SHORT2N
@@ -1011,6 +1011,7 @@ struct PipelineKey {
     std::uint32_t bgra_swz_mask = 0;  // vertex shader inputs per VertexFix (bit = input register)
     std::uint32_t u8_fix_mask = 0;
     std::uint32_t s16_fix_mask = 0;
+    std::uint32_t s16_2_fix_mask = 0;
     bool operator==(const PipelineKey& o) const noexcept = default;
 };
 
@@ -1035,7 +1036,7 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
             (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53);
         hash_mix(h, packed);
-        hash_mix(h, k.bgra_swz_mask);
+        hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
         return static_cast<std::size_t>(h);
     }
@@ -3393,16 +3394,14 @@ struct VulkanD3d9Backend::Impl {
         sampler_set_cache.clear();
         ++draw_cache_gen;
         for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
-        if (t.render_target) {
-            destroy_target_framebuffers();
-            for (auto& [sid, s] : surfaces) {
-                (void)sid;
-                if (s.parent_tex == 0U || s.view == VK_NULL_HANDLE) continue;
-                const auto pt = textures.find(s.parent_tex);
-                if (pt != textures.end() && pt->second.img == t.img) {
-                    vk.destroy_image_view(h.device, s.view, nullptr);
-                    s.view = VK_NULL_HANDLE;
-                }
+        destroy_target_framebuffers();
+        for (auto& [sid, s] : surfaces) {
+            (void)sid;
+            if (s.parent_tex == 0U || s.view == VK_NULL_HANDLE) continue;
+            const auto pt = textures.find(s.parent_tex);
+            if (pt != textures.end() && pt->second.img == t.img) {
+                vk.destroy_image_view(h.device, s.view, nullptr);
+                s.view = VK_NULL_HANDLE;
             }
         }
         destroy_texture_gpu(t);
@@ -4636,6 +4635,7 @@ void main() {
     }
 
     void destroy_backbuffer() noexcept {
+        destroy_target_framebuffers();
         destroy_postfx_targets();
         if (bb_fb != VK_NULL_HANDLE) {
             vk.destroy_framebuffer(h.device, bb_fb, nullptr);
@@ -5918,7 +5918,7 @@ void main() {
         ici.usage = s.depth          ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                     : s.samples > 1U ? (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
                                      : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                        VK_IMAGE_USAGE_SAMPLED_BIT);
+                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vk.create_image(h.device, &ici, nullptr, &s.img) != VK_SUCCESS) {
@@ -5942,7 +5942,7 @@ void main() {
         ivci.subresourceRange = {static_cast<VkImageAspectFlags>(s.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT),
                                  0U, 1U, 0U, 1U};
         if (vk.create_image_view(h.device, &ivci, nullptr, &s.view) != VK_SUCCESS) {
-            s.view = VK_NULL_HANDLE;
+            destroy_surface_gpu(s);
             return false;
         }
         s.layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -6260,7 +6260,6 @@ void main() {
         r.extent = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(hh), 1U};
         vk.cmd_resolve_image(frame_cmd, from.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.img,
                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &r);
-        mark_pass_end();
 
         // The multisampled target is drawn into again; a texture is sampled next.
         image_barrier(from.img, VK_IMAGE_ASPECT_COLOR_BIT, 1U, 1U, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -6276,7 +6275,9 @@ void main() {
                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        mark_pass_end();
         *to.layout = after;
+        if (dst == 0U) frame_touched_rt = true;
         if (is_texture && ds->level == 0U) {
             if (const auto tit = textures.find(ds->parent_tex); tit != textures.end()) tit->second.mips_dirty = true;
         }
@@ -6537,13 +6538,15 @@ void main() {
                             const VertexDeclObj* decl) {
         if (const auto it = pipeline_cache_map.find(key); it != pipeline_cache_map.end()) return it->second;
 
-        const std::array<std::uint32_t, 3> vs_spec_vals{key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask};
-        const std::array<VkSpecializationMapEntry, 3> vs_spec_entries{{
+        const std::array<std::uint32_t, 4> vs_spec_vals{
+            key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask};
+        const std::array<VkSpecializationMapEntry, 4> vs_spec_entries{{
             {0U, 0U, sizeof(std::uint32_t)},
             {1U, 4U, sizeof(std::uint32_t)},
             {2U, 8U, sizeof(std::uint32_t)},
+            {3U, 12U, sizeof(std::uint32_t)},
         }};
-        const VkSpecializationInfo vs_spec_info{3U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
+        const VkSpecializationInfo vs_spec_info{4U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
 
         const std::int32_t alpha_func_val = static_cast<std::int32_t>(key.alpha_func);
         const VkSpecializationMapEntry ps_spec_entry{0U, 0U, sizeof(std::int32_t)};
@@ -6828,7 +6831,7 @@ void main() {
         } else {
             // Vertex shader inputs fetched in a stand-in format (VertexFix) where the device lacks
             // the real one.
-            std::uint32_t bgra_swz_mask = 0U, u8_fix_mask = 0U, s16_fix_mask = 0U;
+            std::uint32_t bgra_swz_mask = 0U, u8_fix_mask = 0U, s16_fix_mask = 0U, s16_2_fix_mask = 0U;
             const VertexFetch hw = vertex_fetch();
             if ((!hw.bgra || !hw.ubyte4 || !hw.shorts) && decl != nullptr) {
                 for (const d3d9sh::Semantic& in : vs.info.inputs) {
@@ -6841,7 +6844,8 @@ void main() {
                                 const std::uint32_t bit = static_cast<std::uint32_t>(1U) << in.reg;
                                 if (fix == VertexFix::bgra) bgra_swz_mask |= bit;
                                 if (fix == VertexFix::u8) u8_fix_mask |= bit;
-                                if (fix == VertexFix::s16) s16_fix_mask |= bit;
+                                if (fix == VertexFix::s16_4) s16_fix_mask |= bit;
+                                if (fix == VertexFix::s16_2) s16_2_fix_mask |= bit;
                             }
                             break;
                         }
@@ -6881,6 +6885,7 @@ void main() {
             pkey.bgra_swz_mask = bgra_swz_mask;
             pkey.u8_fix_mask = u8_fix_mask;
             pkey.s16_fix_mask = s16_fix_mask;
+            pkey.s16_2_fix_mask = s16_2_fix_mask;
             if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
             if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {
@@ -7931,7 +7936,7 @@ void VulkanD3d9Backend::create_surface(std::uint64_t id, std::uint32_t width, st
                                        std::uint32_t samples) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     if (const auto old = impl_->surfaces.find(id); old != impl_->surfaces.end()) {
-        if (impl_->gpu_ready && old->second.view != VK_NULL_HANDLE) {
+        if (impl_->gpu_ready && (old->second.view != VK_NULL_HANDLE || old->second.img != VK_NULL_HANDLE)) {
             impl_->wait_all_locked();
             impl_->destroy_target_framebuffers();
             impl_->destroy_surface_gpu(old->second);
@@ -7962,7 +7967,7 @@ void VulkanD3d9Backend::destroy_surface(std::uint64_t id) {
     impl_->flush_pending_draw();
     const auto it = impl_->surfaces.find(id);
     if (it == impl_->surfaces.end()) return;
-    if (impl_->gpu_ready && it->second.view != VK_NULL_HANDLE) {
+    if (impl_->gpu_ready && (it->second.view != VK_NULL_HANDLE || it->second.img != VK_NULL_HANDLE)) {
         impl_->wait_all_locked();
         impl_->destroy_target_framebuffers();
         impl_->destroy_surface_gpu(it->second);
@@ -8029,7 +8034,8 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
     Impl::Target ct{};
     if (!impl_->color_target(impl_->active_rt, ct)) (void)impl_->color_target(0U, ct);
     Impl::Target dt{};
-    const bool has_depth = impl_->depth_target(impl_->active_ds, dt) && dt.width >= ct.width && dt.height >= ct.height;
+    const bool has_depth = impl_->depth_target(impl_->active_ds, dt) && dt.width >= ct.width &&
+                           dt.height >= ct.height && dt.samples == ct.samples;
     const std::uint32_t tw = ct.width, th = ct.height;
     const float r = static_cast<float>((argb >> 16) & 0xFFU) / 255.0F;
     const float g = static_cast<float>((argb >> 8) & 0xFFU) / 255.0F;

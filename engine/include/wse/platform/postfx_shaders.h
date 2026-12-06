@@ -53,8 +53,9 @@ layout(location = 0) out vec4 fragColor;
 layout(set = 0, binding = 0) uniform sampler2D src;
 
 void main() {
-    ivec2 mx = max(textureSize(src, 0) - ivec2(1), ivec2(0));
-    fragColor = texelFetch(src, clamp(ivec2(gl_FragCoord.xy), ivec2(0), mx), 0);
+    ivec2 sz = textureSize(src, 0);
+    ivec2 mx = max(sz - ivec2(1), ivec2(0));
+    fragColor = texelFetch(src, clamp(ivec2(uv * vec2(sz)), ivec2(0), mx), 0);
 }
 )glsl";
 
@@ -98,7 +99,7 @@ void main() {
     const mediump float kTiny = 1.0 / 16384.0;
     ivec2 sz = textureSize(src, 0);
     ivec2 mx = max(sz - ivec2(1), ivec2(0));
-    ivec2 sp = ivec2(gl_FragCoord.xy);
+    ivec2 sp = ivec2(uv * vec2(sz));
 
     mediump vec3 b = texelFetch(src, clamp(sp + ivec2(0, -1), ivec2(0), mx), 0).rgb;
     mediump vec3 d = texelFetch(src, clamp(sp + ivec2(-1, 0), ivec2(0), mx), 0).rgb;
@@ -172,7 +173,7 @@ float casAprxMedRcp(float a) {
 void main() {
     ivec2 sz = textureSize(src, 0);
     ivec2 mxCoord = max(sz - ivec2(1), ivec2(0));
-    ivec2 sp = ivec2(gl_FragCoord.xy);
+    ivec2 sp = ivec2(uv * vec2(sz));
 
     vec3 b = texelFetch(src, clamp(sp + ivec2(0, -1), ivec2(0), mxCoord), 0).rgb;
     vec3 d = texelFetch(src, clamp(sp + ivec2(-1, 0), ivec2(0), mxCoord), 0).rgb;

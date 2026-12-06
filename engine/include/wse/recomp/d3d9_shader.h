@@ -595,6 +595,7 @@ private:
             g += "layout(constant_id = 0) const uint wse_bgra_mask = 0u;\n";
             g += "layout(constant_id = 1) const uint wse_u8_mask = 0u;\n";
             g += "layout(constant_id = 2) const uint wse_s16_mask = 0u;\n";
+            g += "layout(constant_id = 3) const uint wse_s16_2_mask = 0u;\n";
             for (const Semantic& in : s_.inputs) {
                 const std::string rn = std::to_string(in.reg);
                 g += "layout(location = " + rn + ") in vec4 v" + rn + ";\n";
@@ -606,6 +607,8 @@ private:
                                 " * 255.0);\n";
                     prologue += "    if ((wse_s16_mask & " + bit + ") != 0u) vin" + rn + " = round(vin" + rn +
                                 " * 32767.0);\n";
+                    prologue += "    if ((wse_s16_2_mask & " + bit + ") != 0u) vin" + rn + ".xy = round(vin" + rn +
+                                ".xy * 32767.0);\n";
                 } else {
                     prologue += "    vec4 vin" + rn + " = v" + rn + ";\n";
                 }
