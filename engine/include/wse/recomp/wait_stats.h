@@ -377,18 +377,24 @@ inline void register_current_thread(long host_tid, std::uint64_t guest_start, st
     m.work_wall_ticks = clock_ticks();
     m.work_cpu_ok = current_thread_cpu_ns(m.work_cpu_ns);
     m.work_from_wake = true;
+    m.cpu_ns = m.work_cpu_ns;
+    m.cpu_ok = m.work_cpu_ok;
+    m.cpu_sample_ticks = 0U;
+    m.sched_sample_ticks = 0U;
 }
 
 // Refreshes `m`'s cached CPU time / core / nice / affinity when they are older than the limits
 // above. The kernel calls this while holding its lock on every signal with waiters, and every
 // wake calls it, so the syscalls must stay rare: a stale value is off by at most 1 ms of CPU.
 inline ThreadMeta& thread_sample(ThreadMeta& m, std::uint64_t now_ticks) noexcept {
-    if (m.cpu_sample_ticks == 0U || ticks_to_ns(now_ticks - m.cpu_sample_ticks) >= kCpuSampleRefreshNs) {
+    if (m.cpu_sample_ticks == 0U || now_ticks < m.cpu_sample_ticks ||
+        ticks_to_ns(now_ticks - m.cpu_sample_ticks) >= kCpuSampleRefreshNs) {
         m.cpu_sample_ticks = now_ticks;
         m.cpu_ok = current_thread_cpu_ns(m.cpu_ns);
         m.core = current_cpu_core();
     }
-    if (m.sched_sample_ticks == 0U || ticks_to_ns(now_ticks - m.sched_sample_ticks) >= kSchedSampleRefreshNs) {
+    if (m.sched_sample_ticks == 0U || now_ticks < m.sched_sample_ticks ||
+        ticks_to_ns(now_ticks - m.sched_sample_ticks) >= kSchedSampleRefreshNs) {
         m.sched_sample_ticks = now_ticks;
         m.nice_ok = current_thread_nice(m.nice);
         m.aff_ok = current_thread_affinity_mask(m.aff);

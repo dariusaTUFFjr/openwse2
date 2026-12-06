@@ -76,7 +76,7 @@ inline constexpr std::uint64_t kBlockNumStmtsOff = 0x08;
 inline constexpr std::uint64_t kBlockNameStrOff = 0x18;
 inline constexpr std::uint64_t kBlockSize = 0x60;
 
-inline constexpr std::uint32_t kStatementOpcodeMask = 0x3FFFFFFFU;
+inline constexpr std::uint32_t kStatementOpcodeMask = 0x0FFFFFFFU;
 
 // Verified against `rglAsyncTaskPool::endBatch` and `AsyncTaskThread` disassembly (resolved by PDB name).
 inline constexpr std::uint64_t kTaskPoolArgsBeginOff = 0x18;
@@ -639,7 +639,7 @@ inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kern
         std::memcpy(&fn_va, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(fns_base + elem_off)), 8);
         if (fn_va == 0) {
             (void)detail::atomic_fetch_add_i32(completed_ptr, 1);
-            break;
+            continue;
         }
         bool ok = false;
         (void)rt.call_guest(s, fn_va, {arg}, &ok);

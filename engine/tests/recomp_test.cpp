@@ -9435,12 +9435,13 @@ int run_recomp_suite(const char* fixture_path) {
             expect(after_in_batch == 0 && s.rip == ret_empty,
                    "run_async_task_pool_end_batch handles total_tasks == 0 cleanly");
 
-            // Edge case: negative / out-of-bounds idx breaks out of steal loop without crashing.
+            // Edge case: negative idx still counts as completed so the wait loop terminates.
             const std::int32_t neg_idx = -1;
+            const std::int32_t one_i32 = 1;
             std::memcpy(pool_mem.data() + sl::kTaskPoolArgsEndOff, &args_end, 8);
             std::memcpy(pool_mem.data() + sl::kTaskPoolFnsEndOff, &fns_end, 8);
             std::memcpy(pool_mem.data() + sl::kTaskPoolNextIdxOff, &neg_idx, 4);
-            std::memcpy(pool_mem.data() + sl::kTaskPoolTotalOff, &zero_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolTotalOff, &one_i32, 4);
             std::memcpy(pool_mem.data() + sl::kTaskPoolCompletedOff, &zero_i32, 4);
             (void)thr_test::call(s, "ReleaseSemaphore", {sem, 1, 0});
             const std::uint64_t ret_oob = 0x14025BBBBULL;
@@ -9448,7 +9449,31 @@ int run_recomp_suite(const char* fixture_path) {
             std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &ret_oob, 8);
             run_async_task_pool_end_batch(s, rt, kern, pool_va);
             expect(task_sum.load() == 100 && s.rip == ret_oob,
-                   "run_async_task_pool_end_batch safely ignores negative/out-of-bounds task index");
+                   "run_async_task_pool_end_batch counts negative/out-of-bounds task index as completed");
+
+            // Edge case: a null fn_va entry does not stop stealing subsequent tasks in the batch.
+            std::array<std::uint64_t, 2> mixed_args = {7, 13};
+            std::array<std::uint64_t, 2> mixed_fns = {0ULL, kTaskFnVa};
+            const auto mixed_args_beg = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mixed_args.data()));
+            const auto mixed_args_end = mixed_args_beg + mixed_args.size() * 8ULL;
+            const auto mixed_fns_beg = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mixed_fns.data()));
+            const auto mixed_fns_end = mixed_fns_beg + mixed_fns.size() * 8ULL;
+            const std::int32_t two_i32 = 2;
+            std::memcpy(pool_mem.data() + sl::kTaskPoolArgsBeginOff, &mixed_args_beg, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolArgsEndOff, &mixed_args_end, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolFnsBeginOff, &mixed_fns_beg, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolFnsEndOff, &mixed_fns_end, 8);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolNextIdxOff, &zero_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolTotalOff, &two_i32, 4);
+            std::memcpy(pool_mem.data() + sl::kTaskPoolCompletedOff, &zero_i32, 4);
+            (void)thr_test::call(s, "ReleaseSemaphore", {sem, 1, 0});
+            (void)thr_test::call(s, "ReleaseSemaphore", {sem, 1, 0});
+            const std::uint64_t ret_null = 0x14025CCCCULL;
+            s.gpr[4] -= 8;
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &ret_null, 8);
+            run_async_task_pool_end_batch(s, rt, kern, pool_va);
+            expect(task_sum.load() == 113 && s.rip == ret_null,
+                   "run_async_task_pool_end_batch continues stealing remaining tasks after a null fn_va");
 
             (void)thr_test::call(s, "CloseHandle", {sem});
         }
