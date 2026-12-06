@@ -25,6 +25,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -1015,6 +1016,39 @@ private:
             break;
         }
     }
+    // Vertices (or indices) a primitive count of `type` takes: list, strip and fan.
+    static std::uint32_t prim_vertices(std::uint32_t type, std::uint32_t count) {
+        switch (type) {
+        case 1: return count;                         // D3DPT_POINTLIST
+        case 2: return count * 2U;                    // D3DPT_LINELIST
+        case 3: return count == 0U ? 0U : count + 1U;  // D3DPT_LINESTRIP
+        case 4: return count * 3U;                    // D3DPT_TRIANGLELIST
+        case 5: case 6: return count == 0U ? 0U : count + 2U;  // TRIANGLESTRIP, TRIANGLEFAN
+        default: return 0U;
+        }
+    }
+    static constexpr std::uint64_t kMaxUpBytes = 16U << 20U;  // more than any real call
+    // Copies `n` bytes of the game's at `src` into the DrawPrimitiveUP vertex (or index) buffer,
+    // made larger when needed; DISCARD, as draws queued earlier still read the last call's.
+    bool up_upload(bool index, std::uint64_t src, std::uint32_t n, std::uint32_t idx_fmt) {
+        std::uint32_t& size = index ? up_index_size_ : up_vertex_size_;
+        const std::uint64_t id = index ? kUpIndices : kUpVertices;
+        if (size < n || (index && up_index_fmt_ != idx_fmt)) {
+            if (size != 0U) backend->destroy_buffer(id);
+            size = std::max<std::uint32_t>(std::bit_ceil(n), 64U * 1024U);
+            backend->create_buffer(id, index, size, true, index ? idx_fmt : 0U);
+            if (index) up_index_fmt_ = idx_fmt;
+        }
+        backend->update_buffer(
+            id, 0U, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(src)), n),
+            0x2000U);  // D3DLOCK_DISCARD
+        return true;
+    }
+    // After a ...UP draw stream 0 (and the indices) are unset, as D3D9 does.
+    static void up_unbind(DeviceState& st, bool indices) {
+        apply_sb_op(st, SbOp{SbOpKind::stream, 0U, 0U, 0U, 0U});
+        if (indices) apply_sb_op(st, SbOp{SbOpKind::indices, 0U, 0U, 0U, 0U});
+    }
     static void record_or_apply_sb(DeviceState& st, const SbOp& op) {
         if (st.recording_sb) {
             st.open_sb.push_back(op);
@@ -1543,6 +1577,10 @@ private:
     std::uint64_t frames_ = 0;
     std::uint64_t next_handle_ = 0x7E000000;
     std::uint64_t next_effect_shader_ = 0xE000000000000000ULL;
+    // DrawPrimitiveUP / DrawIndexedPrimitiveUP: the backend buffers their vertices and indices are
+    // copied into (ids no guest object has), and their sizes so far (0: not made yet).
+    static constexpr std::uint64_t kUpVertices = 0xE100000000000001ULL, kUpIndices = 0xE100000000000002ULL;
+    std::uint32_t up_vertex_size_ = 0, up_index_size_ = 0, up_index_fmt_ = 0;
     // Effect parameter handles: the name each was looked up by (stable storage: the guest reads
     // D3DXPARAMETER_DESC::Name through a pointer into it).
     std::map<std::uint64_t, std::string> handle_names_;
@@ -2182,6 +2220,50 @@ inline void D3d9::build_vtables() {
                                        static_cast<std::uint32_t>(win64_arg(s, 5)),
                                        static_cast<std::uint32_t>(win64_arg(s, 6)));
              }
+             ret(s, 0);
+         }},
+        // DrawPrimitiveUP(type, count, pVertexData, stride): vertices from the game's memory (WSE2
+        // draws its post effect quads this way: HDR, bloom, depth of field, FXAA, SMAA).
+        {"DrawPrimitiveUP", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
+             const auto type = static_cast<std::uint32_t>(win64_arg(s, 1));
+             const auto count = static_cast<std::uint32_t>(win64_arg(s, 2));
+             const auto stride = static_cast<std::uint32_t>(win64_arg(s, 4));
+             const std::uint64_t data = win64_arg(s, 3);
+             const std::uint64_t vbytes = std::uint64_t{prim_vertices(type, count)} * stride;
+             if (data == 0U || vbytes == 0U || vbytes > kMaxUpBytes) return ret(s, kD3dErrInvalidCall);
+             if (backend != nullptr && up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U)) {
+                 DeviceState& st = *o.dev_state;
+                 apply_sb_op(st, SbOp{SbOpKind::stream, 0U, 0U, stride, kUpVertices});
+                 backend->draw_primitive(st.draw, type, 0U, count);
+             }
+             up_unbind(*o.dev_state, false);
+             ret(s, 0);
+         }},
+        // DrawIndexedPrimitiveUP(type, minIndex, numVertices, count, pIndexData, indexFormat,
+        // pVertexData, stride).
+        {"DrawIndexedPrimitiveUP", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
+             const auto type = static_cast<std::uint32_t>(win64_arg(s, 1));
+             const auto min_v = static_cast<std::uint32_t>(win64_arg(s, 2));
+             const auto num_v = static_cast<std::uint32_t>(win64_arg(s, 3));
+             const auto count = static_cast<std::uint32_t>(win64_arg(s, 4));
+             const std::uint64_t idx = win64_arg(s, 5);
+             const auto idx_fmt = static_cast<std::uint32_t>(win64_arg(s, 6));
+             const std::uint64_t data = win64_arg(s, 7);
+             const auto stride = static_cast<std::uint32_t>(win64_arg(s, 8));
+             const std::uint64_t vbytes = (std::uint64_t{min_v} + num_v) * stride;
+             const std::uint64_t ibytes = std::uint64_t{prim_vertices(type, count)} * (idx_fmt == 102U ? 4U : 2U);
+             if (data == 0U || idx == 0U || vbytes == 0U || ibytes == 0U || vbytes > kMaxUpBytes || ibytes > kMaxUpBytes ||
+                 (idx_fmt != 101U && idx_fmt != 102U)) {
+                 return ret(s, kD3dErrInvalidCall);
+             }
+             if (backend != nullptr && up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U) &&
+                 up_upload(true, idx, static_cast<std::uint32_t>(ibytes), idx_fmt)) {
+                 DeviceState& st = *o.dev_state;
+                 apply_sb_op(st, SbOp{SbOpKind::stream, 0U, 0U, stride, kUpVertices});
+                 apply_sb_op(st, SbOp{SbOpKind::indices, 0U, 0U, 0U, kUpIndices});
+                 backend->draw_indexed(st.draw, type, 0, min_v, num_v, 0U, count);
+             }
+             up_unbind(*o.dev_state, true);
              ret(s, 0);
          }},
         {"DrawPrimitive", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {

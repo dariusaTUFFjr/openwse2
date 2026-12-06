@@ -6792,6 +6792,35 @@ void test_d3d9_backend_and_preshader() {
         expect(chk && ms_made && mock.surface_samples[ms_rt] == 4 && bad && desc_ms && stretched,
                "d3d9: MSAA targets are offered, created and resolved through the backend (4x yes, 2x no)");
 
+        // DrawPrimitiveUP / DrawIndexedPrimitiveUP (WSE2's post effect quads: HDR, bloom, FXAA):
+        // the game's vertices (and indices) reach the backend in a buffer bound as stream 0 for the
+        // draw, and stream 0 (and the indices) are unset afterwards, as D3D9 does.
+        {
+            const float quad[16] = {-1, 1, 0, 1, 1, 1, 0, 1, 1, -1, 0, 1, -1, -1, 0, 1};
+            const std::uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+            const auto draws0 = mock.draws;
+            const bool up = com(s, dev, comi::kIDirect3DDevice9, "DrawPrimitiveUP", {5, 2, va(quad), 16}) == 0 &&
+                            mock.draws == draws0 + 1;
+            const auto vs0 = mock.last_draw.streams[0];
+            const bool up_bytes = vs0.buffer != 0U && vs0.stride == 16U && mock.bufs.count(vs0.buffer) != 0U &&
+                                  mock.bufs[vs0.buffer].size() >= sizeof(quad) &&
+                                  std::memcmp(mock.bufs[vs0.buffer].data(), quad, sizeof(quad)) == 0;
+            std::uint64_t vb_after = 1;
+            std::uint32_t off_after = 1, stride_after = 1;
+            (void)com(s, dev, comi::kIDirect3DDevice9, "GetStreamSource", {0, va(&vb_after), va(&off_after), va(&stride_after)});
+            const bool idx_up = com(s, dev, comi::kIDirect3DDevice9, "DrawIndexedPrimitiveUP",
+                                    {4, 0, 4, 2, va(idx), 101, va(quad), 16}) == 0 && mock.draws == draws0 + 2;
+            const std::uint64_t ib = mock.last_draw.indices;
+            const bool idx_bytes = ib != 0U && mock.bufs.count(ib) != 0U && mock.bufs[ib].size() >= sizeof(idx) &&
+                                   std::memcmp(mock.bufs[ib].data(), idx, sizeof(idx)) == 0;
+            std::uint64_t ib_after = 1;
+            (void)com(s, dev, comi::kIDirect3DDevice9, "GetIndices", {va(&ib_after)});
+            const bool refused = com(s, dev, comi::kIDirect3DDevice9, "DrawPrimitiveUP", {5, 2, 0, 16}) != 0 &&
+                                 mock.draws == draws0 + 2;
+            expect(up && up_bytes && vb_after == 0U && idx_up && idx_bytes && ib_after == 0U && refused,
+                   "d3d9: DrawPrimitiveUP and DrawIndexedPrimitiveUP draw the game's vertices and indices, then unset them");
+        }
+
         // GenerateMipSubLevels and D3DXFilterTexture dispatch backend->generate_mipmaps for
         // multi-mip 2D/cube textures and skip single-level (levels == 1) textures.
         std::uint64_t rt_multi = 0, rt_single = 0, cube_multi = 0;
