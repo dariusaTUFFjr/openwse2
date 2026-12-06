@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -493,6 +494,11 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
 // Runtime representation of a parsed `fx_2_0` effect: pre-parsed pass shaders (CTAB + PRES),
 // sampler-to-texture links, and live parameter values. Used by both `D3d9CaptureReplayer` and
 // `shim::D3d9` when a `D3d9Backend` is attached.
+// CommitChanges calls that kept a texture the game had set on the device itself (SetTexture, a
+// state block) where the effect's own texture parameter, unchanged, names another one: D3DX
+// leaves those alone, and re-binding them drew the wrong texture (the report's "effect textures:").
+inline std::atomic<std::uint64_t> g_fx_kept_device_textures{0};
+
 struct D3d9EffectInstance {
     struct SamplerBinding {
         std::uint32_t reg_index = 0;
@@ -523,6 +529,7 @@ struct D3d9EffectInstance {
     fx::Effect effect;
     std::vector<std::vector<std::uint8_t>> values;
     std::vector<std::uint64_t> textures;
+    std::vector<std::uint8_t> texture_dirty;    // set_texture since the last commit, per parameter
     std::vector<fx::ResolvedSampler> samplers;  // indexed by parameter index
     std::vector<std::vector<PassCompiled>> compiled;  // [tech][pass]
     std::uint32_t current_tech = 0;
@@ -555,6 +562,7 @@ struct D3d9EffectInstance {
         gen = 1;
         committed_gen = 0;
         textures.assign(nparams, 0);
+        texture_dirty.assign(nparams, 0U);
         samplers.resize(nparams);
         for (std::uint32_t i = 0; i < nparams; ++i) {
             values.push_back(effect.parameters[i].value);
@@ -729,6 +737,7 @@ struct D3d9EffectInstance {
     void set_texture(int pi, std::uint64_t tex) noexcept {
         if (pi >= 0 && static_cast<std::size_t>(pi) < textures.size()) {
             textures[static_cast<std::size_t>(pi)] = tex;
+            texture_dirty[static_cast<std::size_t>(pi)] = 1U;
         }
     }
 
@@ -736,8 +745,10 @@ struct D3d9EffectInstance {
     // onto `draw_state` (BeginPass).
     void commit(D3d9DrawState& draw_state) { commit_impl(draw_state, false); }
     // CommitChanges: what changed since the last commit. The constants of unchanged parameters are
-    // already in `draw_state` (D3DX also sets only the changed ones); samplers are bound again
-    // (cheap; SetTexture is not tracked); a preshader runs again when one of its inputs changed.
+    // already in `draw_state` (D3DX also sets only the changed ones); so are the textures and
+    // sampler states, unless a texture parameter was set since (the game may have put a texture
+    // on the device in between, which D3DX keeps); a preshader runs again when one of its inputs
+    // changed. A stage whose shader another effect replaced is committed in full.
     void commit_changes(D3d9DrawState& draw_state) { commit_impl(draw_state, true); }
 
     void commit_impl(D3d9DrawState& draw_state, bool changed_only) {
@@ -836,9 +847,15 @@ struct D3d9EffectInstance {
             // Bind samplers (typically 0 for VS, 2-3 for PS).
             for (const SamplerBinding& sb : sh.sampler_entries) {
                 const fx::ResolvedSampler& rs = samplers[static_cast<std::size_t>(sb.param_index)];
-                if (rs.texture_param >= 0 && static_cast<std::size_t>(rs.texture_param) < textures.size()) {
-                    draw_state.textures[sb.reg_index] = textures[static_cast<std::size_t>(rs.texture_param)];
+                const bool has_tex = rs.texture_param >= 0 && static_cast<std::size_t>(rs.texture_param) < textures.size();
+                const auto ti = static_cast<std::size_t>(has_tex ? rs.texture_param : 0);
+                if (!full_stage && (!has_tex || texture_dirty[ti] == 0U)) {
+                    if (has_tex && draw_state.textures[sb.reg_index] != textures[ti]) {
+                        g_fx_kept_device_textures.fetch_add(1U, std::memory_order_relaxed);
+                    }
+                    continue;
                 }
+                if (has_tex) draw_state.textures[sb.reg_index] = textures[ti];
                 for (const auto& [stype, sval] : rs.sampler_states) {
                     if (draw_state.samplers[sb.reg_index].set(stype, sval)) samplers_changed = true;
                 }
@@ -877,6 +894,7 @@ struct D3d9EffectInstance {
 
         apply_stage(pass.vs, draw_state.vs_const, true, vs_restored);
         apply_stage(pass.ps, draw_state.ps_const, false, ps_restored);
+        std::fill(texture_dirty.begin(), texture_dirty.end(), std::uint8_t{0});
         for (int pi : dirty_list) {
             const auto idx = static_cast<std::size_t>(pi);
             dirty_lo[idx] = ~static_cast<std::size_t>(0);

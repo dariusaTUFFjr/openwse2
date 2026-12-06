@@ -6675,6 +6675,106 @@ void test_d3d9_backend_and_preshader() {
                "d3d9 effect instance: dirty-range set_matrix_transpose array packs elements [2,4)");
     }
 
+    // 3a2. CommitChanges keeps a texture the game set on the device (D3DX re-applies only the
+    // texture parameters that changed); BeginPass, a changed parameter, or a replaced shader bind it.
+    {
+        wse::recomp::fx::Effect eff;
+        {
+            wse::recomp::fx::Parameter p{};
+            p.type.cls = wse::recomp::fx::ParamClass::object;
+            p.type.type = wse::recomp::fx::kTexture;
+            p.type.name = "tex";
+            p.value.assign(4U, 0);
+            eff.parameters.push_back(std::move(p));
+        }
+        {
+            wse::recomp::fx::Parameter p{};
+            p.type.cls = wse::recomp::fx::ParamClass::object;
+            p.type.type = wse::recomp::fx::kSampler2D;
+            p.type.name = "S";
+            wse::recomp::fx::State st{};
+            st.operation = 164;
+            st.value.assign(4U, 0);
+            p.sampler_states.push_back(std::move(st));
+            eff.parameters.push_back(std::move(p));
+        }
+        wse::recomp::fx::Resource res{};
+        res.technique = wse::recomp::fx::kNoTechnique;
+        res.pass = 1;
+        res.state = 0;
+        res.usage = 1;
+        res.name = "tex";
+        eff.resources.push_back(res);
+        // CTAB: one sampler "S" at s9.
+        std::vector<std::uint8_t> ctab(28 + 20 + 16 + 4, 0);
+        auto p32 = [&](std::size_t off, std::uint32_t v) { std::memcpy(ctab.data() + off, &v, 4); };
+        auto p16 = [&](std::size_t off, std::uint16_t v) { std::memcpy(ctab.data() + off, &v, 2); };
+        p32(0, 28);
+        p32(12, 1);
+        p32(16, 28);
+        p32(28, 64);
+        p16(32, 3);
+        p16(34, 9);
+        p16(36, 1);
+        p32(40, 48);
+        p16(48, 4); p16(50, 12); p16(52, 1); p16(54, 1); p16(56, 1);
+        ctab[64] = 'S';
+        std::vector<std::uint32_t> ps = {0xFFFF0200U};
+        std::vector<std::uint8_t> cbuf(4 + ctab.size(), 0);
+        std::memcpy(cbuf.data(), "CTAB", 4);
+        std::memcpy(cbuf.data() + 4, ctab.data(), ctab.size());
+        while (cbuf.size() % 4 != 0) cbuf.push_back(0);
+        ps.push_back(0xFFFEU | (static_cast<std::uint32_t>(cbuf.size() / 4) << 16));
+        for (std::size_t k = 0; k < cbuf.size(); k += 4) {
+            std::uint32_t w = 0;
+            std::memcpy(&w, cbuf.data() + k, 4);
+            ps.push_back(w);
+        }
+        ps.push_back(0x0000FFFFU);
+        wse::recomp::fx::Object obj{};
+        obj.id = 1;
+        obj.data.resize(ps.size() * 4);
+        std::memcpy(obj.data.data(), ps.data(), obj.data.size());
+        eff.objects.push_back(std::move(obj));
+        wse::recomp::fx::Technique tech{};
+        tech.name = "t";
+        wse::recomp::fx::Pass pass{};
+        pass.name = "p0";
+        wse::recomp::fx::State st_ps{};
+        st_ps.operation = 147;
+        st_ps.value.resize(4);
+        const std::uint32_t obj1 = 1;
+        std::memcpy(st_ps.value.data(), &obj1, 4);
+        pass.states.push_back(std::move(st_ps));
+        tech.passes.push_back(std::move(pass));
+        eff.techniques.push_back(std::move(tech));
+
+        MockBackend mock;
+        std::uint64_t next_sh = 300;
+        D3d9EffectInstance inst;
+        inst.init(std::move(eff), mock, next_sh);
+        inst.current_tech = 0;
+        inst.current_pass = 0;
+        inst.in_pass = true;
+        D3d9DrawState ds;
+        inst.set_texture(0, 0xA1U);
+        inst.commit(ds);
+        const bool begin_binds = ds.textures[9] == 0xA1U;
+        const std::uint64_t kept0 = wse::recomp::g_fx_kept_device_textures.load();
+        ds.textures[9] = 0xB2U;  // the game's own SetTexture(9, ...) mid-pass
+        inst.commit_changes(ds);
+        const bool kept = ds.textures[9] == 0xB2U && wse::recomp::g_fx_kept_device_textures.load() == kept0 + 1U;
+        inst.set_texture(0, 0xC3U);
+        inst.commit_changes(ds);
+        const bool changed_binds = ds.textures[9] == 0xC3U;
+        ds.textures[9] = 0xD4U;
+        ds.ps = 9999U;  // another effect's pass replaced the shader
+        inst.commit_changes(ds);
+        const bool swap_binds = ds.textures[9] == 0xC3U;
+        expect(begin_binds && kept && changed_binds && swap_binds,
+               "d3d9 effect instance: CommitChanges keeps a device texture unless its parameter changed");
+    }
+
     // 3b. D3DX_SKIP_DDS_MIP_LEVELS in the MipFilter argument (WSE2 asks for 7 for an on-demand
     // texture's stand-in): the texture is the file without its top levels, the backend gets that
     // file, and pSrcInfo still describes the file as it is.

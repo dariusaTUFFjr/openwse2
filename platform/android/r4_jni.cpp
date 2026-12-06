@@ -893,6 +893,15 @@ void log_d3d_top_line() {
         prev = u;
     }
     {
+        static std::uint64_t prev_kept = 0U;
+        const std::uint64_t kept = wse::recomp::g_fx_kept_device_textures.load(std::memory_order_relaxed);
+        if (!first && secs > 0.0 && kept != prev_kept) {
+            report("effect textures: " + std::to_string(static_cast<int>(static_cast<double>(kept - prev_kept) / secs + 0.5)) +
+                   "/s kept as the game set them on the device (" + std::to_string(kept) + " so far)\n");
+        }
+        prev_kept = kept;
+    }
+    {
         std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
         {
             const std::lock_guard<std::mutex> lock(g_vk_m);
