@@ -707,18 +707,7 @@ private:
             st.passes.emplace_back();
             for (std::uint32_t p = 0; p < e.techniques[t].passes.size(); ++p) st.passes.back().push_back(next(2, t, p));
         }
-        // Array elements' handles too, so that `resolve_param` finds one by position: WSE2 sets
-        // skinned meshes' bones one at a time through "matWorldArray[k]" handles (up to 150,000
-        // calls a second in a battle on the phone), and the `refs` lookup was most of each call.
-        for (std::uint32_t i = 0; i < e.parameters.size(); ++i) {
-            const std::uint32_t n = std::min<std::uint32_t>(e.parameters[i].type.elements, kElementHandlesUpFront);
-            for (std::uint32_t k = 0; k < n; ++k) {
-                st.element_handles[(static_cast<std::uint64_t>(i) << 32U) | k] = next(0, i, k + 1U);
-            }
-        }
     }
-    // Arrays longer than this get their element handles on request, as before.
-    static constexpr std::uint32_t kElementHandlesUpFront = 256U;
     // A D3DXHANDLE of `kind`: one this effect gave out, else (as D3DX allows) a pointer to a name.
     // Returns the index (parameter or technique), or -1.
     static long resolve(const EffectState& st, std::uint64_t h, int kind) {
@@ -773,12 +762,7 @@ private:
         if (h == 0) return -1;
         if (h >= st.ref_base && ((h - st.ref_base) & 0xFU) == 0U) {
             const std::uint64_t k = (h - st.ref_base) >> 4U;
-            if (k < st.ref_list.size()) {
-                const EffectState::Ref& r = st.ref_list[k];
-                if (r.kind != 0) return -1;
-                el = r.b;  // 0 for a parameter, k + 1 for its element k
-                return static_cast<long>(r.a);
-            }
+            if (k < st.ref_list.size()) return st.ref_list[k].kind == 0 ? static_cast<long>(st.ref_list[k].a) : -1;
         }
         if (const auto it = st.refs.find(h); it != st.refs.end()) {
             if (it->second.kind != 0) return -1;
