@@ -189,11 +189,11 @@ public:
     // The first time each recorded method is called (bring-up log).
     std::function<void(const std::string& method)> on_first_call;
     // Diagnostics (unset: off, nothing recorded): one line the first time each effect technique
-    // begins a pass on each render target, naming the textures bound to its samplers by file
+    // begins a pass on each render target with each set of bound textures, naming them by file
     // ("fx pass: diffuse_map_bump rt=screen s3=ground_earth_bump.dds s9=map_steppe.dds"), up to
     // kFxNotes lines. It tells which texture a material really draws with, and what a pass draws.
     std::function<void(const std::string& line)> on_fx_note;
-    static constexpr std::size_t kFxNotes = 600U;
+    static constexpr std::size_t kFxNotes = 2000U;
     // The file name `on_fx_note` knows texture `id` by ("" when none), for tests.
     std::string fx_texture_name(std::uint64_t id) {
         const std::lock_guard<std::mutex> lock(fx_note_m_);
@@ -871,8 +871,8 @@ private:
     }
     void first_call(const std::string& name) { first_call(name.c_str()); }
 
-    // `on_fx_note` support: texture file names by object, and the (effect, technique, target)
-    // pairs already reported.
+    // `on_fx_note` support: texture file names by object, and the (effect, technique, target,
+    // bound textures) sets already reported.
     void note_texture_name(std::uint64_t out_ptr, const std::string& file) {
         if (!on_fx_note || out_ptr == 0) return;
         const std::uint64_t id = crt_detail::get<std::uint64_t>(out_ptr);
@@ -888,7 +888,9 @@ private:
         {
             const std::lock_guard<std::mutex> lock(fx_note_m_);
             if (fx_noted_.size() >= kFxNotes) return;
-            if (!fx_noted_.emplace(&fx, fx.current, draw.render_target).second) return;
+            std::uint64_t bound = 1469598103934665603ULL;  // FNV-1a over the bound texture objects
+            for (const std::uint64_t t : draw.textures) bound = (bound ^ t) * 1099511628211ULL;
+            if (!fx_noted_.emplace(&fx, fx.current, draw.render_target, bound).second) return;
             auto size_of = [this](std::uint64_t id) {
                 const Obj* so = obj(id);
                 return so == nullptr ? std::string("?") : std::to_string(so->desc.width) + "x" + std::to_string(so->desc.height);
@@ -1551,7 +1553,7 @@ private:
     mutable std::mutex m_;
     std::mutex fx_note_m_;  // `tex_names_`, `fx_noted_` (diagnostics only)
     std::map<std::uint64_t, std::string> tex_names_;
-    std::set<std::tuple<const void*, std::uint32_t, std::uint64_t>> fx_noted_;
+    std::set<std::tuple<const void*, std::uint32_t, std::uint64_t, std::uint64_t>> fx_noted_;
     std::atomic<std::uint64_t> com_calls_{0};
     std::atomic<std::uint64_t> shim_ticks_{0};
     std::atomic<std::uint64_t> unlock_bytes_{0}, unlock_whole_{0}, unlock_discard_{0}, unlock_nooverwrite_{0}, unlock_direct_{0};
