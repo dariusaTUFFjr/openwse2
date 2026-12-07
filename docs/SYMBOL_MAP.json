@@ -38698,6 +38698,12 @@
    "source": "pdb-global",
    "va": "0x140622788",
    "type_index": "0xaf40"
+  },
+  {
+   "name": "btTaskSchedulerPPL_setNumThreads_global",
+   "kind": "global",
+   "source": "disassembly",
+   "va": "0x140611698"
   }
  ],
  "vtables": [
@@ -70596,6 +70602,24 @@
    "end": "0x140351b79",
    "va": "0x140351ae0",
    "symbol": "??$_Buynode@U?$pair@VrglString@@I@std@@@?$_List_buy@U?$pair@$$CBVrglString@@I@std@@V?$allocator@U?$pair@$$CBVrglString@@I@std@@@2@@std@@QEAAPEAU?$_List_node@U?$pair@$$CBVrglString@@I@std@@PEAX@1@PEAU21@0$$QEAU?$pair@VrglString@@I@1@@Z"
+  },
+  {
+   "start": "0x14048d310",
+   "end": "0x14048d490",
+   "va": "0x14048d310",
+   "symbol": "?parallelFor@btTaskSchedulerPPL@@UEAAXHHHAEBVbtIParallelForBody@@@Z"
+  },
+  {
+   "start": "0x14048d4f0",
+   "end": "0x14048d690",
+   "va": "0x14048d4f0",
+   "symbol": "?parallelSum@btTaskSchedulerPPL@@UEAAMHHHAEBVbtIParallelSumBody@@@Z"
+  },
+  {
+   "start": "0x14048d6f0",
+   "end": "0x14048d7c0",
+   "va": "0x14048d6f0",
+   "symbol": "?setNumThreads@btTaskSchedulerPPL@@UEAAXH@Z"
   },
   {
    "start": "0x1404995e4",
