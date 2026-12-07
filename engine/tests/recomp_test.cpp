@@ -5096,6 +5096,22 @@ void test_d3d9() {
            "d3dx: a texture from a DDS file in memory takes its size, format and levels");
     std::memcpy(&pitch, lr, 4);
     expect(pitch == 16 * 16, "d3d9: a DXT5 level's pitch is per 4x4 block row (16 blocks x 16 bytes)");
+    // A DDS with the DX10 header extension: D3DX9 reads none (real d3dx9_43, a BC7 and a BC1 file).
+    {
+        std::uint8_t dx10[148] = {};
+        std::memcpy(dx10, dds, 128);
+        std::memcpy(dx10 + 84, "DX10", 4);
+        const std::uint32_t bc1 = 71, tex2d = 3, one = 1;
+        std::memcpy(dx10 + 128, &bc1, 4);
+        std::memcpy(dx10 + 132, &tex2d, 4);
+        std::memcpy(dx10 + 140, &one, 4);
+        std::uint64_t none = 0;
+        const std::uint64_t hr = call(rt, s, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemoryEx",
+                                      {device, va(dx10), sizeof(dx10), sh::kD3dxDefault, sh::kD3dxDefault, 0xFFFFFFFEU, 0, 0,
+                                       1, sh::kD3dxDefault, sh::kD3dxDefault, 0, 0, 0, va(&none)});
+        expect(lo(hr) == sh::kD3dxErrInvalidData && none == 0,
+               "d3dx: a DDS file with a DX10 header is D3DXERR_INVALIDDATA, as d3dx9_43 on Windows");
+    }
     // The fx pass log names a texture loaded from a file (the output pointer is a stack argument).
     {
         const auto saved_read = d3d.read_file;

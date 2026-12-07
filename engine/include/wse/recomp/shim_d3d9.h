@@ -324,6 +324,7 @@ private:
             std::vector<std::uint8_t> bytes;
             const std::string file = crt_detail::guest_string(win64_arg(s, 1));
             if (read_file && !read_file(file, bytes)) return win64_return(s, kD3dxErrInvalidData);
+            if (dds_dx10(bytes)) return win64_return(s, kD3dxErrInvalidData);
             Image img = parse_image(bytes);
             std::uint32_t skip = dds_skip_levels(win64_arg(s, 8));
             std::vector<std::uint8_t> trimmed;
@@ -1207,6 +1208,13 @@ private:
         return kD3dOk;
     }
 
+    // A DDS file with the DX10 header extension (fourcc "DX10"): D3DX9 reads none of them, whatever
+    // the DXGI format, and fails with D3DXERR_INVALIDDATA (d3dx9_43 on Windows 10, 2026-12-08:
+    // a BC7 one and a BC1 one). World of Vasnar's sky exposure maps (skybox_*_exp.dds) are BC7
+    // in such files; the game gets no texture there on Windows.
+    static bool dds_dx10(const std::vector<std::uint8_t>& b) {
+        return b.size() >= 128 && std::memcmp(b.data(), "DDS ", 4) == 0 && std::memcmp(b.data() + 84, "DX10", 4) == 0;
+    }
     // The header of a DDS file (size, format, levels); other formats default to 256 x 256 ARGB.
     static Image parse_image(const std::vector<std::uint8_t>& b) {
         Image img;
@@ -1301,6 +1309,7 @@ private:
     // Shared by the two FromFile(InMemory)Ex texture functions: `first` is the index of the width
     // argument, `info` of pSrcInfo, `out` of ppTexture. pSrcInfo describes the file as it is.
     void texture_from_image(CpuState& s, const std::vector<std::uint8_t>& bytes, int first, int info, int out, Kind kind) {
+        if (dds_dx10(bytes)) return win64_return(s, kD3dxErrInvalidData);
         const Image img = parse_image(bytes);
         const auto mips = static_cast<std::uint32_t>(win64_arg(s, first + 2));
         const auto fmt = static_cast<std::uint32_t>(win64_arg(s, first + 4));
