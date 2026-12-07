@@ -194,6 +194,12 @@ public:
     // kFxNotes lines. It tells which texture a material really draws with, and what a pass draws.
     std::function<void(const std::string& line)> on_fx_note;
     static constexpr std::size_t kFxNotes = 600U;
+    // The file name `on_fx_note` knows texture `id` by ("" when none), for tests.
+    std::string fx_texture_name(std::uint64_t id) {
+        const std::lock_guard<std::mutex> lock(fx_note_m_);
+        const auto it = tex_names_.find(id);
+        return it == tex_names_.end() ? std::string() : it->second;
+    }
     // After each Present (device or swap chain), with the frame count so far: the R4 startup
     // runner stops after a set number of frames.
     std::function<void(std::uint64_t frames)> on_present;
@@ -298,8 +304,9 @@ private:
             const std::string file = crt_detail::guest_string(win64_arg(s, 1));
             const bool have = read_file && read_file(file, bytes);
             if (read_file && !have) return win64_return(s, kD3dxErrInvalidData);
+            const std::uint64_t out_ptr = win64_arg(s, 13);  // a stack argument: read before the return
             texture_from_image(s, bytes, 2, 11, 13, Kind::texture);
-            note_texture_name(win64_arg(s, 13), file);
+            note_texture_name(out_ptr, file);
         });
         // D3DXCreateTextureFromFileInMemoryEx(dev, data, size, w, h, mips, usage, fmt, pool, filter, mipfilter, key, info, pal, ppTex)
         dx("D3DXCreateTextureFromFileInMemoryEx", [this](CpuState& s) {

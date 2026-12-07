@@ -5096,6 +5096,23 @@ void test_d3d9() {
            "d3dx: a texture from a DDS file in memory takes its size, format and levels");
     std::memcpy(&pitch, lr, 4);
     expect(pitch == 16 * 16, "d3d9: a DXT5 level's pitch is per 4x4 block row (16 blocks x 16 bytes)");
+    // The fx pass log names a texture loaded from a file (the output pointer is a stack argument).
+    {
+        const auto saved_read = d3d.read_file;
+        d3d.read_file = [&](const std::string& path, std::vector<std::uint8_t>& out) {
+            out.assign(dds, dds + sizeof(dds));
+            return path == "Textures\\map_steppe.dds";
+        };
+        d3d.on_fx_note = [](const std::string&) {};
+        std::uint64_t named = 0;
+        const bool made = call(rt, s, "d3dx9_43.dll", "D3DXCreateTextureFromFileExA",
+                               {device, va("Textures\\map_steppe.dds"), sh::kD3dxDefault, sh::kD3dxDefault, 0xFFFFFFFEU, 0, 0, 1,
+                                sh::kD3dxDefault, sh::kD3dxDefault, 0, 0, 0, va(&named)}) == 0 && named != 0;
+        expect(made && d3d.fx_texture_name(named) == "map_steppe.dds",
+               "d3dx: with the fx pass log on, a texture from a file is known by its file name");
+        d3d.on_fx_note = nullptr;
+        d3d.read_file = saved_read;
+    }
 
     // DirectInput 8: a keyboard with nothing pressed.
     std::uint64_t di = 0;
