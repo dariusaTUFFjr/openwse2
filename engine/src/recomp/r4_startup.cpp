@@ -33,6 +33,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <thread>
 #include <vector>
 
@@ -43,6 +44,7 @@
 #include "recomp_llvm.h"
 #include "wse/platform/vfs.h"
 #include "wse/recomp/batch_budget.h"
+#include "wse/recomp/bullet_scheduler.h"
 #include "wse/recomp/crt_native.h"
 #include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/kernel.h"
@@ -455,8 +457,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     // most of a first translation; they run when the game starts and when settings are saved, never
     // per frame. Found by their PDB names, so any WSE2 build with a matching PDB gets the same.
     std::set<std::uint64_t> light;
-    // Runtime-hooked guest functions (script burst/opcode telemetry and `rglAsyncTaskPool::endBatch`
-    // spin-yield replacement). Isolated into solo batches so every caller routes through
+    // Runtime-hooked guest functions (script burst/opcode telemetry, `rglAsyncTaskPool::endBatch`
+    // spin-yield replacement and the native C runtime functions). Isolated into solo batches so every caller routes through
     // `wse_ext_calls[]` / `Runtime::find()` and hits `Runtime::override_function`.
     std::set<std::uint64_t> hooked_vas;
     for (const PdbPublic& p : publics) {
@@ -469,7 +471,14 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             (p.name == "?execute@mbTriggerManager@@QEAAXH@Z" ||
              p.name == "?execute@mbStatementBlock@@QEAA_NHHHPEA_JPEAVmbCallStack@@@Z" ||
              p.name == "?execute@mbStatement@@QEAA_NPEA_JH_N@Z" ||
-             p.name == "?endBatch@rglAsyncTaskPool@@QEAAXXZ")) {
+             p.name == "?endBatch@rglAsyncTaskPool@@QEAAXXZ" ||
+             // the host C runtime overrides (crt_native.h, wired below): a caller in the same
+             // batch would call the translated copy directly
+             p.name == "memcpy" || p.name == "memset" || p.name == "floorf" || p.name == "ceilf" ||
+             // Bullet's ConcRT scheduler, run on the calling thread (bullet_scheduler.h)
+             p.name == "?parallelFor@btTaskSchedulerPPL@@UEAAXHHHAEBVbtIParallelForBody@@@Z" ||
+             p.name == "?parallelSum@btTaskSchedulerPPL@@UEAAMHHHAEBVbtIParallelSumBody@@@Z" ||
+             p.name == "?setNumThreads@btTaskSchedulerPPL@@UEAAXH@Z")) {
             hooked_vas.insert(pva);
         }
     }
@@ -1563,6 +1572,29 @@ int run_startup(StartupOptions& o) {
             }
         }
         out("native C runtime: %s\n", crt_on.empty() ? "none" : crt_on.c_str());
+        // Bullet's ConcRT scheduler (bullet_scheduler.h): only at the addresses it was written for.
+        bullet::g_rt = &rt;
+        const std::tuple<const char*, std::uint64_t, GuestFn> bt[] = {
+            {"?parallelFor@btTaskSchedulerPPL@@UEAAXHHHAEBVbtIParallelForBody@@@Z", bullet::kParallelFor,
+             &bullet::parallel_for},
+            {"?parallelSum@btTaskSchedulerPPL@@UEAAMHHHAEBVbtIParallelSumBody@@@Z", bullet::kParallelSum,
+             &bullet::parallel_sum},
+            {"?setNumThreads@btTaskSchedulerPPL@@UEAAXH@Z", bullet::kSetNumThreads, &bullet::set_num_threads}};
+        // All three or none: the original parallelFor needs the ConcRT scheduler setNumThreads makes.
+        int bt_found = 0;
+        for (const auto& [name, va, fn] : bt) {
+            for (const PdbSym& sym : g_pdb_syms) {
+                if (sym.name == name && sym.va == va) {
+                    ++bt_found;
+                    break;
+                }
+            }
+        }
+        int bt_on = 0;
+        if (bt_found == 3) {
+            for (const auto& [name, va, fn] : bt) bt_on += rt.override_function(va, fn) != nullptr ? 1 : 0;
+        }
+        out("bullet scheduler on calling thread: %s\n", bt_on == 3 ? "on" : bt_on == 0 ? "off" : "partial");
     }
     {
         std::size_t patched_edges = 0;

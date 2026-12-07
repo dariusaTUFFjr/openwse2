@@ -8530,6 +8530,41 @@ int run_recomp_suite(const char* fixture_path) {
         expect(sh_ok && sh.error.empty() && sh.max_c_reg == 6U && !sh.uses_rel_c && !sh.uses_int_c && !sh.uses_bool_c,
                "R9 Wave 4: d3d9sh::Shader tracks max_c_reg");
 
+        // ps_2_0: cmp r0, -c5.x, c1, c2; mov oC0, r0 -> the condition is a constant: wse_cmp_spec slot 0,
+        // with the runtime select kept for draws the backend cannot decide.
+        const std::vector<std::uint32_t> cmp_ps = {0xFFFF0200U, 0x04000058U, 0x800F0000U, 0xA1000005U, 0xA0E40001U,
+                                                   0xA0E40002U, 0x02000001U, 0x800F0800U, 0x80E40000U, 0x0000FFFFU};
+        d3d9sh::Shader cmp_sh;
+        const bool cs_ok = d3d9sh::translate(std::span<const std::uint32_t>(cmp_ps), cmp_sh);
+        expect(cs_ok && cmp_sh.cmp_count == 1U && cmp_sh.cmp_conds[0].reg == 5U && cmp_sh.cmp_conds[0].comp == 0U &&
+                   cmp_sh.cmp_conds[0].neg && cmp_sh.glsl.find("layout(constant_id = 2) const uint wse_cmp_spec = 0u;") != std::string::npos &&
+                   cmp_sh.glsl.find("((wse_cmp_spec & 256u) != 0u) ? (u.c[1]) : (u.c[2])") != std::string::npos &&
+                   cmp_sh.glsl.find("greaterThanEqual((-(u.c[5]).xxxx), vec4(0.0))") != std::string::npos,
+               "d3d9sh: cmp on a constant becomes a wse_cmp_spec select");
+
+        // ps_2_x: if b3; mov oC0, c1; endif -> a wse_bool_mask specialization, no u.b[] read.
+        const std::vector<std::uint32_t> if_ps = {0xFFFF0201U, 0x01000028U, 0xE0E40803U, 0x02000001U, 0x800F0800U,
+                                                  0xA0E40001U, 0x0000002BU, 0x0000FFFFU};
+        d3d9sh::Shader bs;
+        const bool bs_ok = d3d9sh::translate(std::span<const std::uint32_t>(if_ps), bs);
+        expect(bs_ok && bs.bool_regs == 8U && !bs.uses_bool_c && bs.glsl.find("u.b[") == std::string::npos &&
+                   bs.glsl.find("if (((wse_bool_mask & 8u) != 0u)) {") != std::string::npos,
+               "d3d9sh: if b# reads the wse_bool_mask specialization constant");
+
+        // ps_2_0: dcl t0; dcl_2d s0; texldp r0, t0, s0; mov oC0, r0 with s0 a shadow map -> sampler2DShadow,
+        // the depth test result in every component.
+        const std::vector<std::uint32_t> shadow_ps = {0xFFFF0200U, 0x0200001FU, 0x80000000U, 0xB00F0000U, 0x0200001FU,
+                                                      0x90000000U, 0xA00F0800U, 0x03010042U, 0x800F0000U, 0xB0E40000U,
+                                                      0xA0E40800U, 0x02000001U, 0x800F0800U, 0x80E40000U, 0x0000FFFFU};
+        d3d9sh::Shader plain, shadow;
+        const bool pl_ok = d3d9sh::translate(std::span<const std::uint32_t>(shadow_ps), plain);
+        const bool sd_ok = d3d9sh::translate(std::span<const std::uint32_t>(shadow_ps), shadow, 1U);
+        expect(pl_ok && sd_ok && plain.glsl.find("uniform sampler2D s0;") != std::string::npos &&
+                   plain.glsl.find("textureProj(s0, (t0))") != std::string::npos &&
+                   shadow.glsl.find("uniform sampler2DShadow s0;") != std::string::npos &&
+                   shadow.glsl.find("vec4(textureProj(s0, (t0)))") != std::string::npos,
+               "d3d9sh: a shadow-map sampler samples as sampler2DShadow");
+
         namespace fs = std::filesystem;
         const fs::path lru_dir = fs::temp_directory_path() / "wse_r9_lru_test";
         std::error_code ec;

@@ -55,6 +55,15 @@ struct Semantic {
     std::uint32_t index = 0;
 };
 
+// A pixel shader `cmp` whose condition is one component of one float constant (optionally
+// negated): its result is the same for every pixel of a draw, so the backend picks it per draw.
+struct CmpCond {
+    std::uint16_t reg = 0;
+    std::uint8_t comp = 0;
+    bool neg = false;
+};
+inline constexpr std::uint32_t kMaxCmpConds = 8U;
+
 struct Shader {
     bool pixel = false;
     int major = 0;
@@ -66,6 +75,16 @@ struct Shader {
     bool uses_rel_c = false;         // true if relative indexing into c[] is used
     bool uses_int_c = false;         // true if any u.i[] register is read
     bool uses_bool_c = false;        // true if any u.b[] register is read
+    // Specialization constants the backend sets per draw (see `emit`):
+    // wse_bool_mask, bit N = b#N != 0, for the b# registers in `bool_regs`;
+    // wse_cmp_spec, for cmp_conds[k]: bit k = known, bit 8+k = condition >= 0.
+    std::uint16_t bool_regs = 0U;
+    // Input: 2D samplers bound to a depth texture (D3DUSAGE_DEPTHSTENCIL). D3D9 drivers sample those
+    // as a shadow map: every component is the depth test of the coordinate's z (texldp: z/w) against
+    // the stored depth, filtered (PCF). They become sampler2DShadow.
+    std::uint16_t shadow_samplers = 0U;
+    std::array<CmpCond, kMaxCmpConds> cmp_conds{};
+    std::uint32_t cmp_count = 0U;
     std::string glsl;
     std::string error;  // why translation failed
 };
@@ -320,8 +339,10 @@ private:
             return "u.i[" + n + "]";
         case kConstBool:
             if (!defb_[p.num % 16].empty()) return defb_[p.num % 16];
-            s_.uses_bool_c = true;
-            return "(u.b[" + n + "].x != 0)";
+            // A bool constant is the same for the whole draw: a specialization constant, so the
+            // branch not taken is compiled out.
+            s_.bool_regs = static_cast<std::uint16_t>(s_.bool_regs | (1U << (p.num % 16)));
+            return "((wse_bool_mask & " + std::to_string(1U << (p.num % 16)) + "u) != 0u)";
         case kLoop:
             return loop_name();
         case kMisc:
@@ -332,6 +353,25 @@ private:
     }
 
     std::string loop_name() const { return "aL" + std::to_string(loop_depth_ > 0 ? loop_depth_ - 1 : 0); }
+
+    // The wse_cmp_spec slot for a pixel shader cmp condition that is one float constant
+    // component (c#.xxxx, or its negation) the game sets, or -1.
+    int cmp_cond_slot(const Param& p) {
+        if (!s_.pixel || p.type != kConst || p.relative || p.num >= 256U || !defs_[p.num].empty()) return -1;
+        const std::uint32_t sw = (p.token >> 16) & 0xFFU;
+        const std::uint32_t comp = sw & 3U;
+        if (sw != comp * 0x55U) return -1;  // not replicated
+        const std::uint32_t mod = (p.token >> 24) & 0xFU;
+        if (mod > 1U) return -1;  // only none and negate
+        const CmpCond c{static_cast<std::uint16_t>(p.num), static_cast<std::uint8_t>(comp), mod == 1U};
+        for (std::uint32_t k = 0; k < s_.cmp_count; ++k) {
+            const CmpCond& o = s_.cmp_conds[k];
+            if (o.reg == c.reg && o.comp == c.comp && o.neg == c.neg) return static_cast<int>(k);
+        }
+        if (s_.cmp_count >= kMaxCmpConds) return -1;
+        s_.cmp_conds[s_.cmp_count] = c;
+        return static_cast<int>(s_.cmp_count++);
+    }
 
     // A source as a vec4 expression (swizzle and modifier applied).
     std::string src(const Param& p) {
@@ -402,6 +442,16 @@ private:
         if (dim == 0) dim = 2;  // undeclared (ps_2_0 implies 2D)
         const std::string sname = "s" + std::to_string(sampler.num);
         const std::string c = src(coord);
+        if (dim == 2 && ((s_.shadow_samplers >> sampler.num) & 1U) != 0U) {
+            if (kind == 1) return "vec4(textureLod(" + sname + ", " + c + ".xyz, " + c + ".w))";
+            if (kind == 2 && rest.size() >= 2) {
+                return "vec4(textureGrad(" + sname + ", " + c + ".xyz, " + src(rest[0]) + ".xy, " + src(rest[1]) + ".xy))";
+            }
+            if ((controls & 1U) != 0) return "vec4(textureProj(" + sname + ", " + c + "))";
+            if ((controls & 2U) != 0) return "vec4(texture(" + sname + ", " + c + ".xyz, " + c + ".w))";
+            if (!s_.pixel) return "vec4(textureLod(" + sname + ", " + c + ".xyz, 0.0))";
+            return "vec4(texture(" + sname + ", " + c + ".xyz))";
+        }
         const std::string uv = dim == 2 ? c + ".xy" : c + ".xyz";
         if (kind == 1) return "textureLod(" + sname + ", " + uv + ", " + c + ".w)";
         if (kind == 2 && rest.size() >= 2) {
@@ -455,7 +505,22 @@ private:
             write(d, "vec4(cos(" + a + "), sin(" + a + "), 0.0, 0.0)");
             return true;
         }
-        case 88: if (!need(3)) break; write(d, "mix(" + src(sv[2]) + ", " + src(sv[1]) + ", greaterThanEqual(" + src(sv[0]) + ", vec4(0.0)))"); return true;  // cmp
+        case 88: {                                                                                             // cmp
+            if (!need(3)) break;
+            const std::string runtime = "mix(" + src(sv[2]) + ", " + src(sv[1]) + ", greaterThanEqual(" + src(sv[0]) + ", vec4(0.0)))";
+            const int k = cmp_cond_slot(sv[0]);
+            if (k < 0) {
+                write(d, runtime);
+            } else {
+                // Picked per draw through wse_cmp_spec where the backend knows the constant;
+                // the same select as `runtime`, which stays for the draws it does not know.
+                const std::string kb = std::to_string(1U << k) + "u";
+                const std::string vb = std::to_string(1U << (8 + k)) + "u";
+                write(d, "(((wse_cmp_spec & " + kb + ") != 0u) ? (((wse_cmp_spec & " + vb + ") != 0u) ? " + src(sv[1]) +
+                             " : " + src(sv[2]) + ") : " + runtime + ")");
+            }
+            return true;
+        }
         case 90: if (!need(3)) break; write(d, "vec4(dot(" + src(sv[0]) + ".xy, " + src(sv[1]) + ".xy) + " + scalar(sv[2]) + ")"); return true;  // dp2add
         case 91: if (!need(1)) break; write(d, "dFdx(" + src(sv[0]) + ")"); return true;                     // dsx
         case 92: if (!need(1)) break; write(d, "dFdy(" + src(sv[0]) + ")"); return true;                     // dsy
@@ -583,7 +648,10 @@ private:
         for (std::size_t n = 0; n < 16; ++n) {
             if (s_.samplers[n] == 0 && !uses_sampler(static_cast<std::uint32_t>(n))) continue;
             const int dim = s_.samplers[n] == 0 ? 2 : s_.samplers[n];
-            const char* type = dim == 3 ? "samplerCube" : dim == 4 ? "sampler3D" : "sampler2D";
+            const char* type = dim == 3   ? "samplerCube"
+                               : dim == 4 ? "sampler3D"
+                               : ((s_.shadow_samplers >> n) & 1U) != 0U ? "sampler2DShadow"
+                                                                      : "sampler2D";
             g += "layout(set = 1, binding = " + std::to_string(n) + ") uniform " + type + " s" + std::to_string(n) + ";\n";
         }
         std::string prologue;
@@ -596,6 +664,9 @@ private:
             g += "layout(constant_id = 1) const uint wse_u8_mask = 0u;\n";
             g += "layout(constant_id = 2) const uint wse_s16_mask = 0u;\n";
             g += "layout(constant_id = 3) const uint wse_s16_2_mask = 0u;\n";
+            g += "layout(constant_id = 4) const uint wse_bool_mask = 0u;\n";
+            // Bit = link location the pixel shader reads: the others are not written.
+            g += "layout(constant_id = 5) const uint wse_out_mask = 0xFFFFFFFFu;\n";
             for (const Semantic& in : s_.inputs) {
                 const std::string rn = std::to_string(in.reg);
                 g += "layout(location = " + rn + ") in vec4 v" + rn + ";\n";
@@ -626,7 +697,7 @@ private:
                         const int loc = link_location(o.usage, o.index);
                         if (loc < 0) return fail("vertex output with no link location");
                         g += "layout(location = " + std::to_string(loc) + ") out vec4 out_" + name + ";\n";
-                        epilogue += "    out_" + name + " = " + name + ";\n";
+                        epilogue += out_write(loc, "out_" + name, name);
                     }
                 }
             } else {
@@ -636,7 +707,7 @@ private:
                     prologue += "    vec4 oD" + std::to_string(n) + " = vec4(0.0);\n";
                     if (written_out_.count((kAttrOut << 8) | static_cast<std::uint32_t>(n)) != 0) {
                         g += "layout(location = " + std::to_string(10 + n) + ") out vec4 out_oD" + std::to_string(n) + ";\n";
-                        epilogue += "    out_oD" + std::to_string(n) + " = oD" + std::to_string(n) + ";\n";
+                        epilogue += out_write(10 + n, "out_oD" + std::to_string(n), "oD" + std::to_string(n));
                         s_.outputs.push_back(Semantic{static_cast<std::uint32_t>(n), kColor, static_cast<std::uint32_t>(n)});
                     }
                 }
@@ -644,13 +715,13 @@ private:
                     prologue += "    vec4 oT" + std::to_string(n) + " = vec4(0.0);\n";
                     if (written_out_.count((kOutput << 8) | static_cast<std::uint32_t>(n)) != 0) {
                         g += "layout(location = " + std::to_string(n) + ") out vec4 out_oT" + std::to_string(n) + ";\n";
-                        epilogue += "    out_oT" + std::to_string(n) + " = oT" + std::to_string(n) + ";\n";
+                        epilogue += out_write(n, "out_oT" + std::to_string(n), "oT" + std::to_string(n));
                         s_.outputs.push_back(Semantic{static_cast<std::uint32_t>(n), kTexCoord, static_cast<std::uint32_t>(n)});
                     }
                 }
                 if (written_out_.count((kRastOut << 8) | 1U) != 0) {
                     g += "layout(location = 12) out vec4 out_oFog;\n";
-                    epilogue += "    out_oFog = oFog;\n";
+                    epilogue += out_write(12, "out_oFog", "oFog");
                     s_.outputs.push_back(Semantic{1, kFog, 0});
                 }
                 if (written_out_.count((kRastOut << 8) | 2U) != 0) epilogue += "    gl_PointSize = oPts.x;\n";
@@ -660,6 +731,8 @@ private:
             epilogue += "    gl_Position.xy += u.posfix.xy * gl_Position.w;\n";
         } else {
             g += "layout(constant_id = 0) const int wse_alpha_func = 0;\n";
+            g += "layout(constant_id = 1) const uint wse_bool_mask = 0u;\n";
+            g += "layout(constant_id = 2) const uint wse_cmp_spec = 0u;\n";
             for (const Semantic& in : s_.inputs) {
                 const int loc = link_location(in.usage, in.index);
                 if (loc < 0) return fail("pixel input with no link location");
@@ -696,6 +769,11 @@ private:
         return true;
     }
 
+    // A vertex shader output store, skipped when the pixel shader does not read that location.
+    static std::string out_write(int loc, const std::string& out, const std::string& value) {
+        return "    if ((wse_out_mask & " + std::to_string(1U << loc) + "u) != 0u) " + out + " = " + value + ";\n";
+    }
+
     bool uses_sampler(std::uint32_t n) const {
         for (const Op& o : ops_) {
             if (o.opcode != 66 && o.opcode != 79 && o.opcode != 95 && o.opcode != 77 && o.opcode != 93) continue;
@@ -712,16 +790,18 @@ private:
 
 // Translates one shader (its tokens, from the version token to the end token). False with
 // `out.error` when the shader uses something outside the scope above.
-inline bool translate(std::span<const std::uint32_t> tokens, Shader& out) {
+// `shadow_samplers`: see `Shader::shadow_samplers`.
+inline bool translate(std::span<const std::uint32_t> tokens, Shader& out, std::uint16_t shadow_samplers = 0U) {
     out = Shader{};
+    out.shadow_samplers = shadow_samplers;
     detail::Translator t(out);
     return t.run(tokens);
 }
 
-inline bool translate(std::span<const std::uint8_t> bytes, Shader& out) {
+inline bool translate(std::span<const std::uint8_t> bytes, Shader& out, std::uint16_t shadow_samplers = 0U) {
     std::vector<std::uint32_t> words(bytes.size() / 4);
     if (!words.empty()) std::memcpy(words.data(), bytes.data(), words.size() * 4);
-    return translate(std::span<const std::uint32_t>(words), out);
+    return translate(std::span<const std::uint32_t>(words), out, shadow_samplers);
 }
 
 // --- D3D9 CTAB constant table & PRES/FXLC preshader evaluator (R5a step 4) -------------------

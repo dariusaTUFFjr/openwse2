@@ -42,6 +42,7 @@
 #include "wse/platform/audio.h"
 #include "wse/recomp/combat_haptics.h"
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/cpu_topology.h"
 #include "wse/recomp/host_stack.h"
 #include "wse/recomp/runtime.h"
 #include "wse/recomp/shim_crt.h"
@@ -1625,6 +1626,8 @@ private:
     void worker_loop() {
 #if defined(__linux__)
         (void)pthread_setname_np(pthread_self(), "wse-audio");
+        // all the game's cores, not its creator's (a thread pinned to the fast ones)
+        (void)cpu::pin_thread(0, cpu::game_mask());
 #endif
         std::unique_lock<std::mutex> lock(m_);
         auto last_tick = std::chrono::steady_clock::now();

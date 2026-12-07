@@ -156,6 +156,12 @@ private:
             guest = obj->guest;
             host_tid = cpu::current_host_tid();
             obj->host_tid = host_tid;
+            // A new Windows thread starts with no selected CPU sets, whatever its creator's, unless
+            // they were chosen while it was suspended; a Linux thread inherits its creator's cores.
+            // Without this, threads made by a thread pinned to the fast cores (WSE2's main thread,
+            // Bullet's ConcRT workers) all crowd onto those. Under the lock, so that a
+            // SetThreadSelectedCpuSets from now on comes after.
+            (void)cpu::pin_thread(0, obj->cpu_sets != 0 ? obj->cpu_sets : cpu::game_mask());
         }
         char name[16]{};
         std::snprintf(name, sizeof(name), "g%llx", static_cast<unsigned long long>(start & 0xFFFFFFFFFULL));
@@ -310,27 +316,28 @@ private:
         const std::uint64_t h = win64_arg(s, 0);
         const std::uint64_t ids = win64_arg(s, 1);
         const auto count = static_cast<std::uint32_t>(win64_arg(s, 2));
-        long tid = 0;  // the calling thread (GetCurrentThread's pseudo-handle)
-        if (h != ~std::uint64_t{1}) {
+        std::uint64_t mask = 0;
+        for (std::uint32_t i = 0; i < count && ids != 0; ++i) {
+            const std::uint32_t id = kernel::detail::get<std::uint32_t>(ids + 4ULL * i);
+            if (id >= 0x100U && id < 0x100U + 64U) mask |= std::uint64_t{1} << (id - 0x100U);
+        }
+        if (h != ~std::uint64_t{1}) {  // not GetCurrentThread's pseudo-handle
             std::shared_ptr<kernel::Object> o = thread_handle(s, h);
             if (!o) {
                 win64_return(s, 0);
                 return;
             }
             std::lock_guard<std::mutex> lock(kernel_.mutex());
-            tid = o->host_tid;
-            if (tid == 0) {
-                win64_return(s, 1);  // not started yet (or not ours): nothing to pin
+            if (o->host_tid == 0) {
+                o->cpu_sets = mask;  // not started yet (CREATE_SUSPENDED): applied when it starts
+                win64_return(s, 1);
                 return;
             }
+            (void)cpu::pin_thread(o->host_tid, mask != 0 ? mask : cpu::game_mask());
+            win64_return(s, 1);
+            return;
         }
-        std::uint64_t mask = 0;
-        for (std::uint32_t i = 0; i < count && ids != 0; ++i) {
-            const std::uint32_t id = kernel::detail::get<std::uint32_t>(ids + 4ULL * i);
-            if (id >= 0x100U && id < 0x100U + 64U) mask |= std::uint64_t{1} << (id - 0x100U);
-        }
-        if (mask == 0) mask = ~std::uint64_t{0} >> (64U - std::min(64U, cpu::topology().game_processors));
-        (void)cpu::pin_thread(tid, mask);
+        (void)cpu::pin_thread(0, mask != 0 ? mask : cpu::game_mask());
         win64_return(s, 1);
     }
 

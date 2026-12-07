@@ -305,9 +305,10 @@ public:
     // starting at its entry point) with up to 16 integer arguments by the Win64 convention: the
     // first four in rcx rdx r8 r9, the rest above a 32-byte shadow area. It runs below the guest's
     // current `rsp` and restores every register but `rax` afterwards, so a shim can call back and
-    // then continue. Returns `rax`; `ok` is false when the call faulted.
+    // then continue. Returns `rax`; `ok` is false when the call faulted. `xmm0_out` (16 bytes), if
+    // given, gets `xmm0` (a float or double result).
     std::uint64_t call_guest(CpuState& s, std::uint64_t va, std::initializer_list<std::uint64_t> args,
-                             bool* ok = nullptr) {
+                             bool* ok = nullptr, std::uint8_t* xmm0_out = nullptr) {
         const CpuState saved = s;
         const std::size_t n = args.size();
         const std::uint64_t frame = 0x20 + 8 * (n > 4 ? n - 4 : 0);
@@ -335,6 +336,7 @@ public:
             return 0;
         }
         const std::uint64_t rax = s.gpr[0];
+        if (xmm0_out != nullptr) std::memcpy(xmm0_out, s.xmm[0], 16);
         s = saved;
         s.gpr[0] = rax;
         if (ok != nullptr) {

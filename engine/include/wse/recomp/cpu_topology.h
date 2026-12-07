@@ -133,6 +133,11 @@ inline bool pin_thread(long tid, std::uint64_t virtual_mask) {
 #endif
 }
 
+// All the game's virtual processors, as a mask for `pin_thread`.
+inline std::uint64_t game_mask() {
+    return ~std::uint64_t{0} >> (64U - std::min(64U, topology().game_processors));
+}
+
 // The calling host thread's id for `pin_thread` (0 where there is none).
 inline long current_host_tid() {
 #if defined(__linux__)

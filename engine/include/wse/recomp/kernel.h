@@ -93,6 +93,7 @@ struct Object {
     std::uint32_t suspend = 0;
     std::int32_t priority = 0;
     std::uint64_t affinity = 0;
+    std::uint64_t cpu_sets = 0;  // SetThreadSelectedCpuSets before the thread started (`threads.h`)
     long host_tid = 0;  // the host thread running it, once started (`cpu::pin_thread`)
     std::unique_ptr<GuestStack> stack;  // the guarded guest stack of a thread started by CreateThread
     // file / mapping: the owner's state, released (and a dirty file written back) with the

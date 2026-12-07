@@ -480,6 +480,7 @@ struct VkProcs {
     PFN_vkCmdCopyImage cmd_copy_image = nullptr;
     PFN_vkCmdBlitImage cmd_blit_image = nullptr;
     PFN_vkCmdClearColorImage cmd_clear_color_image = nullptr;
+    PFN_vkCmdClearDepthStencilImage cmd_clear_depth_stencil_image = nullptr;
     PFN_vkCmdResolveImage cmd_resolve_image = nullptr;
     PFN_vkCmdBeginRenderPass cmd_begin_render_pass = nullptr;
     PFN_vkCmdEndRenderPass cmd_end_render_pass = nullptr;
@@ -602,6 +603,7 @@ struct VkProcs {
         rd("vkCmdCopyImage", cmd_copy_image);
         rd("vkCmdBlitImage", cmd_blit_image);
         rd("vkCmdClearColorImage", cmd_clear_color_image);
+        rd("vkCmdClearDepthStencilImage", cmd_clear_depth_stencil_image);
         rd("vkCmdResolveImage", cmd_resolve_image);
         rd("vkCmdBeginRenderPass", cmd_begin_render_pass);
         rd("vkCmdEndRenderPass", cmd_end_render_pass);
@@ -951,6 +953,7 @@ struct SamplerKey {
     std::uint32_t max_aniso = 1;
     std::uint32_t border = 0;
     std::uint32_t lod_bias_bits = 0;
+    std::uint32_t compare = 0;  // 1: a shadow-map sampler (depth compare, LESS_OR_EQUAL)
     bool operator==(const SamplerKey& o) const noexcept = default;
 };
 
@@ -960,6 +963,7 @@ struct SamplerKeyHash {
         hash_mix(h, k.addr_u); hash_mix(h, k.addr_v); hash_mix(h, k.addr_w);
         hash_mix(h, k.mag); hash_mix(h, k.min); hash_mix(h, k.mip);
         hash_mix(h, k.max_aniso); hash_mix(h, k.border); hash_mix(h, k.lod_bias_bits);
+        hash_mix(h, k.compare);
         return static_cast<std::size_t>(h);
     }
 };
@@ -1012,8 +1016,38 @@ struct PipelineKey {
     std::uint32_t u8_fix_mask = 0;
     std::uint32_t s16_fix_mask = 0;
     std::uint32_t s16_2_fix_mask = 0;
+    // Constant-dependent specialization (d3d9sh::Shader::bool_regs / cmp_conds).
+    std::uint16_t vs_bool_mask = 0;
+    std::uint16_t ps_bool_mask = 0;
+    std::uint16_t ps_cmp_spec = 0;
     bool operator==(const PipelineKey& o) const noexcept = default;
 };
+
+// wse_bool_mask for a shader: bit N = bool register N is true, for the registers it reads.
+inline std::uint16_t bool_spec(const d3d9sh::Shader& s, const D3d9StageConstants& c) noexcept {
+    std::uint32_t m = 0U;
+    for (std::uint32_t r = s.bool_regs; r != 0U; r &= r - 1U) {
+        const auto n = static_cast<std::uint32_t>(std::countr_zero(r));
+        if (c.b[n * 4U] != 0) m |= 1U << n;
+    }
+    return static_cast<std::uint16_t>(m);
+}
+
+// wse_cmp_spec for a pixel shader: for cmp_conds[k], bit k = known and bit 8+k = (+/-c) >= 0, as
+// the shader's own `greaterThanEqual` would find it. NaN and denormal values are left to the
+// shader (a GPU may flush denormals to zero).
+inline std::uint16_t cmp_spec(const d3d9sh::Shader& s, const D3d9StageConstants& c) noexcept {
+    std::uint32_t m = 0U;
+    for (std::uint32_t k = 0; k < s.cmp_count; ++k) {
+        const d3d9sh::CmpCond& cc = s.cmp_conds[k];
+        float v = c.c[static_cast<std::size_t>(cc.reg) * 4U + cc.comp];
+        if (cc.neg) v = -v;
+        if (std::isnan(v) || (v != 0.0F && std::fabs(v) < std::numeric_limits<float>::min())) continue;
+        m |= 1U << k;
+        if (v >= 0.0F) m |= 1U << (8U + k);
+    }
+    return static_cast<std::uint16_t>(m);
+}
 
 struct PipelineKeyHash {
     std::size_t operator()(const PipelineKey& k) const noexcept {
@@ -1038,6 +1072,8 @@ struct PipelineKeyHash {
         hash_mix(h, packed);
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
+        hash_mix(h, (static_cast<std::uint64_t>(k.vs_bool_mask) << 32) | (static_cast<std::uint64_t>(k.ps_bool_mask) << 16) |
+                        k.ps_cmp_spec);
         return static_cast<std::size_t>(h);
     }
 };
@@ -1106,6 +1142,18 @@ struct VulkanD3d9Backend::Impl {
     std::array<float, 4> clear_color_val{0.0F, 0.0F, 0.0F, 1.0F};
     float clear_depth_val = 1.0F;
     std::uint32_t clear_stencil_val = 0U;
+    // A full backbuffer clear not yet run when the game turned to an offscreen target (character
+    // shadows are drawn after the frame's clear and before the scene). It becomes the clear of
+    // the backbuffer's next pass, instead of a pass of its own that stores the cleared image for
+    // the next one to load. `ds`: the depth surface it clears.
+    struct HeldClear {
+        bool color = false;
+        bool depth = false;
+        std::array<float, 4> color_val{};
+        float depth_val = 1.0F;
+        std::uint32_t stencil_val = 0U;
+        std::uint64_t ds = 0U;
+    } held_bb_clear;
 
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl_ubo = VK_NULL_HANDLE;
@@ -1264,6 +1312,7 @@ struct VulkanD3d9Backend::Impl {
         bool attempted = false;
         VkShaderModule mod = VK_NULL_HANDLE;
         d3d9sh::Shader info;
+        std::uint16_t shadow_samplers = 0U;  // translated with these samplers as shadow maps
         std::uint16_t sampler_mask = 0U;  // bit i set iff info.samplers[i] != 0
         bool valid = false;
     };
@@ -1321,7 +1370,11 @@ struct VulkanD3d9Backend::Impl {
         bool render_target = false;  // created with D3DUSAGE_RENDERTARGET: drawn into, then sampled
         bool can_blit_mips = false;  // created with TRANSFER_SRC + blittable format for vkCmdBlitImage mips
         bool mips_dirty = false;     // mip 0 was written since mips 1..(levels-1) were last generated
+        bool depth_tex = false;      // D3DUSAGE_DEPTHSTENCIL: a depth image, drawn into, sampled as a shadow map
     };
+    // Ids of the depth textures sampled as shadow maps (not INTZ): few, so a draw checks its
+    // samplers against them cheaply.
+    std::vector<std::uint64_t> shadow_textures;
 
     // Render targets (R5b): `IDirect3DSurface9` objects the game draws into. A surface is a level
     // (and cube face) of a render-target texture, or a standalone render target / depth-stencil
@@ -1457,6 +1510,8 @@ struct VulkanD3d9Backend::Impl {
         VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
         std::uint8_t alpha_func = 0;
         std::uint32_t samples = 1U;
+        std::uint16_t vs_bool_mask = 0U, ps_bool_mask = 0U, ps_cmp_spec = 0U;
+        std::uint64_t ps_hash = 0U;  // the pixel shader translation (a shadow-map variant has its own)
         PipelineKey key{};
         VkPipeline pip = VK_NULL_HANDLE;
     } last_pipeline;
@@ -5539,8 +5594,9 @@ void main() {
         return true;
     }
 
-    VkSampler get_sampler(const D3d9SamplerState& s) {
+    VkSampler get_sampler(const D3d9SamplerState& s, bool compare = false) {
         SamplerKey key{};
+        key.compare = compare ? 1U : 0U;
         key.addr_u = s.address_u;
         key.addr_v = s.address_v;
         key.addr_w = s.address_w;
@@ -5568,6 +5624,13 @@ void main() {
                                : 1.0F;
         ci.minLod = 0.0F;
         ci.maxLod = (s.mip_filter == 0U) ? 0.0F : VK_LOD_CLAMP_NONE;
+        if (compare) {
+            // D3D9 drivers' shadow-map lookup: lit (1) where the coordinate's depth <= the stored one.
+            ci.compareEnable = VK_TRUE;
+            ci.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            ci.anisotropyEnable = VK_FALSE;
+            ci.maxAnisotropy = 1.0F;
+        }
         ci.borderColor = (s.border_color == 0U)             ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
                          : (s.border_color == 0xFF000000U) ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
                                                             : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
@@ -5621,7 +5684,10 @@ void main() {
                     }
                 }
                 VkSampler smp = VK_NULL_HANDLE;
-                if (use_smp_cache && ((cached_sampler_valid_mask >> i) & 1U) != 0U) {
+                if (tex != nullptr && tex->depth_tex) {
+                    smp = get_sampler(st.samplers[i], ((ps.shadow_samplers >> i) & 1U) != 0U);
+                    if (smp == VK_NULL_HANDLE) smp = default_sampler;
+                } else if (use_smp_cache && ((cached_sampler_valid_mask >> i) & 1U) != 0U) {
                     smp = cached_vk_samplers[i];
                 } else {
                     smp = get_sampler(st.samplers[i]);
@@ -5823,6 +5889,118 @@ void main() {
 
     // Gives a D3DUSAGE_RENDERTARGET texture its image now (drawn into before any upload), cleared to
     // zero and ready to sample. Depth textures (INTZ) are not supported yet: they sample as the dummy.
+    // The Vulkan format for a depth texture: drawn into as depth and sampled (with linear
+    // filtering, for the PCF of D3D9 shadow maps, where the device has it).
+    VkFormat sampled_depth_format(std::uint32_t d3d_fmt) {
+        const bool d16 = d3d_fmt == 80U;  // D3DFMT_D16
+        const std::array<VkFormat, 4> order =
+            d16 ? std::array<VkFormat, 4>{VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT,
+                                          VK_FORMAT_D32_SFLOAT}
+                : std::array<VkFormat, 4>{VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D32_SFLOAT,
+                                          VK_FORMAT_D16_UNORM};
+        for (const bool need_linear : {true, false}) {
+            for (const VkFormat f : order) {
+                VkFormatProperties fp{};
+                vk.get_phys_format_props(h.physical_device, f, &fp);
+                VkFormatFeatureFlags need =
+                    VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+                if (need_linear) need |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+                if ((fp.optimalTilingFeatures & need) == need) return f;
+            }
+        }
+        return VK_FORMAT_UNDEFINED;
+    }
+
+    static bool has_stencil(VkFormat f) {
+        return f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D16_UNORM_S8_UINT;
+    }
+
+    // A D3DUSAGE_DEPTHSTENCIL texture (shadow maps): its level surface is a depth-stencil target,
+    // and it samples as depth. Starts cleared to 1.0 (far).
+    bool make_depth_texture(TextureObj& t) {
+        if (t.kind != 0) return false;
+        const VkFormat fmt = sampled_depth_format(t.d3d_fmt);
+        if (fmt == VK_FORMAT_UNDEFINED) return false;
+        destroy_texture_gpu(t);
+        t.levels = 1U;
+        VkImageCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = fmt;
+        ici.extent = {t.width, t.height, 1U};
+        ici.mipLevels = 1U;
+        ici.arrayLayers = 1U;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vk.create_image(h.device, &ici, nullptr, &t.img) != VK_SUCCESS) {
+            t.img = VK_NULL_HANDLE;
+            return false;
+        }
+        VkMemoryRequirements reqs{};
+        vk.get_image_mem_reqs(h.device, t.img, &reqs);
+        if (!alloc.alloc(reqs, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, t.mem, &last_error) ||
+            vk.bind_image_memory(h.device, t.img, t.mem.memory, t.mem.offset) != VK_SUCCESS) {
+            destroy_texture_gpu(t);
+            return false;
+        }
+        VkImageViewCreateInfo ivci{};
+        ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        ivci.image = t.img;
+        ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        ivci.format = fmt;
+        if (t.d3d_fmt == 0x5A544E49U) {  // INTZ reads the depth value itself, in every channel
+            ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
+                               VK_COMPONENT_SWIZZLE_R};
+        }
+        ivci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0U, 1U, 0U, 1U};
+        if (vk.create_image_view(h.device, &ivci, nullptr, &t.view) != VK_SUCCESS) {
+            destroy_texture_gpu(t);
+            return false;
+        }
+        t.view_uid = ++next_view_uid;
+        ++draw_cache_gen;
+        t.vk_fmt = fmt;
+        t.is_bc = false;
+        t.render_target = true;
+        t.depth_tex = true;
+        t.can_blit_mips = false;
+        t.mips_dirty = false;
+        const VkCommandBuffer cmd = begin_upload_locked(false);
+        if (cmd == VK_NULL_HANDLE) return false;
+        const VkImageAspectFlags aspects = VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U);
+        VkImageMemoryBarrier bar{};
+        bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bar.image = t.img;
+        bar.subresourceRange = {aspects, 0U, 1U, 0U, 1U};
+        bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr,
+                                0U, nullptr, 1U, &bar);
+        const VkClearDepthStencilValue far_depth{1.0F, 0U};
+        if (vk.cmd_clear_depth_stencil_image != nullptr) {
+            vk.cmd_clear_depth_stencil_image(cmd, t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &far_depth, 1U,
+                                             &bar.subresourceRange);
+        }
+        bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                                0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
+        t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        return true;
+    }
+
     bool make_target_texture(TextureObj& t) {
         bool depth = false;
         const VkFormat fmt = target_format(t.d3d_fmt, depth);
@@ -6008,8 +6186,31 @@ void main() {
             return depth_img != VK_NULL_HANDLE;
         }
         const auto it = surfaces.find(id);
-        if (it == surfaces.end() || !it->second.depth || it->second.view == VK_NULL_HANDLE) return false;
+        if (it == surfaces.end() || !it->second.depth) return false;
         SurfaceObj& s = it->second;
+        if (s.parent_tex != 0U) {
+            const auto tex = textures.find(s.parent_tex);
+            if (tex == textures.end() || !tex->second.depth_tex || tex->second.img == VK_NULL_HANDLE || s.level != 0U) {
+                return false;
+            }
+            TextureObj& t = tex->second;
+            if (s.view == VK_NULL_HANDLE) {
+                VkImageViewCreateInfo ivci{};
+                ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                ivci.image = t.img;
+                ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                ivci.format = t.vk_fmt;
+                ivci.subresourceRange = {
+                    VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(t.vk_fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U), 0U, 1U, 0U, 1U};
+                if (vk.create_image_view(h.device, &ivci, nullptr, &s.view) != VK_SUCCESS) {
+                    s.view = VK_NULL_HANDLE;
+                    return false;
+                }
+            }
+            out = {t.img, s.view, t.vk_fmt, t.width, t.height, 1U, 1U, &t.layout};
+            return true;
+        }
+        if (s.view == VK_NULL_HANDLE) return false;
         out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout, s.samples};
         return true;
     }
@@ -6166,11 +6367,86 @@ void main() {
     void select_targets(const wse::recomp::D3d9DrawState& st) {
         if (st.render_target == active_rt && st.depth_stencil == active_ds) return;
         flush_pending_draw();
+        const bool hold = active_rt == 0U && !render_pass_active && (pending_clear_color || pending_clear_depth) &&
+                          st.render_target != 0U && (!pending_clear_depth || st.depth_stencil != active_ds);
+        if (hold) {
+            held_bb_clear = {pending_clear_color, pending_clear_depth, clear_color_val, clear_depth_val,
+                             clear_stencil_val, active_ds};
+            pending_clear_color = false;
+            pending_clear_depth = false;
+        }
         if (!render_pass_active && (pending_clear_color || pending_clear_depth)) (void)ensure_render_pass_active();
         end_render_pass_locked();
         leave_target(active_rt);
+        if (st.depth_stencil != active_ds) leave_depth(active_ds);
+        if (bb_clear_held() && !hold) {
+            if (st.render_target == 0U && st.depth_stencil == held_bb_clear.ds) {
+                // Back on the backbuffer: its first pass clears.
+                pending_clear_color = held_bb_clear.color;
+                pending_clear_depth = held_bb_clear.depth;
+                clear_color_val = held_bb_clear.color_val;
+                clear_depth_val = held_bb_clear.depth_val;
+                clear_stencil_val = held_bb_clear.stencil_val;
+                held_bb_clear = {};
+            } else if (st.render_target == 0U || (held_bb_clear.depth && st.depth_stencil == held_bb_clear.ds)) {
+                land_held_clear();
+            }
+        }
         active_rt = st.render_target;
         active_ds = st.depth_stencil;
+        bound_pipeline = VK_NULL_HANDLE;
+        bound_sampler_set = VK_NULL_HANDLE;
+    }
+
+    // A shadow map (a level of a depth texture) drawn into goes to the layout it is sampled in.
+    void leave_depth(std::uint64_t id) {
+        if (id == 0U || id == wse::recomp::kNoDepthStencil) return;
+        const auto it = surfaces.find(id);
+        if (it == surfaces.end() || it->second.parent_tex == 0U) return;
+        const auto tex = textures.find(it->second.parent_tex);
+        if (tex == textures.end() || !tex->second.depth_tex || tex->second.img == VK_NULL_HANDLE ||
+            tex->second.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || !ensure_frame_recording()) {
+            return;
+        }
+        TextureObj& t = tex->second;
+        image_barrier(t.img, VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(t.vk_fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U), 1U, 1U,
+                      VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    bool bb_clear_held() const { return held_bb_clear.color || held_bb_clear.depth; }
+
+    // Runs the held backbuffer clear as a pass of its own, for anything that uses the backbuffer
+    // or that depth surface before the game draws to the backbuffer again. Ends the current pass;
+    // the current target's own pending clear stays pending.
+    void land_held_clear() {
+        if (!bb_clear_held()) return;
+        flush_pending_draw();
+        end_render_pass_locked();
+        const bool pc = pending_clear_color, pd = pending_clear_depth;
+        const std::array<float, 4> cc = clear_color_val;
+        const float cd = clear_depth_val;
+        const std::uint32_t cs = clear_stencil_val;
+        const std::uint64_t rt = active_rt, ds = active_ds;
+        active_rt = 0U;
+        active_ds = held_bb_clear.ds;
+        pending_clear_color = held_bb_clear.color;
+        pending_clear_depth = held_bb_clear.depth;
+        clear_color_val = held_bb_clear.color_val;
+        clear_depth_val = held_bb_clear.depth_val;
+        clear_stencil_val = held_bb_clear.stencil_val;
+        held_bb_clear = {};
+        (void)ensure_render_pass_active();
+        end_render_pass_locked();
+        active_rt = rt;
+        active_ds = ds;
+        pending_clear_color = pc;
+        pending_clear_depth = pd;
+        clear_color_val = cc;
+        clear_depth_val = cd;
+        clear_stencil_val = cs;
         bound_pipeline = VK_NULL_HANDLE;
         bound_sampler_set = VK_NULL_HANDLE;
     }
@@ -6216,6 +6492,7 @@ void main() {
     void stretch_rect_locked(std::uint64_t src, const wse::recomp::D3d9Rect* sr, std::uint64_t dst,
                              const wse::recomp::D3d9Rect* dr) {
         // `dst` 0 is the backbuffer (the game resolves there when no post effect follows).
+        if (gpu_ready && dst == 0U) land_held_clear();
         const auto sit = surfaces.find(src);
         const auto dit = surfaces.find(dst);
         if (!gpu_ready || vk.cmd_resolve_image == nullptr || sit == surfaces.end() || (dst != 0U && dit == surfaces.end()) ||
@@ -6312,6 +6589,15 @@ void main() {
                           0U, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             *ct.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
+        if (has_depth && *dt.layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+            *dt.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {  // a shadow map, sampled before
+            image_barrier(dt.img, VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(dt.fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U), 1U, 1U,
+                          *dt.layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U,
+                          VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+            *dt.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         }
         const VkFormat depth_fmt = has_depth ? dt.fmt : VK_FORMAT_UNDEFINED;
         VkRenderPass rp = get_render_pass({ct.fmt, depth_fmt, do_clear_c, do_clear_d, static_cast<std::uint8_t>(ct.samples)});
@@ -6538,19 +6824,33 @@ void main() {
                             const VertexDeclObj* decl) {
         if (const auto it = pipeline_cache_map.find(key); it != pipeline_cache_map.end()) return it->second;
 
-        const std::array<std::uint32_t, 4> vs_spec_vals{
-            key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask};
-        const std::array<VkSpecializationMapEntry, 4> vs_spec_entries{{
+        // wse_out_mask: the link locations this pixel shader reads (vertex outputs it does not
+        // read are not written).
+        std::uint32_t ps_reads = 0U;
+        for (const d3d9sh::Semantic& in : ps.info.inputs) {
+            const int loc = d3d9sh::link_location(in.usage, in.index);
+            if (loc >= 0 && loc < 32) ps_reads |= 1U << loc;
+        }
+        const std::array<std::uint32_t, 6> vs_spec_vals{
+            key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask, key.vs_bool_mask, ps_reads};
+        const std::array<VkSpecializationMapEntry, 6> vs_spec_entries{{
             {0U, 0U, sizeof(std::uint32_t)},
             {1U, 4U, sizeof(std::uint32_t)},
             {2U, 8U, sizeof(std::uint32_t)},
             {3U, 12U, sizeof(std::uint32_t)},
+            {4U, 16U, sizeof(std::uint32_t)},
+            {5U, 20U, sizeof(std::uint32_t)},
         }};
-        const VkSpecializationInfo vs_spec_info{4U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
+        const VkSpecializationInfo vs_spec_info{6U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
 
-        const std::int32_t alpha_func_val = static_cast<std::int32_t>(key.alpha_func);
-        const VkSpecializationMapEntry ps_spec_entry{0U, 0U, sizeof(std::int32_t)};
-        const VkSpecializationInfo ps_spec_info{1U, &ps_spec_entry, sizeof(std::int32_t), &alpha_func_val};
+        const std::array<std::uint32_t, 3> ps_spec_vals{static_cast<std::uint32_t>(key.alpha_func), key.ps_bool_mask,
+                                                        key.ps_cmp_spec};
+        const std::array<VkSpecializationMapEntry, 3> ps_spec_entries{{
+            {0U, 0U, sizeof(std::int32_t)},
+            {1U, 4U, sizeof(std::uint32_t)},
+            {2U, 8U, sizeof(std::uint32_t)},
+        }};
+        const VkSpecializationInfo ps_spec_info{3U, ps_spec_entries.data(), sizeof(ps_spec_vals), ps_spec_vals.data()};
 
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -6728,7 +7028,7 @@ void main() {
         if (cs.attempted) return cs.valid;
         cs.attempted = true;
         if (cs.bytecode.empty()) return false;
-        if (!d3d9sh::translate(cs.bytecode, cs.info)) {
+        if (!d3d9sh::translate(cs.bytecode, cs.info, cs.shadow_samplers)) {
             last_error = "d3d9sh::translate failed: " + cs.info.error;
             return false;
         }
@@ -6756,10 +7056,44 @@ void main() {
         } else {
             cs.valid = true;
         }
-        // Release raw bytecode once compiled to save RAM on mobile.
-        cs.bytecode.clear();
-        cs.bytecode.shrink_to_fit();
+        // Release raw bytecode once compiled to save RAM on mobile. A pixel shader keeps it: a
+        // shadow map bound to one of its samplers needs another translation (`shadow_variant`).
+        if (!cs.is_pixel) {
+            cs.bytecode.clear();
+            cs.bytecode.shrink_to_fit();
+        }
         return cs.valid;
+    }
+
+    // Shadow-map samplers for this draw: the pixel shader's 2D samplers bound to a depth texture.
+    std::uint16_t shadow_mask(const D3d9DrawState& st, const CompiledShader& ps) const {
+        if (shadow_textures.empty()) return 0U;
+        std::uint32_t m = 0U;
+        for (std::uint32_t r = ps.sampler_mask; r != 0U; r &= r - 1U) {
+            const auto i = static_cast<std::uint32_t>(std::countr_zero(r));
+            if (ps.info.samplers[i] != 2 || st.textures[i] == 0U) continue;
+            if (std::find(shadow_textures.begin(), shadow_textures.end(), st.textures[i]) != shadow_textures.end()) {
+                m |= 1U << i;
+            }
+        }
+        return static_cast<std::uint16_t>(m);
+    }
+
+    // The pixel shader `base` (hash `base_hash`) translated with `mask` samplers as shadow maps,
+    // and its hash; `base` itself when that translation fails.
+    std::pair<const CompiledShader*, std::uint64_t> shadow_variant(const CompiledShader& base, std::uint64_t base_hash,
+                                                                   std::uint16_t mask) {
+        const std::uint64_t vh = base_hash ^ (0xD1B54A32D192ED03ULL * mask);
+        auto it = shader_by_hash.find(vh);
+        if (it == shader_by_hash.end()) {
+            CompiledShader v{};
+            v.bytecode = base.bytecode;
+            v.is_pixel = true;
+            v.shadow_samplers = mask;
+            it = shader_by_hash.emplace(vh, std::move(v)).first;
+        }
+        if (!compile_shader_if_needed(it->second)) return {&base, base_hash};
+        return {&it->second, vh};
     }
 
     bool prepare_draw(const D3d9DrawState& st, std::uint32_t prim_type,
@@ -6784,7 +7118,10 @@ void main() {
             last_shaders = {draw_cache_gen, st.vs, st.ps, vs_hid->second, ps_hid->second, &vs_it->second, &ps_it->second};
         }
         const CompiledShader& vs = *last_shaders.vs;
-        const CompiledShader& ps = *last_shaders.ps;
+        const std::uint16_t ps_shadow = shadow_mask(st, *last_shaders.ps);
+        const auto [ps_ptr, ps_hash] = ps_shadow == 0U ? std::pair{last_shaders.ps, last_shaders.ps_hash}
+                                                       : shadow_variant(*last_shaders.ps, last_shaders.ps_hash, ps_shadow);
+        const CompiledShader& ps = *ps_ptr;
         const VertexDeclObj* decl = nullptr;
         if (st.decl != 0U) {
             if (last_decl.gen == draw_cache_gen && last_decl.id == st.decl && last_decl.decl != nullptr) {
@@ -6833,11 +7170,16 @@ void main() {
 
         VkPipeline pip = VK_NULL_HANDLE;
         std::uint8_t eff_alpha_func = 0U;
+        const std::uint16_t vs_bool_mask = bool_spec(vs.info, st.vs_const);
+        const std::uint16_t ps_bool_mask = bool_spec(ps.info, st.ps_const);
+        const std::uint16_t ps_cmp_spec = cmp_spec(ps.info, st.ps_const);
         if (st.pipeline_gen != 0U && last_pipeline.gen == draw_cache_gen &&
             last_pipeline.state_gen == st.pipeline_gen && last_pipeline.prim_type == prim_type &&
             last_pipeline.present_mask == present_mask && last_pipeline.inst_mask == inst_mask &&
             last_pipeline.color_fmt == rp_color_fmt && last_pipeline.depth_fmt == rp_depth_fmt &&
-            last_pipeline.samples == rp_samples) {
+            last_pipeline.samples == rp_samples && last_pipeline.ps_hash == ps_hash &&
+            last_pipeline.vs_bool_mask == vs_bool_mask &&
+            last_pipeline.ps_bool_mask == ps_bool_mask && last_pipeline.ps_cmp_spec == ps_cmp_spec) {
             pip = last_pipeline.pip;
             eff_alpha_func = last_pipeline.alpha_func;
         } else {
@@ -6867,7 +7209,7 @@ void main() {
 
             PipelineKey pkey{};
             pkey.vs_hash = last_shaders.vs_hash;
-            pkey.ps_hash = last_shaders.ps_hash;
+            pkey.ps_hash = ps_hash;
             pkey.decl_hash = decl != nullptr ? decl->hash : 0U;
             for (std::uint32_t s = 0; s < 16U; ++s) pkey.stream_strides[s] = st.streams[s].stride;
             pkey.instance_mask = inst_mask;
@@ -6898,6 +7240,9 @@ void main() {
             pkey.u8_fix_mask = u8_fix_mask;
             pkey.s16_fix_mask = s16_fix_mask;
             pkey.s16_2_fix_mask = s16_2_fix_mask;
+            pkey.vs_bool_mask = vs_bool_mask;
+            pkey.ps_bool_mask = ps_bool_mask;
+            pkey.ps_cmp_spec = ps_cmp_spec;
             if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
             if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {
@@ -6917,6 +7262,10 @@ void main() {
             last_pipeline.depth_fmt = rp_depth_fmt;
             last_pipeline.samples = rp_samples;
             last_pipeline.alpha_func = eff_alpha_func;
+            last_pipeline.ps_hash = ps_hash;
+            last_pipeline.vs_bool_mask = vs_bool_mask;
+            last_pipeline.ps_bool_mask = ps_bool_mask;
+            last_pipeline.ps_cmp_spec = ps_cmp_spec;
         }
         if (out_pip != nullptr) *out_pip = pip;
         if (pip != bound_pipeline) {
@@ -7415,6 +7764,12 @@ void VulkanD3d9Backend::create_texture(std::uint64_t id, int kind, std::uint32_t
     t.usage = usage;
     auto& stored = impl_->textures.emplace(id, std::move(t)).first->second;
     if ((usage & 1U) != 0U && impl_->gpu_ready) (void)impl_->make_target_texture(stored);  // D3DUSAGE_RENDERTARGET
+    auto& shadows = impl_->shadow_textures;
+    shadows.erase(std::remove(shadows.begin(), shadows.end(), id), shadows.end());
+    if ((usage & 2U) != 0U && impl_->gpu_ready && impl_->make_depth_texture(stored) &&  // D3DUSAGE_DEPTHSTENCIL
+        fmt != 0x5A544E49U) {
+        shadows.push_back(id);
+    }
 }
 
 void VulkanD3d9Backend::upload_texture_level(std::uint64_t id, std::uint32_t face, std::uint32_t level,
@@ -7833,6 +8188,8 @@ void VulkanD3d9Backend::destroy_texture(std::uint64_t id) {
     // Waits for queued frames and clears the sampler sets that name its view.
     if (impl_->gpu_ready) impl_->retire_texture_image_locked(it->second);
     impl_->textures.erase(it);
+    auto& shadows = impl_->shadow_textures;
+    shadows.erase(std::remove(shadows.begin(), shadows.end(), id), shadows.end());
     ++impl_->draw_cache_gen;
 }
 
@@ -7843,6 +8200,7 @@ bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>
                                      std::uint32_t& height) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     if (!impl_->gpu_ready) return false;
+    if (id == 0U) impl_->land_held_clear();
     const auto sit = impl_->surfaces.find(id);
     if (sit == impl_->surfaces.end() || sit->second.depth) return false;
     Impl::SurfaceObj& s = sit->second;
@@ -7977,6 +8335,7 @@ void VulkanD3d9Backend::create_surface(std::uint64_t id, std::uint32_t width, st
 void VulkanD3d9Backend::destroy_surface(std::uint64_t id) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     impl_->flush_pending_draw();
+    if (impl_->gpu_ready && impl_->bb_clear_held() && impl_->held_bb_clear.ds == id) impl_->land_held_clear();
     const auto it = impl_->surfaces.find(id);
     if (it == impl_->surfaces.end()) return;
     if (impl_->gpu_ready && (it->second.view != VK_NULL_HANDLE || it->second.img != VK_NULL_HANDLE)) {
@@ -8231,6 +8590,7 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             const bool has_android_window = false;
 #endif
             const bool need_present_img = (out_rgba8 != nullptr) || has_android_window;
+            impl_->land_held_clear();  // a frame that cleared the backbuffer and never drew to it
             // Ensure a clear-only or first-frame present executes its render pass before readback/present.
             if (!impl_->frame_touched_rt &&
                 (impl_->pending_clear_color || impl_->pending_clear_depth ||
@@ -8299,6 +8659,7 @@ bool VulkanD3d9Backend::present(std::vector<std::uint8_t>* out_rgba8,
             impl_->frame_touched_rt = false;
             impl_->pending_clear_color = false;
             impl_->pending_clear_depth = false;
+            impl_->held_bb_clear = {};
             impl_->reset_bound_state();
             ++impl_->frame_index;
             // Take the next frame slot; waits only for the frame before this one.

@@ -632,8 +632,10 @@ bool every_ret_returns_continuation(const DFunction& fn, const std::set<std::uin
             if (cat == ZYDIS_CATEGORY_UNCOND_BR) continue;
         }
         if (fn.at(d->next()) == nullptr) {
-            // Only a call may end the decoded body (a call that does not return).
-            if (cat == ZYDIS_CATEGORY_CALL) continue;
+            // Only a call may end the decoded body (a call that does not return). A call that
+            // falls into another function's entry returns there (a tail call, lift_r1.cpp): what
+            // that function returns is not seen here.
+            if (cat == ZYDIS_CATEGORY_CALL && fn.tail_targets.count(d->next()) == 0) continue;
             return false;
         }
         work.push_back({d->next(), holds});
@@ -807,6 +809,7 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
 
     Discoverer disc(view);
     std::set<std::uint64_t> funclet_with_cont;
+    std::map<std::uint64_t, std::set<std::uint64_t>> cont_owners;  // funclet -> owners of its continuations
     for (const std::uint64_t f : funclets) {
         ++out.catch_handlers;
         const DFunction fn = disc.discover(f, entries);
@@ -824,6 +827,7 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
             const std::uint64_t owner = pdata_owner(view, img, x);
             if (owner != 0 && entries.count(owner) != 0) {
                 out.by_function[owner].insert(x);
+                cont_owners[f].insert(owner);
                 cont_leas.insert(va);
                 found = true;
             }
@@ -846,6 +850,12 @@ EhContinuations find_eh_continuations(const ImageView& view, const PeImage& img,
                 all_ok = false;
                 break;
             }
+            // Its continuations must resume this FuncInfo's own functions: one that resumes in
+            // another function leaves this one's switch without a resume target.
+            for (const std::uint64_t o : cont_owners[fl]) {
+                if (std::find(owners.begin(), owners.end(), o) == owners.end()) all_ok = false;
+            }
+            if (!all_ok) break;
         }
         if (!all_ok) continue;
         for (const std::uint64_t owner : owners) {

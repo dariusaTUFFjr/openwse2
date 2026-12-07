@@ -786,7 +786,9 @@ void emit_chkstk_inline(Ctx& c, PlainCall&& plain_call) {
     llvm::Value* next = c.B.CreateSub(at, c.B.getInt64(0x1000));
     c.store(next, c.B.getInt8(0), r1::Mem::stack);
     at->addIncoming(next, page);
-    c.B.CreateCondBr(c.B.CreateICmpNE(next, last), page, done);
+    // Down to the page holding `bottom`; UGT, not NE: a StackLimit off a page boundary (our own
+    // worker stacks) would never equal `last`.
+    c.B.CreateCondBr(c.B.CreateICmpUGT(next, last), page, done);
 
     c.B.SetInsertPoint(call);
     plain_call();

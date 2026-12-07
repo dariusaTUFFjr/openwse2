@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/cpu_topology.h"
 #include "wse/recomp/host_stack.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/runtime.h"
@@ -152,8 +153,10 @@ private:
     std::uint64_t start(std::shared_ptr<Item> item) {
         item->stack.assign(kWorkerStack, 0);
         item->self = reinterpret_cast<std::uintptr_t>(item.get());
-        const auto bottom = reinterpret_cast<std::uintptr_t>(item->stack.data());
-        const std::uint64_t top = (bottom + item->stack.size() - 64) & ~std::uint64_t{15};
+        // StackLimit on a page boundary, as on Windows: __chkstk probes page by page from it.
+        const auto bottom = (reinterpret_cast<std::uintptr_t>(item->stack.data()) + 0xFFFU) & ~std::uintptr_t{0xFFF};
+        const std::uint64_t top =
+            (reinterpret_cast<std::uintptr_t>(item->stack.data()) + item->stack.size() - 64) & ~std::uint64_t{15};
         teb::GuestThread& guest = process_.create_thread(top, bottom);
         item->worker_tid = guest.id;
         {
@@ -172,6 +175,8 @@ private:
         }
         teb::GuestThread* g = &guest;
         hosts_.push_back(Host{HostThread([this, item, g, top, done] {
+                                  // all the game's cores, not its creator's (`threads.h`)
+                                  (void)cpu::pin_thread(0, cpu::game_mask());
                                   worker(item, *g, top);
                                   *done = true;
                               }),
