@@ -707,7 +707,10 @@ private:
                     prologue += "    vec4 oD" + std::to_string(n) + " = vec4(0.0);\n";
                     if (written_out_.count((kAttrOut << 8) | static_cast<std::uint32_t>(n)) != 0) {
                         g += "layout(location = " + std::to_string(10 + n) + ") out vec4 out_oD" + std::to_string(n) + ";\n";
-                        epilogue += out_write(10 + n, "out_oD" + std::to_string(n), "oD" + std::to_string(n));
+                        // D3D9 clamps the vs_1_x/2_x colour outputs to [0, 1] (vs_3_0 outputs are not
+                        // clamped). World of Vasnar's map shaders write oD0.w = 2 with no _sat; unclamped,
+                        // that alpha blended the ground into the HDR target as 2*src - dst.
+                        epilogue += out_write(10 + n, "out_oD" + std::to_string(n), "clamp(oD" + std::to_string(n) + ", 0.0, 1.0)");
                         s_.outputs.push_back(Semantic{static_cast<std::uint32_t>(n), kColor, static_cast<std::uint32_t>(n)});
                     }
                 }

@@ -2587,6 +2587,19 @@ void test_d3d9_shader_translation() {
                !has(v_no_in, "vec4 vin"),
            "d3d9 shader: input-less vs_2_0 emits spec constant without vin preloads");
 
+    // vs_2_0: mov oPos, c0; mov oD0, c1. D3D9 clamps oD0/oD1 to [0, 1] below shader model 3.
+    const std::vector<std::uint32_t> vs_color = {
+        0xFFFE0200U,
+        0x02000001U, 0xC00F0000U, 0xA0E40000U,
+        0x02000001U, 0xD00F0000U, 0xA0E40001U,
+        0x0000FFFFU,
+    };
+    sh::Shader v_color;
+    const bool vs_color_ok = sh::translate(std::span<const std::uint32_t>(vs_color), v_color);
+    expect(vs_color_ok && has(v_color, "layout(location = 10) out vec4 out_oD0;") &&
+               has(v_color, "out_oD0 = clamp(oD0, 0.0, 1.0);") && has(v_skin, "out_o1 = o1;"),
+           "d3d9 shader: vs_2_0 colour outputs are clamped to [0, 1] as in D3D9; vs_3_0 outputs are not");
+
     const auto compiler = create_glslang_shader_compiler();
     std::vector<std::uint32_t> vs_spv, ps_spv, vs_skin_spv, vs_no_in_spv;
     std::string log;
