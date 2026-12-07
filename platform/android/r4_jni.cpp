@@ -1398,6 +1398,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         cfg.texture_cache_dir = tex_cache_dir.string();
     }
     cfg.max_texture_size = static_cast<std::uint32_t>(std::max<jint>(0, max_texture_size));
+    // Diagnostics, `<work>/shaderdump.enable`: every translated shader's GLSL into <work>/shaders.
+    {
+        std::error_code sec;
+        if (std::filesystem::exists(work / "shaderdump.enable", sec)) {
+            const std::filesystem::path dir = work / "shaders";
+            std::filesystem::create_directories(dir, sec);
+            cfg.shader_dump_dir = dir.string();
+            report("shaders: translated GLSL written to " + cfg.shader_dump_dir + "\n");
+        }
+    }
     // Test switch, `<work>/etc2.off` (adb run-as touch): BC3 (DXT5) textures load uncompressed
     // (RGBA8, at most 512 pixels) instead of converted to ETC2, to tell a conversion fault from a
     // drawing one; other textures stay ETC2. Every texture as RGBA8 ran a 6 GB phone out of memory.

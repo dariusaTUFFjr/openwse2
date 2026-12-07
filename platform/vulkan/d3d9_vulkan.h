@@ -55,6 +55,7 @@ struct VulkanD3d9Config {
     bool prefer_etc2 = true;               // transcode DDS to ETC2 when BC is not used and ETC2 is supported
     bool simulate_etc2 = false;            // PC check: transcode to ETC2, decode back to RGBA8 and upload RGBA8
     bool rgba8_bc3 = false;                // test: BC3 (DXT5) textures load uncompressed, at most 512 px
+    std::string shader_dump_dir{};         // diagnostics: each translated shader's GLSL written here (empty = off)
     unsigned etc2_threads = 0U;            // 0 = min(4, hardware_concurrency)
     // R5b sharpening (RCAS) and FXAA.
     float target_fps = 60.0F;

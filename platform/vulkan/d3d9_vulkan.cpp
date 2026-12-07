@@ -6713,6 +6713,17 @@ void main() {
         return pip;
     }
 
+    // `shader_dump_dir`: the translated GLSL as <FNV-1a of the D3D9 bytecode>.vert / .frag (for the
+    // Mali offline compiler), each shader once.
+    void dump_shader(const CompiledShader& cs) const {
+        std::uint64_t h = 14695981039346656037ULL;
+        for (const std::uint8_t b : cs.bytecode) h = (h ^ b) * 1099511628211ULL;
+        char name[32];
+        std::snprintf(name, sizeof(name), "%016llx.%s", static_cast<unsigned long long>(h), cs.is_pixel ? "frag" : "vert");
+        std::ofstream out(std::filesystem::path(config.shader_dump_dir) / name, std::ios::binary | std::ios::trunc);
+        out << cs.info.glsl;
+    }
+
     bool compile_shader_if_needed(CompiledShader& cs) {
         if (cs.attempted) return cs.valid;
         cs.attempted = true;
@@ -6721,6 +6732,7 @@ void main() {
             last_error = "d3d9sh::translate failed: " + cs.info.error;
             return false;
         }
+        if (!config.shader_dump_dir.empty()) dump_shader(cs);
         cs.sampler_mask = 0U;
         for (std::uint32_t i = 0; i < kMaxSamplers; ++i) {
             if (cs.info.samplers[i] != 0) cs.sampler_mask |= static_cast<std::uint16_t>(1U << i);
