@@ -39,7 +39,7 @@ public:
         }
         out.sample_rate = decoded.sample_rate;
         out.channels = decoded.channels;
-        out.samples = std::move(decoded.interleaved);
+        out.assign_float(decoded.interleaved);
         return out.valid();
     }
 

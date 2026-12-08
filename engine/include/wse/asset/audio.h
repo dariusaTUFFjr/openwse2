@@ -71,8 +71,20 @@ enum class AudioCodecKind : std::uint8_t { unknown = 0, wav = 1, ogg = 2, mp3 = 
 struct AudioPcmBuffer {
     std::uint32_t sample_rate = 0;
     std::uint16_t channels = 0;
-    // Interleaved float32 PCM normalized to [-1, 1].
-    std::vector<float> samples{};
+    // Interleaved 16-bit PCM, as FMOD keeps a decompressed sample on Windows (half the memory of
+    // float). `sample(i)` reads one as a float in [-1, 1).
+    std::vector<std::int16_t> samples{};
+    static constexpr float kSampleScale = 1.0F / 32768.0F;
+
+    [[nodiscard]] static std::int16_t to_s16(float v) noexcept {
+        const float s = std::nearbyint(v * 32768.0F);
+        return static_cast<std::int16_t>(std::clamp(s, -32768.0F, 32767.0F));
+    }
+    [[nodiscard]] float sample(std::size_t i) const noexcept { return static_cast<float>(samples[i]) * kSampleScale; }
+    void assign_float(std::span<const float> src) {
+        samples.resize(src.size());
+        for (std::size_t i = 0; i < src.size(); ++i) samples[i] = to_s16(src[i]);
+    }
 
     [[nodiscard]] std::size_t frame_count() const noexcept {
         return (channels > 0U) ? (samples.size() / static_cast<std::size_t>(channels)) : 0U;
@@ -529,13 +541,12 @@ inline void convert_wav_samples(const WavLayout& layout, const std::uint8_t* src
         }
         return false;
     }
-    out.samples.resize(frames * static_cast<std::size_t>(layout.channels));
-    audio_detail::convert_wav_samples(layout, bytes.data() + layout.data_offset,
-                                      out.samples.size(), out.samples.data());
+    std::vector<float> pcm(frames * static_cast<std::size_t>(layout.channels));
+    audio_detail::convert_wav_samples(layout, bytes.data() + layout.data_offset, pcm.size(), pcm.data());
     out.sample_rate = layout.sample_rate;
     out.channels = layout.channels;
-    audio_detail::fold_to_stereo_in_place(out.samples, out.channels,
-                                          audio_detail::ChannelOrder::wav, layout.channel_mask);
+    audio_detail::fold_to_stereo_in_place(pcm, out.channels, audio_detail::ChannelOrder::wav, layout.channel_mask);
+    out.assign_float(pcm);
     return out.valid();
 }
 
@@ -567,9 +578,8 @@ public:
         }
         const std::size_t count = std::min(total - cursor_, max_frames);
         const std::size_t ch = static_cast<std::size_t>(buf_.channels);
-        out_interleaved.assign(buf_.samples.begin() + static_cast<std::ptrdiff_t>(cursor_ * ch),
-                               buf_.samples.begin() +
-                                   static_cast<std::ptrdiff_t>((cursor_ + count) * ch));
+        out_interleaved.resize(count * ch);
+        for (std::size_t i = 0; i < count * ch; ++i) out_interleaved[i] = buf_.sample(cursor_ * ch + i);
         cursor_ += count;
         return count;
     }

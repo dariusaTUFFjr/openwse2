@@ -1336,7 +1336,7 @@ private:
             return;
         }
         const bool stereo = (pcm.channels >= 2U);
-        const float* data = pcm.samples.data();
+        const std::int16_t* data = pcm.samples.data();  // 16-bit: the gains carry the 1/32768 scale
         constexpr double kOne = 4294967296.0;  // 2^32
         const std::uint64_t end_pos = static_cast<std::uint64_t>(total) << 32U;
         const std::uint64_t inc = static_cast<std::uint64_t>(step * kOne);
@@ -1357,6 +1357,11 @@ private:
             return;
         }
 
+        constexpr float kS = wse::asset::AudioPcmBuffer::kSampleScale;
+        start_l *= kS;
+        start_r *= kS;
+        dl *= kS;
+        dr *= kS;
         const float ddl = dl * inv_n;
         const float ddr = dr * inv_n;
         constexpr float kFrac = 1.0F / 4294967296.0F;

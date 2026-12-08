@@ -1188,8 +1188,10 @@ struct VulkanD3d9Backend::Impl {
         // A texture's image and view, freed with the slot like a buffer (`retire_texture_image_locked`).
         VkImage img = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkFramebuffer fb = VK_NULL_HANDLE;  // a render target's framebuffer
     };
     void free_retired_one(RetiredBuf& rb) noexcept {
+        if (rb.fb != VK_NULL_HANDLE) vk.destroy_framebuffer(h.device, rb.fb, nullptr);
         if (rb.view != VK_NULL_HANDLE) vk.destroy_image_view(h.device, rb.view, nullptr);
         if (rb.img != VK_NULL_HANDLE) vk.destroy_image(h.device, rb.img, nullptr);
         if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
@@ -3164,6 +3166,48 @@ struct VulkanD3d9Backend::Impl {
         retired_bufs.clear();
     }
 
+    // Releasing a buffer or surface: its Vulkan objects go to the current slot's retired list and
+    // are freed once the frames that may read them have finished, instead of waiting for the GPU
+    // to go idle on every release (thousands of waits when a battle is left).
+    void retire_flush_if_full() {
+        if (retired_bufs.size() >= kRetiredImagesFlush) wait_all_locked();  // frees them
+    }
+    void retire_buffer_gpu(BufferObj& b) {
+        dyn_sync_shadow(b, false);
+        if (b.vk_buf != VK_NULL_HANDLE || b.vk_mem.memory != VK_NULL_HANDLE) retired_bufs.push_back({b.vk_buf, b.vk_mem});
+        b.vk_buf = VK_NULL_HANDLE;
+        b.vk_mem = {};
+        for (BufferObj::DynInst& d : b.insts) retired_bufs.push_back({d.buf, d.mem});
+        b.insts.clear();
+        b.cur = -1;
+        retire_flush_if_full();
+    }
+    // Retires the cached framebuffers that use `view`; the others stay cached.
+    void retire_target_framebuffers(VkImageView view) {
+        std::erase_if(target_fbs, [&](const FbEntry& e) {
+            if (e.color != view && e.depth != view) return false;
+            RetiredBuf rb{};
+            rb.fb = e.fb;
+            retired_bufs.push_back(rb);
+            return true;
+        });
+    }
+    // `in_use`: the surface is the current colour or depth target, so the open render pass is
+    // ended first, as the idle wait used to do.
+    void retire_surface_gpu(SurfaceObj& s, bool in_use) {
+        if (in_use) end_render_pass_locked();
+        if (s.view != VK_NULL_HANDLE) retire_target_framebuffers(s.view);
+        RetiredBuf rb{};
+        rb.mem = s.mem;
+        rb.img = s.img;
+        rb.view = s.view;
+        retired_bufs.push_back(rb);
+        s.view = VK_NULL_HANDLE;
+        s.img = VK_NULL_HANDLE;
+        s.mem = {};
+        ++draw_cache_gen;
+        retire_flush_if_full();
+    }
     void destroy_buffer_gpu(BufferObj& b) noexcept {
         dyn_sync_shadow(b, false);  // keep existing shadow bytes if allocated; never allocate on teardown
         if (b.vk_buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, b.vk_buf, nullptr);
@@ -7669,8 +7713,8 @@ void VulkanD3d9Backend::create_buffer(std::uint64_t id, bool is_index, std::uint
     const auto old = impl_->buffers.find(id);
     if (old != impl_->buffers.end()) {
         if (impl_->gpu_ready && (old->second.vk_buf != VK_NULL_HANDLE || !old->second.insts.empty())) {
-            impl_->wait_all_locked();
-            impl_->destroy_buffer_gpu(old->second);
+            impl_->flush_pending_draw();
+            impl_->retire_buffer_gpu(old->second);
         }
         impl_->buffers.erase(old);
         ++impl_->draw_cache_gen;
@@ -7809,8 +7853,7 @@ void VulkanD3d9Backend::destroy_buffer(std::uint64_t id) {
     const auto it = impl_->buffers.find(id);
     if (it == impl_->buffers.end()) return;
     if (impl_->gpu_ready && (it->second.vk_buf != VK_NULL_HANDLE || !it->second.insts.empty())) {
-        impl_->wait_all_locked();
-        impl_->destroy_buffer_gpu(it->second);
+        impl_->retire_buffer_gpu(it->second);
     }
     impl_->buffers.erase(it);
     ++impl_->draw_cache_gen;
@@ -8379,9 +8422,8 @@ void VulkanD3d9Backend::create_surface(std::uint64_t id, std::uint32_t width, st
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     if (const auto old = impl_->surfaces.find(id); old != impl_->surfaces.end()) {
         if (impl_->gpu_ready && (old->second.view != VK_NULL_HANDLE || old->second.img != VK_NULL_HANDLE)) {
-            impl_->wait_all_locked();
-            impl_->destroy_target_framebuffers();
-            impl_->destroy_surface_gpu(old->second);
+            impl_->flush_pending_draw();
+            impl_->retire_surface_gpu(old->second, impl_->active_rt == id || impl_->active_ds == id);
         }
         impl_->surfaces.erase(old);
     }
@@ -8411,9 +8453,7 @@ void VulkanD3d9Backend::destroy_surface(std::uint64_t id) {
     const auto it = impl_->surfaces.find(id);
     if (it == impl_->surfaces.end()) return;
     if (impl_->gpu_ready && (it->second.view != VK_NULL_HANDLE || it->second.img != VK_NULL_HANDLE)) {
-        impl_->wait_all_locked();
-        impl_->destroy_target_framebuffers();
-        impl_->destroy_surface_gpu(it->second);
+        impl_->retire_surface_gpu(it->second, impl_->active_rt == id || impl_->active_ds == id);
     }
     if (impl_->active_rt == id) impl_->active_rt = 0U;
     if (impl_->active_ds == id) impl_->active_ds = 0U;

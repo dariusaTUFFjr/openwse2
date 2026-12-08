@@ -38,6 +38,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -915,19 +916,22 @@ private:
 
     // Reads one linearly interpolated frame. `wrap` interpolates the last frame
     // towards frame 0 (looping); otherwise the last frame is held.
-    static void sample_frame(const float* data, std::size_t total, bool stereo, bool wrap,
+    // `data`: a decoded sound's 16-bit samples, or a music stream's float chunk.
+    template <typename T>
+    static void sample_frame(const T* data, std::size_t total, bool stereo, bool wrap,
                              double pos, float& out_l, float& out_r) noexcept {
+        constexpr float kS = std::is_same_v<T, std::int16_t> ? wse::asset::AudioPcmBuffer::kSampleScale : 1.0F;
         const auto i0 = static_cast<std::size_t>(pos);
         const std::size_t i1 = (i0 + 1U < total) ? i0 + 1U : (wrap ? 0U : i0);
         const float frac = static_cast<float>(pos - static_cast<double>(i0));
         if (stereo) {
-            const float l0 = data[i0 * 2U];
-            const float r0 = data[i0 * 2U + 1U];
-            out_l = l0 + (data[i1 * 2U] - l0) * frac;
-            out_r = r0 + (data[i1 * 2U + 1U] - r0) * frac;
+            const float l0 = static_cast<float>(data[i0 * 2U]);
+            const float r0 = static_cast<float>(data[i0 * 2U + 1U]);
+            out_l = (l0 + (static_cast<float>(data[i1 * 2U]) - l0) * frac) * kS;
+            out_r = (r0 + (static_cast<float>(data[i1 * 2U + 1U]) - r0) * frac) * kS;
         } else {
-            const float a = data[i0];
-            out_l = out_r = a + (data[i1] - a) * frac;
+            const float a = static_cast<float>(data[i0]);
+            out_l = out_r = (a + (static_cast<float>(data[i1]) - a) * frac) * kS;
         }
     }
 
@@ -1035,7 +1039,7 @@ private:
             const float dgl = (tgl - gl0) * inv_frames;
             const float dgr = (tgr - gr0) * inv_frames;
 
-            const float* data = buf.samples.data();
+            const std::int16_t* data = buf.samples.data();
             const bool stereo = buf.channels == 2U;
             if (!occlusion_active) {
                 ch.lp_primed = false;
@@ -1290,7 +1294,7 @@ private:
                 const double total_d = static_cast<double>(total);
                 const double step = static_cast<double>(buf.sample_rate) /
                                     static_cast<double>(output_sample_rate_);
-                const float* data = buf.samples.data();
+                const std::int16_t* data = buf.samples.data();
                 const bool stereo = buf.channels == 2U;
                 for (std::size_t f = 0; f < frame_count; ++f) {
                     if (slot.pcm_cursor >= total_d) {

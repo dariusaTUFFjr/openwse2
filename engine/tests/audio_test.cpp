@@ -200,9 +200,9 @@ std::shared_ptr<wse::asset::AudioPcmBuffer> make_sine_pcm(std::uint32_t sr,
     buf->samples.resize(frames);
     constexpr double kTwoPi = 6.283185307179586;
     for (std::size_t i = 0; i < frames; ++i) {
-        buf->samples[i] = amp * static_cast<float>(std::sin(
+        buf->samples[i] = wse::asset::AudioPcmBuffer::to_s16(amp * static_cast<float>(std::sin(
                                     kTwoPi * static_cast<double>(freq_hz) *
-                                    static_cast<double>(i) / static_cast<double>(sr)));
+                                    static_cast<double>(i) / static_cast<double>(sr))));
     }
     return buf;
 }
@@ -282,8 +282,9 @@ std::vector<std::uint8_t> make_synthetic_mp3(std::size_t frame_count) {
         return 0.0;
     }
     double sum_sq = 0.0;
-    for (float s : buf.samples) {
-        sum_sq += static_cast<double>(s) * static_cast<double>(s);
+    for (std::size_t i = 0; i < buf.samples.size(); ++i) {
+        const double s = buf.sample(i);
+        sum_sq += s * s;
     }
     return std::sqrt(sum_sq / static_cast<double>(buf.samples.size()));
 }
@@ -351,7 +352,13 @@ void test_wav_decoding_and_path_resolution() {
             }
         }
         expect(wav_stream != nullptr && wav_stream->channels() == 2U &&
-                   wav_stream->total_frames() == 256U && streamed == pcm.samples,
+                   wav_stream->total_frames() == 256U && streamed.size() == pcm.samples.size() &&
+                   [&] {  // the buffer holds 16-bit samples: equal to within one step
+                       for (std::size_t i = 0; i < streamed.size(); ++i) {
+                           if (!close(streamed[i], pcm.sample(i), 1.0f / 32768.0f)) return false;
+                       }
+                       return true;
+                   }(),
                "WavStreamDecoder streams 4-channel WAV identically to decode_wav_pcm");
     }
 
@@ -956,7 +963,7 @@ std::shared_ptr<wse::asset::AudioPcmBuffer> make_const_pcm(std::uint32_t sr, std
     auto buf = std::make_shared<wse::asset::AudioPcmBuffer>();
     buf->sample_rate = sr;
     buf->channels = 1U;
-    buf->samples.assign(frames, value);
+    buf->samples.assign(frames, wse::asset::AudioPcmBuffer::to_s16(value));
     return buf;
 }
 
@@ -1096,7 +1103,7 @@ void test_review_regressions() {
         pcm->sample_rate = 44100U;
         pcm->channels = 1U;
         for (int i = 0; i < 44100; ++i) {
-            pcm->samples.push_back(0.5f * std::sin(static_cast<float>(i) * 0.05f));
+            pcm->samples.push_back(AudioPcmBuffer::to_s16(0.5f * std::sin(static_cast<float>(i) * 0.05f)));
         }
         const auto render = [&](bool stream) {
             AudioConfig cfg{};
@@ -1132,7 +1139,7 @@ void test_review_regressions() {
         auto two = std::make_shared<AudioPcmBuffer>();
         two->sample_rate = 24000U;  // step 0.5 at 48 kHz
         two->channels = 1U;
-        two->samples = {0.6f, -0.6f};
+        two->samples = {AudioPcmBuffer::to_s16(0.6f), AudioPcmBuffer::to_s16(-0.6f)};
         WseAudioMixer m;
         m.load_sound_bank({MixerSoundSample{kSoundFlag2D | kSoundFlagLooping, two}},
                           {MixerSoundDef{0U, {MixerSoundVariant{0, 0U}}}});
@@ -1143,6 +1150,18 @@ void test_review_regressions() {
         expect(close(out[0], 0.6f * g, 1e-5f) && close(out[2], 0.0f, 1e-5f) &&
                    close(out[4], -0.6f * g, 1e-5f) && close(out[6], 0.0f, 1e-5f),
                "looping sample wraps interpolation from the last frame to frame 0");
+    }
+
+    // 8b. Decoded sounds are kept as 16-bit PCM: full scale clamps, one step is 1/32768.
+    {
+        AudioPcmBuffer b{};
+        b.sample_rate = 44100U;
+        b.channels = 1U;
+        const std::vector<float> src{1.0f, -1.0f, 0.5f, -0.25f, 0.0f, 2.0f};
+        b.assign_float(src);
+        expect(b.samples == std::vector<std::int16_t>{32767, -32768, 16384, -8192, 0, 32767} &&
+                   b.sample(2) == 0.5f && b.sample(1) == -1.0f && b.valid(),
+               "decoded PCM is stored as 16-bit, as FMOD keeps a decompressed sample");
     }
 
     // 9. Surround fold: centre to both sides, LFE dropped, symmetric 3-channel.
@@ -1159,12 +1178,12 @@ void test_review_regressions() {
             three.insert(three.end(), {9000, 9000, 9000});
         }
         const bool c_ok = decode_wav_pcm(make_wav_i16(6U, 44100U, centre), pcm) &&
-                          pcm.channels == 2U && pcm.samples[0] > 0.1f &&
-                          close(pcm.samples[0], pcm.samples[1], 1e-6f);
+                          pcm.channels == 2U && pcm.sample(0) > 0.1f &&
+                          close(pcm.sample(0), pcm.sample(1), 1e-6f);
         const bool lfe_ok = decode_wav_pcm(make_wav_i16(6U, 44100U, lfe), pcm) &&
-                            peak_abs(pcm.samples) == 0.0f;
+                            std::all_of(pcm.samples.begin(), pcm.samples.end(), [](std::int16_t v) { return v == 0; });
         const bool three_ok = decode_wav_pcm(make_wav_i16(3U, 44100U, three), pcm) &&
-                              close(pcm.samples[0], pcm.samples[1], 1e-6f);
+                              close(pcm.sample(0), pcm.sample(1), 1e-6f);
         expect(c_ok && lfe_ok && three_ok,
                "5.1 / 3.0 fold sends centre to both sides and drops LFE");
     }

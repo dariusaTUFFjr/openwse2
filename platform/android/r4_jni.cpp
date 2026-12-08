@@ -48,6 +48,7 @@
 #include "../../engine/src/recomp/recomp_llvm.h"
 #include "aaudio_device.h"
 #include "d3d9_vulkan.h"
+#include "smaps_summary.h"
 #include "driver_loader.h"
 #include "perf_hint.h"
 #include "saf_jni_util.h"
@@ -951,6 +952,11 @@ void log_memory_line() {
         counts += " released=" + std::to_string(shim->freed());
     }
     report(line + " MiB" + counts + "\n");
+    static unsigned smaps_tick = 0U;  // every 30 s (this runs every 5 s)
+    if (smaps_tick++ % 6U == 0U) {
+        const std::string sm = wse::platform::android_mem::smaps_summary_line();
+        if (!sm.empty()) report(sm + " MiB\n");
+    }
     log_threads_line();
     log_d3d_top_line();
 }
