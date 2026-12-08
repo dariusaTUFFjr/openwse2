@@ -742,6 +742,9 @@ private:
             // D3D9 fog after a ps_1_x/2_x pixel shader (D3DRS_FOGENABLE, vertex fog): `wse_fog` 1 =
             // on; the colour is D3DRS_FOGCOLOR in u.posfix.xzw, the factor the vertex shader's oFog.
             // ps_3_0 shaders do their own fog.
+            // `wse_sat` 1: the render target is a UNORM format held in a float image, so the
+            // colour outputs are clamped to [0,1] as D3D9 stores them.
+            g += "layout(constant_id = 4) const uint wse_sat = 0u;\n";
             if (s_.major < 3) {
                 g += "layout(constant_id = 3) const uint wse_fog = 0u;\n";
                 g += "layout(location = 12) in vec4 wse_vfog;\n";
@@ -768,7 +771,8 @@ private:
                             epilogue += "    if (wse_fog != 0u) oC0.rgb = mix(u.posfix.xzw, oC0.rgb, clamp(wse_vfog.x, 0.0, 1.0));\n";
                         }
                     }
-                    epilogue += "    out_oC" + std::to_string(n) + " = oC" + std::to_string(n) + ";\n";
+                    epilogue += "    out_oC" + std::to_string(n) + " = wse_sat != 0u ? clamp(oC" + std::to_string(n) +
+                                ", 0.0, 1.0) : oC" + std::to_string(n) + ";\n";
                 }
             }
             if (written_out_.count(kDepthOut << 8) != 0) {

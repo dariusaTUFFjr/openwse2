@@ -816,7 +816,7 @@ private:
         switch (f) {
         case 28: case 50: case 41: return 1;                               // A8 L8 P8
         case 23: case 24: case 25: case 26: case 51: case 80: case 111: return 2;  // 565 555 1555 4444 A8L8 D16 R16F
-        case 113: case 115: return 8;                                       // A16B16G16R16F G32R32F
+        case 36: case 113: case 115: return 8;                              // A16B16G16R16 A16B16G16R16F G32R32F
         case 116: return 16;                                               // A32B32G32R32F
         default: return 4;
         }

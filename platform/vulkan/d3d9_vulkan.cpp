@@ -1013,6 +1013,7 @@ struct PipelineKey {
     std::uint8_t alpha_func = 0;
     std::uint8_t samples = 1;  // rasterization samples: the render pass's (MSAA)
     std::uint8_t ps_fog = 0;   // D3D9 vertex fog after a ps_1_x/2_x pixel shader (wse_fog)
+    std::uint8_t ps_sat = 0;   // clamp the pixel shader's colour outputs to [0,1] (wse_sat)
     std::uint32_t bgra_swz_mask = 0;  // vertex shader inputs per VertexFix (bit = input register)
     std::uint32_t u8_fix_mask = 0;
     std::uint32_t s16_fix_mask = 0;
@@ -1070,7 +1071,7 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.src_alpha) << 33) | (static_cast<std::uint64_t>(k.dst_alpha) << 37) |
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
             (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53) |
-            (static_cast<std::uint64_t>(k.ps_fog) << 61);
+            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat) << 62);
         hash_mix(h, packed);
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
@@ -1131,6 +1132,9 @@ struct VulkanD3d9Backend::Impl {
     VkDeviceSize ubo_stride = 4864U;
     std::uint32_t sampler_binding_count = kMaxSamplers;
     VkFormat default_depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
+    // Vulkan format for D3DFMT_A16B16G16R16 render targets: R16G16B16A16_UNORM where the device
+    // can render, blend and filter it, else R16G16B16A16_SFLOAT with writes clamped to [0,1].
+    VkFormat rgba16_target_fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
 
     VkCommandBuffer upload_cmd = VK_NULL_HANDLE;
     VkCommandBuffer frame_cmd = VK_NULL_HANDLE;
@@ -1405,6 +1409,7 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t active_rt = 0, active_ds = 0;
     // The open render pass's attachment formats and size (pipelines, viewports and clears use them).
     VkFormat rp_color_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    bool rp_saturate = false;  // the active colour target is a UNORM format held in a float image
     VkFormat rp_depth_fmt = VK_FORMAT_UNDEFINED;
     std::uint32_t rp_samples = 1U;
     std::uint32_t rp_width = 0, rp_height = 0;
@@ -1517,6 +1522,7 @@ struct VulkanD3d9Backend::Impl {
         VkFormat color_fmt = VK_FORMAT_UNDEFINED;
         VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
         std::uint8_t alpha_func = 0;
+        bool saturate = false;
         std::uint32_t samples = 1U;
         std::uint16_t vs_bool_mask = 0U, ps_bool_mask = 0U, ps_cmp_spec = 0U;
         std::uint64_t ps_hash = 0U;  // the pixel shader translation (a shadow-map variant has its own)
@@ -5366,6 +5372,19 @@ void main() {
             report.short_vertex_format = false;
         }
         if (!h.sampler_anisotropy) report.missing_features.push_back("samplerAnisotropy -> 1x");
+        {
+            VkFormatProperties fp{};
+            vk.get_phys_format_props(h.physical_device, VK_FORMAT_R16G16B16A16_UNORM, &fp);
+            const VkFormatFeatureFlags need =
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            if ((fp.optimalTilingFeatures & need) == need) {
+                rgba16_target_fmt = VK_FORMAT_R16G16B16A16_UNORM;
+            } else {
+                rgba16_target_fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+                report.missing_features.push_back("R16G16B16A16_UNORM target -> SFLOAT, clamped");
+            }
+        }
         if (!h.fill_mode_non_solid) report.missing_features.push_back("fillModeNonSolid -> solid");
 
         // Probe depth format.
@@ -5862,6 +5881,7 @@ void main() {
         std::uint32_t width = 0, height = 0, levels = 1, layers = 1;
         VkImageLayout* layout = nullptr;
         std::uint32_t samples = 1U;
+        bool saturate = false;  // see rp_saturate
     };
 
     // D3DFORMAT of a render target or depth-stencil surface -> Vulkan format (`depth` set for depth).
@@ -5870,6 +5890,7 @@ void main() {
         switch (fmt) {
         case 111: return VK_FORMAT_R16_SFLOAT;           // D3DFMT_R16F
         case 112: return VK_FORMAT_R16G16_SFLOAT;        // D3DFMT_G16R16F
+        case 36: return rgba16_target_fmt;               // D3DFMT_A16B16G16R16 (16-bit UNORM)
         case 113: return VK_FORMAT_R16G16B16A16_SFLOAT;  // D3DFMT_A16B16G16R16F
         case 114: return VK_FORMAT_R32_SFLOAT;           // D3DFMT_R32F
         case 115: return VK_FORMAT_R32G32_SFLOAT;        // D3DFMT_G32R32F
@@ -6173,7 +6194,8 @@ void main() {
         SurfaceObj& s = it->second;
         if (s.parent_tex == 0U) {
             if (s.view == VK_NULL_HANDLE) return false;
-            out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout, s.samples};
+            out = {s.img, s.view, s.vk_fmt, s.width, s.height, 1U, 1U, &s.layout, s.samples,
+                   saturates(s.d3d_fmt, s.vk_fmt)};
             return true;
         }
         const auto tex = textures.find(s.parent_tex);
@@ -6194,8 +6216,13 @@ void main() {
             }
         }
         out = {t.img, s.view, t.vk_fmt, std::max<std::uint32_t>(1U, t.width >> s.level),
-               std::max<std::uint32_t>(1U, t.height >> s.level), t.levels, layers, &t.layout};
+               std::max<std::uint32_t>(1U, t.height >> s.level), t.levels, layers, &t.layout, 1U,
+               saturates(t.d3d_fmt, t.vk_fmt)};
         return true;
+    }
+    // D3D9 clamps what is written to a UNORM target; a float image standing in for one does not.
+    static bool saturates(std::uint32_t d3d_fmt, VkFormat vk_fmt) {
+        return d3d_fmt == 36U && vk_fmt == VK_FORMAT_R16G16B16A16_SFLOAT;
     }
 
     // Depth target `id` (0 = the automatic depth surface, `kNoDepthStencil` = none).
@@ -6659,6 +6686,7 @@ void main() {
         *ct.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         if (has_depth) *dt.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         rp_color_fmt = ct.fmt;
+        rp_saturate = ct.saturate;
         rp_depth_fmt = depth_fmt;
         rp_samples = ct.samples;
         rp_width = ct.width;
@@ -6864,15 +6892,16 @@ void main() {
         }};
         const VkSpecializationInfo vs_spec_info{6U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
 
-        const std::array<std::uint32_t, 4> ps_spec_vals{static_cast<std::uint32_t>(key.alpha_func), key.ps_bool_mask,
-                                                        key.ps_cmp_spec, key.ps_fog};
-        const std::array<VkSpecializationMapEntry, 4> ps_spec_entries{{
+        const std::array<std::uint32_t, 5> ps_spec_vals{static_cast<std::uint32_t>(key.alpha_func), key.ps_bool_mask,
+                                                        key.ps_cmp_spec, key.ps_fog, key.ps_sat};
+        const std::array<VkSpecializationMapEntry, 5> ps_spec_entries{{
             {0U, 0U, sizeof(std::int32_t)},
             {1U, 4U, sizeof(std::uint32_t)},
             {2U, 8U, sizeof(std::uint32_t)},
             {3U, 12U, sizeof(std::uint32_t)},
+            {4U, 16U, sizeof(std::uint32_t)},
         }};
-        const VkSpecializationInfo ps_spec_info{4U, ps_spec_entries.data(), sizeof(ps_spec_vals), ps_spec_vals.data()};
+        const VkSpecializationInfo ps_spec_info{5U, ps_spec_entries.data(), sizeof(ps_spec_vals), ps_spec_vals.data()};
 
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -7198,7 +7227,8 @@ void main() {
         if (st.pipeline_gen != 0U && last_pipeline.gen == draw_cache_gen &&
             last_pipeline.state_gen == st.pipeline_gen && last_pipeline.prim_type == prim_type &&
             last_pipeline.present_mask == present_mask && last_pipeline.inst_mask == inst_mask &&
-            last_pipeline.color_fmt == rp_color_fmt && last_pipeline.depth_fmt == rp_depth_fmt &&
+            last_pipeline.color_fmt == rp_color_fmt && last_pipeline.saturate == rp_saturate &&
+            last_pipeline.depth_fmt == rp_depth_fmt &&
             last_pipeline.samples == rp_samples && last_pipeline.ps_hash == ps_hash &&
             last_pipeline.vs_bool_mask == vs_bool_mask &&
             last_pipeline.ps_bool_mask == ps_bool_mask && last_pipeline.ps_cmp_spec == ps_cmp_spec) {
@@ -7237,6 +7267,7 @@ void main() {
             pkey.instance_mask = inst_mask;
             pkey.stream_present_mask = present_mask;
             pkey.color_fmt = rp_color_fmt;
+            pkey.ps_sat = rp_saturate ? 1U : 0U;
             pkey.depth_fmt = rp_depth_fmt;
             pkey.samples = static_cast<std::uint8_t>(rp_samples);
             pkey.prim_type = static_cast<std::uint8_t>(prim_type);
@@ -7288,6 +7319,7 @@ void main() {
             last_pipeline.present_mask = present_mask;
             last_pipeline.inst_mask = inst_mask;
             last_pipeline.color_fmt = rp_color_fmt;
+            last_pipeline.saturate = rp_saturate;
             last_pipeline.depth_fmt = rp_depth_fmt;
             last_pipeline.samples = rp_samples;
             last_pipeline.alpha_func = eff_alpha_func;

@@ -2538,8 +2538,10 @@ void test_d3d9_shader_translation() {
                has(p, "if (wse_alpha_func != 0)") && has(p, "u.posfix.y") && !has(p, "u.posfix.xy") &&
                has(p, "layout(constant_id = 3) const uint wse_fog = 0u;") && has(p, "layout(location = 12) in vec4 wse_vfog;") &&
                has(p, "if (wse_fog != 0u) oC0.rgb = mix(u.posfix.xzw, oC0.rgb, clamp(wse_vfog.x, 0.0, 1.0));") &&
-               has(p, "discard;") && has(p, "layout(location = 0) in vec4 t0;") && has(p, "layout(location = 0) out vec4 out_oC0;"),
-           "d3d9 shader: ps_2_0 texcoord input links to the vertex output, texld, texkill, spec-constant alpha-test epilogue, colour output");
+               has(p, "discard;") && has(p, "layout(location = 0) in vec4 t0;") && has(p, "layout(location = 0) out vec4 out_oC0;") &&
+               has(p, "layout(constant_id = 4) const uint wse_sat = 0u;") &&
+               has(p, "out_oC0 = wse_sat != 0u ? clamp(oC0, 0.0, 1.0) : oC0;"),
+           "d3d9 shader: ps_2_0 texcoord input links to the vertex output, texld, texkill, spec-constant alpha-test epilogue, colour output clamped for a UNORM target held as float");
     expect(!sh::translate(std::span<const std::uint32_t>(unsupported), bad) && bad.error.find("unsupported instruction 25") != std::string::npos,
            "d3d9 shader: an instruction outside the scope is refused by name");
     expect(sh::link_location(sh::kTexCoord, 3) == 3 && sh::link_location(sh::kColor, 1) == 11 && sh::link_location(sh::kFog, 0) == 12,
