@@ -403,6 +403,7 @@ public:
 
     // Rebuilds the case-insensitive path -> document_id index in one breadth-first walk.
     bool rebuild_index() {
+        ++generation_;
         index_.clear();
         index_complete_ = false;
         file_count_ = 0;
@@ -502,6 +503,101 @@ public:
     }
 
     [[nodiscard]] bool index_complete() const noexcept { return index_complete_; }
+    // Counts changes to the index (writes, renames, removals, rebuilds, swaps).
+    [[nodiscard]] std::uint64_t index_generation() const noexcept { return generation_; }
+
+    // The complete index as bytes, to keep between launches (`load_index`).
+    [[nodiscard]] std::string save_index() const {
+        std::string out(kIndexMagic);
+        if (!index_complete_ || !backend_) return {};
+        put_str(out, backend_->root_document_id());
+        put_u64(out, index_.size());
+        std::vector<const std::pair<const std::string, IndexNode>*> rows;
+        rows.reserve(index_.size());
+        for (const auto& kv : index_) rows.push_back(&kv);
+        std::sort(rows.begin(), rows.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+        for (const auto* kv : rows) {
+            const IndexNode& n = kv->second;
+            put_str(out, kv->first);
+            put_str(out, n.document_id);
+            put_str(out, n.parent_document_id);
+            put_str(out, n.original_name);
+            put_str(out, n.original_rel_path);
+            put_u64(out, n.is_directory ? 1U : 0U);
+            put_u64(out, n.size_bytes);
+            put_u64(out, static_cast<std::uint64_t>(n.last_modified_ms));
+            put_u64(out, n.children_keys.size());
+            for (const std::string& c : n.children_keys) put_str(out, c);
+        }
+        return out;
+    }
+
+    // Takes an index from `save_index` instead of walking the tree; false (index unchanged)
+    // when the bytes are damaged or were saved for another folder.
+    bool load_index(std::string_view in) {
+        if (!backend_ || in.substr(0, kIndexMagic.size()) != kIndexMagic) return false;
+        std::size_t at = kIndexMagic.size();
+        std::string root;
+        std::uint64_t rows = 0;
+        if (!get_str(in, at, root) || root != backend_->root_document_id() || !get_u64(in, at, rows)) return false;
+        std::unordered_map<std::string, IndexNode> index;
+        std::size_t files = 0;
+        std::size_t dirs = 0;
+        for (std::uint64_t r = 0; r < rows; ++r) {
+            std::string key;
+            IndexNode n{};
+            std::uint64_t is_dir = 0;
+            std::uint64_t mtime = 0;
+            std::uint64_t kids = 0;
+            if (!get_str(in, at, key) || !get_str(in, at, n.document_id) || !get_str(in, at, n.parent_document_id) ||
+                !get_str(in, at, n.original_name) || !get_str(in, at, n.original_rel_path) ||
+                !get_u64(in, at, is_dir) || !get_u64(in, at, n.size_bytes) || !get_u64(in, at, mtime) ||
+                !get_u64(in, at, kids) || kids > in.size()) {
+                return false;
+            }
+            n.is_directory = is_dir != 0U;
+            n.last_modified_ms = static_cast<std::int64_t>(mtime);
+            n.children_keys.resize(static_cast<std::size_t>(kids));
+            for (std::string& c : n.children_keys) {
+                if (!get_str(in, at, c)) return false;
+            }
+            if (!key.empty()) ++(n.is_directory ? dirs : files);
+            index.emplace(std::move(key), std::move(n));
+        }
+        if (at != in.size() || index.count("") == 0) return false;
+        index_ = std::move(index);
+        file_count_ = files;
+        dir_count_ = dirs;
+        index_complete_ = true;
+        ++generation_;
+        return true;
+    }
+
+    // True when both indexes hold the same entries (names, document IDs, sizes, times).
+    [[nodiscard]] bool same_index(const SafVfs& o) const {
+        if (index_.size() != o.index_.size()) return false;
+        for (const auto& [key, n] : index_) {
+            const auto it = o.index_.find(key);
+            if (it == o.index_.end()) return false;
+            const IndexNode& m = it->second;
+            if (n.document_id != m.document_id || n.original_name != m.original_name ||
+                n.is_directory != m.is_directory || n.size_bytes != m.size_bytes ||
+                n.last_modified_ms != m.last_modified_ms || n.children_keys != m.children_keys) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Takes `o`'s index (a newer walk of the same tree); `o` gets this one.
+    void swap_index(SafVfs& o) noexcept {
+        index_.swap(o.index_);
+        std::swap(index_complete_, o.index_complete_);
+        std::swap(file_count_, o.file_count_);
+        std::swap(dir_count_, o.dir_count_);
+        ++generation_;
+        ++o.generation_;
+    }
     [[nodiscard]] std::size_t index_file_count() const noexcept { return file_count_; }
     [[nodiscard]] std::size_t index_dir_count() const noexcept { return dir_count_; }
 
@@ -550,6 +646,7 @@ public:
         if (!backend_ || !index_complete_) {
             return false;
         }
+        ++generation_;
         const auto parts = split_path(path);
         if (!parts || parts->empty()) {
             return false;
@@ -607,6 +704,7 @@ public:
         if (!backend_ || !index_complete_) {
             return false;
         }
+        ++generation_;
         const auto key = normalize_path(path);
         if (!key || key->empty()) {
             return false;
@@ -634,6 +732,7 @@ public:
         if (!backend_ || !index_complete_) {
             return false;
         }
+        ++generation_;
         const auto from_key = normalize_path(from);
         const auto to_key = normalize_path(to);
         const auto to_parts = split_path(to);
@@ -781,6 +880,7 @@ public:
         if (!backend_ || !index_complete_) {
             return false;
         }
+        ++generation_;
         const auto parts = split_path(path);
         if (!parts || parts->empty()) {
             return false;
@@ -820,6 +920,7 @@ public:
         if (!backend_ || !index_complete_) {
             return false;
         }
+        ++generation_;
         const auto key = normalize_path(path);
         if (!key || key->empty()) {
             return false;
@@ -1032,6 +1133,30 @@ private:
     bool index_complete_ = false;
     std::size_t file_count_ = 0;
     std::size_t dir_count_ = 0;
+    std::uint64_t generation_ = 0;
+
+    static constexpr std::string_view kIndexMagic{"WSE2-SAF-INDEX-1\n"};
+    static void put_u64(std::string& out, std::uint64_t v) {
+        for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xFFU));
+    }
+    static void put_str(std::string& out, std::string_view v) {
+        put_u64(out, v.size());
+        out.append(v);
+    }
+    static bool get_u64(std::string_view in, std::size_t& at, std::uint64_t& v) {
+        if (in.size() - at < 8U) return false;
+        v = 0;
+        for (int i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(static_cast<unsigned char>(in[at + i])) << (8 * i);
+        at += 8U;
+        return true;
+    }
+    static bool get_str(std::string_view in, std::size_t& at, std::string& v) {
+        std::uint64_t n = 0;
+        if (!get_u64(in, at, n) || in.size() - at < n) return false;
+        v.assign(in.substr(at, static_cast<std::size_t>(n)));
+        at += static_cast<std::size_t>(n);
+        return true;
+    }
 };
 
 struct WarbandModuleInfo {

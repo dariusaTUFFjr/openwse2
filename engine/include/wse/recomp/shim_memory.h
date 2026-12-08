@@ -17,6 +17,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -101,6 +102,39 @@ public:
 
     static constexpr std::uint64_t kProcessHeap = 0x0000000000A10000ULL;  // GetProcessHeap's handle
 
+    // What the game holds in its heaps, for the memory report: live bytes and blocks per heap
+    // (slot 0 the process heap, slot k the k-th HeapCreate; later heaps share the last slot),
+    // bytes in blocks of 1 MiB or more, and bytes left in heaps when HeapDestroy ran.
+    static constexpr std::size_t kHeapSlots = 64;
+    struct HeapStats {
+        std::atomic<std::int64_t> bytes[kHeapSlots]{};
+        std::atomic<std::int64_t> blocks[kHeapSlots]{};
+        std::atomic<std::int64_t> big_bytes{0};
+        std::atomic<std::uint32_t> created{0};
+        std::atomic<std::uint32_t> destroyed{0};
+        std::atomic<std::int64_t> destroyed_bytes{0};  // left in destroyed heaps (never freed)
+    };
+    static HeapStats& stats() noexcept {
+        static HeapStats s;
+        return s;
+    }
+    static std::size_t heap_slot(std::uint64_t heap) noexcept {
+        if (heap < kProcessHeap) return kHeapSlots - 1;
+        const std::uint64_t k = (heap - kProcessHeap) / 0x10000;
+        return k < kHeapSlots ? static_cast<std::size_t>(k) : kHeapSlots - 1;
+    }
+    static void account(std::uint64_t heap, std::int64_t bytes, std::int64_t blocks) noexcept {
+        auto& st = stats();
+        const std::size_t k = heap_slot(heap);
+        st.bytes[k].fetch_add(bytes, std::memory_order_relaxed);
+        if (blocks != 0) st.blocks[k].fetch_add(blocks, std::memory_order_relaxed);
+    }
+    static void account_big(std::uint64_t size, std::int64_t sign) noexcept {
+        if (size >= (1ULL << 20)) {
+            stats().big_bytes.fetch_add(sign * static_cast<std::int64_t>(size), std::memory_order_relaxed);
+        }
+    }
+
     // Host-side allocation as HeapAlloc does (used by other shims, e.g. FormatMessage's buffer).
     std::uint64_t alloc(std::uint64_t heap, std::uint64_t size, bool zero) {
         auto* raw = static_cast<std::uint8_t*>(std::malloc(size + kHeader));
@@ -112,6 +146,8 @@ public:
         }
         Header h{size, heap ^ kMagic};
         std::memcpy(raw, &h, sizeof(h));
+        account(heap, static_cast<std::int64_t>(size), 1);
+        account_big(size, 1);
         return reinterpret_cast<std::uintptr_t>(raw) + kHeader;
     }
     // Frees a block from `alloc`; false when it is not one.
@@ -123,6 +159,8 @@ public:
         if (!header(p, h)) {
             return false;
         }
+        account(h.owner ^ kMagic, -static_cast<std::int64_t>(h.size), -1);
+        account_big(h.size, -1);
         h.owner = 0;
         std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)), &h, sizeof(h));
         std::free(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)));
@@ -158,6 +196,7 @@ public:
             std::lock_guard<std::mutex> lock(m_);
             next_heap_ += 0x10000;
             heaps_.insert(next_heap_);
+            stats().created.fetch_add(1, std::memory_order_relaxed);
             win64_return(s, next_heap_);
         });
         bind("HeapDestroy", [this](CpuState& s) {
@@ -165,6 +204,16 @@ public:
             const std::uint64_t h = win64_arg(s, 0);
             const bool ok = h != kProcessHeap && heaps_.erase(h) != 0;  // its blocks are not reclaimed
             if (!ok) teb::set_error(s, teb::kErrorInvalidParameter);
+            if (ok) {
+                auto& st = stats();
+                st.destroyed.fetch_add(1, std::memory_order_relaxed);
+                const std::size_t k = heap_slot(h);
+                if (k != kHeapSlots - 1) {
+                    st.destroyed_bytes.fetch_add(st.bytes[k].exchange(0, std::memory_order_relaxed),
+                                                 std::memory_order_relaxed);
+                    st.blocks[k].store(0, std::memory_order_relaxed);
+                }
+            }
             win64_return(s, ok ? 1 : 0);
         });
         bind("HeapAlloc", [this](CpuState& s) {
@@ -265,6 +314,9 @@ private:
                 // Shrinking in place: the recorded size follows (HeapSize reports the new size).
                 Header h{n, heap ^ kMagic};
                 std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)), &h, sizeof(h));
+                account(heap, -static_cast<std::int64_t>(old - n), 0);
+                account_big(old, -1);
+                account_big(n, 1);
                 return p;
             }
         }

@@ -3781,6 +3781,18 @@ void test_strings_memory() {
 
     // Heap blocks: a foreign pointer is not freed; growing keeps contents; VirtualQuery.
     const std::uint64_t heap = call(s, "GetProcessHeap", {});
+    auto& hst = wse::recomp::shim::Memory::stats();
+    const std::int64_t bytes0 = hst.bytes[0].load();
+    const std::int64_t blocks0 = hst.blocks[0].load();
+    const std::int64_t big0 = hst.big_bytes.load();
+    const std::uint64_t big = call(s, "HeapAlloc", {heap, 0, 2U << 20});
+    const bool counted = hst.bytes[0].load() == bytes0 + (2 << 20) && hst.blocks[0].load() == blocks0 + 1 &&
+                         hst.big_bytes.load() == big0 + (2 << 20);
+    const std::uint64_t shrunk = call(s, "HeapReAlloc", {heap, 0, big, 100});
+    const bool shrunk_counted = shrunk == big && hst.bytes[0].load() == bytes0 + 100 && hst.big_bytes.load() == big0;
+    expect(big != 0 && counted && shrunk_counted && call(s, "HeapFree", {heap, 0, shrunk}) == 1 &&
+               hst.bytes[0].load() == bytes0 && hst.blocks[0].load() == blocks0,
+           "memory: the report's heap counters follow HeapAlloc, an in-place shrink and HeapFree");
     const std::uint64_t p = call(s, "HeapAlloc", {heap, 8, 24});
     alignas(16) static std::uint8_t foreign[64];
     const bool freed_foreign = call(s, "HeapFree", {heap, 0, va(foreign + 16)}) != 0;

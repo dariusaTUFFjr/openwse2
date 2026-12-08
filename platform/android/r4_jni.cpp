@@ -9,6 +9,7 @@
 #include <android/native_window_jni.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <malloc.h>
 #include <jni.h>
 #include <sys/auxv.h>
 #include <sys/resource.h>
@@ -68,6 +69,7 @@
 #include "wse/recomp/screen.h"
 #include "wse/recomp/shim_d3d9.h"
 #include "wse/recomp/shim_fmod_steam.h"
+#include "wse/recomp/shim_memory.h"
 #include "wse/recomp/shim_system.h"
 #include "wse/recomp/shim_user32.h"
 
@@ -245,6 +247,8 @@ std::string g_profile_in;
 std::string g_profile_out;
 std::string g_crash_report_path;
 
+void report(const std::string& text);
+
 // Serializes every call of a Vfs that is not thread-safe (`SafVfs`): guest threads read files
 // concurrently (resource loading threads).
 class LockedVfs final : public wse::platform::Vfs {
@@ -278,6 +282,13 @@ public:
     }
     bool read_text(std::string_view p, std::string& out) override { return locked([&] { return inner_.read_text(p, out); }); }
 
+    // Runs `f` holding the lock every call above takes (to swap the inner index safely).
+    template <typename F>
+    auto with_lock(F&& f) {
+        const std::lock_guard<std::mutex> lock(m_);
+        return f();
+    }
+
 private:
     template <typename F>
     bool locked(F&& f) {
@@ -287,6 +298,64 @@ private:
     wse::platform::Vfs& inner_;
     std::mutex m_;
 };
+
+std::string read_small_file(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return {};
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+// Writes through a temporary file and a rename, so a crash never leaves half a file.
+void write_small_file(const std::filesystem::path& p, const std::string& bytes) {
+    std::error_code ec;
+    if (bytes.empty()) {
+        std::filesystem::remove(p, ec);
+        return;
+    }
+    const std::filesystem::path tmp = p.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()))) return;
+    }
+    std::filesystem::rename(tmp, p, ec);
+}
+
+// The saved folder index started this launch: walks the folder again on a background thread and,
+// when anything differs, takes the new index (unless the game changed the index meanwhile, when
+// the saved one is dropped so the next launch walks the folder) and saves it for the next launch.
+void check_saf_index_later(JavaVM* vm, std::shared_ptr<wse::platform::SafTreeBackend> backend,
+                           wse::platform::SafVfs& live, LockedVfs& lock, std::filesystem::path index_file) {
+    std::thread([vm, backend = std::move(backend), &live, &lock, index_file = std::move(index_file)] {
+        (void)setpriority(PRIO_PROCESS, 0, 10);  // behind the game's own loading
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::uint64_t gen0 = lock.with_lock([&] { return live.index_generation(); });
+        wse::platform::SafVfs fresh(backend, false);
+        const bool walked = fresh.rebuild_index();
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!walked) {
+            report("install: the background folder check failed; the next launch walks the folder\n");
+            write_small_file(index_file, {});
+        } else {
+            std::string saved;
+            const char* what = lock.with_lock([&] {
+                if (live.same_index(fresh)) return "unchanged";
+                if (live.index_generation() != gen0) return "changed while the game wrote to it";
+                live.swap_index(fresh);
+                saved = live.save_index();
+                return "changed, now up to date";
+            });
+            if (std::string_view(what) == "changed while the game wrote to it") {
+                write_small_file(index_file, {});
+            } else if (!saved.empty()) {
+                write_small_file(index_file, saved);
+            }
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), " (%.1f s)\n", secs);
+            report(std::string("install: background folder check: ") + what + buf);
+        }
+        vm->DetachCurrentThread();  // the backend attached this thread to call into Java
+    }).detach();
+}
 
 // Optional HUD status bridge into `RecompGameActivity` (`R4Native.HudListener`).
 class HudNotifier {
@@ -925,6 +994,30 @@ void log_d3d_top_line() {
     report(line + "\n");
 }
 
+// "heap:" line: what the game holds in its Windows heaps (HeapAlloc & co.) against everything
+// malloc has handed out, so the rest is ours (decoded data, copies, caches).
+std::string heap_summary_line() {
+    auto& st = wse::recomp::shim::Memory::stats();
+    auto mib = [](std::int64_t b) { return std::to_string((std::max<std::int64_t>(0, b) + (1 << 19)) >> 20); };
+    const std::int64_t proc = st.bytes[0].load(std::memory_order_relaxed);
+    std::int64_t priv = 0;
+    std::int64_t priv_blocks = 0;
+    for (std::size_t k = 1; k < wse::recomp::shim::Memory::kHeapSlots; ++k) {
+        priv += st.bytes[k].load(std::memory_order_relaxed);
+        priv_blocks += st.blocks[k].load(std::memory_order_relaxed);
+    }
+    const struct mallinfo mi = mallinfo();
+    const auto total = static_cast<std::int64_t>(mi.uordblks);
+    return "heap: game process=" + mib(proc) + " (" + std::to_string(st.blocks[0].load(std::memory_order_relaxed)) +
+           " blocks) private=" + mib(priv) + " (" + std::to_string(priv_blocks) + " blocks, " +
+           std::to_string(st.created.load(std::memory_order_relaxed)) + " heaps made, " +
+           std::to_string(st.destroyed.load(std::memory_order_relaxed)) + " destroyed holding " +
+           mib(st.destroyed_bytes.load(std::memory_order_relaxed)) + ") in_1MiB+_blocks=" +
+           mib(st.big_bytes.load(std::memory_order_relaxed)) + " | malloc total=" + mib(total) +
+           " not_game=" + mib(total - proc - priv - st.destroyed_bytes.load(std::memory_order_relaxed)) +
+           " (sounds=" + mib(wse::recomp::shim::FmodSteam::sound_bytes_live().load(std::memory_order_relaxed)) + ") MiB";
+}
+
 void log_memory_line() {
     auto mib = [](std::uint64_t bytes) { return std::to_string((bytes + (1U << 19)) >> 20); };
     const auto st = read_proc_status_kib();
@@ -956,6 +1049,7 @@ void log_memory_line() {
     if (smaps_tick++ % 6U == 0U) {
         const std::string sm = wse::platform::android_mem::smaps_summary_line();
         if (!sm.empty()) report(sm + " MiB\n");
+        report(heap_summary_line() + "\n");
     }
     log_threads_line();
     log_d3d_top_line();
@@ -1020,6 +1114,10 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     static std::unique_ptr<wse::platform::Vfs> install_base;
     static std::unique_ptr<LockedVfs> install;
     static std::unique_ptr<wse::platform::CachingVfs> install_cache;
+    static std::shared_ptr<wse::platform::SafTreeBackend> saf_backend;
+    static wse::platform::SafVfs* saf_vfs = nullptr;
+    static bool saf_check_started = false;
+    bool saved_saf = false;
     const bool use_install_cache = copy_dir.empty();
     if (!copy_dir.empty()) {
         report("install: the copy in app storage (" + copy_dir + ")\n");
@@ -1037,18 +1135,37 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             if (hud) hud->update("Can't read the Warband folder. Pick it again in the app.");
             return wse::recomp::kStartupSetupError;
         }
-        if (hud) hud->update("Looking through your Warband folder…");
-        report("install: the SAF folder (indexing it)\n");
+        // The folder's index from the last launch starts the game at once; a walk of the folder
+        // in the background then picks up anything changed since (`check_saf_index_later`).
         auto saf = std::make_unique<wse::platform::SafVfs>(backend, false);
-        if (!saf->rebuild_index()) {
-            report("setup: indexing the install folder failed (permission revoked or folder removed?)\nRESULT setup-error\n");
-            if (hud) hud->update("Can't read the Warband folder. Pick it again in the app.");
-            return wse::recomp::kStartupSetupError;
+        const fs::path index_file = work / "saf_index.bin";
+        saved_saf = saf->load_index(read_small_file(index_file));
+        if (saved_saf) {
+            report("install: " + std::to_string(saf->index_file_count()) +
+                   " files from the saved folder index (checked again in the background)\n");
+        } else {
+            if (hud) hud->update("Looking through your Warband folder…");
+            report("install: the SAF folder (indexing it)\n");
+            if (!saf->rebuild_index()) {
+                report("setup: indexing the install folder failed (permission revoked or folder removed?)\nRESULT setup-error\n");
+                if (hud) hud->update("Can't read the Warband folder. Pick it again in the app.");
+                return wse::recomp::kStartupSetupError;
+            }
+            report("install: " + std::to_string(saf->index_file_count()) + " files indexed\n");
+            write_small_file(index_file, saf->save_index());
         }
-        report("install: " + std::to_string(saf->index_file_count()) + " files indexed\n");
+        saf_backend = backend;
+        saf_vfs = saf.get();
         install_base = std::move(saf);
     }
     install = std::make_unique<LockedVfs>(*install_base);
+    if (saved_saf && !saf_check_started) {
+        saf_check_started = true;  // the install objects above live for the process from here on
+        JavaVM* vm = nullptr;
+        if (env->GetJavaVM(&vm) == JNI_OK) {
+            check_saf_index_later(vm, saf_backend, *saf_vfs, *install, work / "saf_index.bin");
+        }
+    }
     install_cache.reset();
     wse::platform::Vfs* game_install = install.get();
     if (use_install_cache) {

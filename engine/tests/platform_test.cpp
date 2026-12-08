@@ -460,6 +460,35 @@ void test_saf_vfs() {
         expect(saf.index_complete(), "saf index complete");
         expect(saf.index_file_count() == 4, "saf indexed 4 files");
         expect(saf.index_dir_count() == 5, "saf indexed 5 dirs");
+
+        // A saved index starts the next launch without walking the folder (on a copy of the tree).
+        {
+            auto b2 = std::make_shared<MemorySafBackend>();
+            expect(b2->seed_from_vfs(seed_vfs), "seed a second MemorySafBackend");
+            SafVfs base(b2);
+            const std::string saved = base.save_index();
+            b2->reset_call_counts();
+            SafVfs again(b2, false);
+            std::string text;
+            const bool loaded = again.load_index(saved);
+            expect(loaded && b2->list_children_calls == 0 && again.index_file_count() == 4 &&
+                       again.index_dir_count() == 5 && again.same_index(base) &&
+                       again.read_text("commonres/CORE_SHADERS.brf", text) && text == "BRF0",
+                   "saf: a saved index loads without listing the folder and reads files");
+            SafVfs damaged(b2, false);
+            expect(!damaged.load_index(saved.substr(0, saved.size() - 3)) && !damaged.index_complete() &&
+                       !damaged.load_index("not an index"),
+                   "saf: a damaged saved index is refused");
+            // The folder changes behind `base`: a fresh walk differs and is taken in.
+            expect(again.write_file("Modules/Native/new.txt", std::span<const std::uint8_t>()), "saf: write a new file");
+            const std::uint64_t gen = base.index_generation();
+            SafVfs fresh(b2);
+            expect(!base.same_index(fresh), "saf: a walk after a change differs from the saved index");
+            base.swap_index(fresh);
+            expect(base.index_generation() != gen && base.is_file("modules/native/NEW.txt") &&
+                       base.index_file_count() == 5,
+                   "saf: swapping in the fresh walk finds the new file");
+        }
         backend->reset_call_counts();
 
         // Module discovery should find Native first and skip EmptyFolder (no module.ini).

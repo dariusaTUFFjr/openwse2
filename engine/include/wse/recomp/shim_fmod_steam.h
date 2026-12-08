@@ -85,6 +85,12 @@ inline constexpr std::uint32_t kFmodCallbackTypeEnd = 0U;
 
 class FmodSteam {
 public:
+    // Bytes the created sounds hold (decoded PCM, or a stream's file bytes), for the memory report.
+    static std::atomic<std::int64_t>& sound_bytes_live() noexcept {
+        static std::atomic<std::int64_t> n{0};
+        return n;
+    }
+
     using ReadFileFn = std::function<bool(const std::string& path, std::vector<std::uint8_t>& out)>;
     using HapticFn = std::function<void(const CombatHapticPulse& pulse)>;
     using CreatedHook = std::function<void(FmodSteam&)>;
@@ -824,6 +830,11 @@ private:
         std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
         std::shared_ptr<const std::vector<std::uint8_t>> stream_bytes;
         std::unique_ptr<wse::asset::AudioStreamDecoder> initial_stream;
+        std::int64_t counted_bytes = 0;  // in `sound_bytes_live()` while this sound exists
+        Sound() = default;
+        Sound(const Sound&) = delete;
+        Sound& operator=(const Sound&) = delete;
+        ~Sound() { sound_bytes_live().fetch_sub(counted_bytes, std::memory_order_relaxed); }
     };
 
     struct Channel {
@@ -1044,6 +1055,10 @@ private:
             }
         }
 
+        snd->counted_bytes = static_cast<std::int64_t>(
+            (snd->pcm ? snd->pcm->samples.size() * sizeof(snd->pcm->samples[0]) : 0U) +
+            (snd->stream_bytes ? snd->stream_bytes->size() : 0U));
+        sound_bytes_live().fetch_add(snd->counted_bytes, std::memory_order_relaxed);
         const std::uint64_t handle = next_handle();
         {
             const std::lock_guard<std::mutex> lock(m_);
