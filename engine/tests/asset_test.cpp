@@ -2535,7 +2535,9 @@ void test_d3d9_shader_translation() {
            "d3d9 shader: vs_2_0 inputs by register, spec-constant BGRA preload, def literal, saturate, position flip, texcoord varying");
     expect(ps_ok && p.pixel && p.samplers[0] == 2 && has(p, "uniform sampler2D s0;") && has(p, "texture(s0, (t0).xy)") &&
                has(p, "layout(constant_id = 0) const int wse_alpha_func = 0;") &&
-               has(p, "if (wse_alpha_func != 0)") && has(p, "u.posfix.y") && !has(p, "u.posfix.x") &&
+               has(p, "if (wse_alpha_func != 0)") && has(p, "u.posfix.y") && !has(p, "u.posfix.xy") &&
+               has(p, "layout(constant_id = 3) const uint wse_fog = 0u;") && has(p, "layout(location = 12) in vec4 wse_vfog;") &&
+               has(p, "if (wse_fog != 0u) oC0.rgb = mix(u.posfix.xzw, oC0.rgb, clamp(wse_vfog.x, 0.0, 1.0));") &&
                has(p, "discard;") && has(p, "layout(location = 0) in vec4 t0;") && has(p, "layout(location = 0) out vec4 out_oC0;"),
            "d3d9 shader: ps_2_0 texcoord input links to the vertex output, texld, texkill, spec-constant alpha-test epilogue, colour output");
     expect(!sh::translate(std::span<const std::uint32_t>(unsupported), bad) && bad.error.find("unsupported instruction 25") != std::string::npos,
@@ -2587,18 +2589,25 @@ void test_d3d9_shader_translation() {
                !has(v_no_in, "vec4 vin"),
            "d3d9 shader: input-less vs_2_0 emits spec constant without vin preloads");
 
-    // vs_2_0: mov oPos, c0; mov oD0, c1. D3D9 clamps oD0/oD1 to [0, 1] below shader model 3.
+    // vs_2_0: mov oPos, c0; mov oD0, c1; mov oFog, c2.x. D3D9 clamps oD0/oD1 and oFog to [0, 1]
+    // below shader model 3.
     const std::vector<std::uint32_t> vs_color = {
         0xFFFE0200U,
         0x02000001U, 0xC00F0000U, 0xA0E40000U,
         0x02000001U, 0xD00F0000U, 0xA0E40001U,
+        0x02000001U, 0xC0010001U, 0xA0000002U,
         0x0000FFFFU,
     };
     sh::Shader v_color;
     const bool vs_color_ok = sh::translate(std::span<const std::uint32_t>(vs_color), v_color);
     expect(vs_color_ok && has(v_color, "layout(location = 10) out vec4 out_oD0;") &&
-               has(v_color, "out_oD0 = clamp(oD0, 0.0, 1.0);") && has(v_skin, "out_o1 = o1;"),
-           "d3d9 shader: vs_2_0 colour outputs are clamped to [0, 1] as in D3D9; vs_3_0 outputs are not");
+               has(v_color, "out_oD0 = clamp(oD0, 0.0, 1.0);") && has(v_skin, "out_o1 = o1;") &&
+               has(v_color, "out_oFog = clamp(oFog, 0.0, 1.0);") &&
+               std::any_of(v_color.outputs.begin(), v_color.outputs.end(), [](const sh::Semantic& o) { return o.usage == sh::kFog; }) &&
+               has(v_no_in, "layout(location = 12) out vec4 out_oFog;") &&
+               std::none_of(v_no_in.outputs.begin(), v_no_in.outputs.end(), [](const sh::Semantic& o) { return o.usage == sh::kFog; }),
+           "d3d9 shader: vs_2_0 colour and fog outputs are clamped to [0, 1] as in D3D9; vs_3_0 outputs are not; "
+           "the fog output is declared always but listed only when written");
 
     const auto compiler = create_glslang_shader_compiler();
     std::vector<std::uint32_t> vs_spv, ps_spv, vs_skin_spv, vs_no_in_spv;

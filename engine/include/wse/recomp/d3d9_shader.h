@@ -722,9 +722,12 @@ private:
                         s_.outputs.push_back(Semantic{static_cast<std::uint32_t>(n), kTexCoord, static_cast<std::uint32_t>(n)});
                     }
                 }
+                // oFog, clamped to [0, 1] as in D3D9, feeds the fog that D3D9 applies after a ps_1_x/2_x
+                // pixel shader. Declared even when not written, so such a pixel shader's fog input
+                // always has a match; the backend turns fog on only for a vertex shader that writes it.
+                g += "layout(location = 12) out vec4 out_oFog;\n";
                 if (written_out_.count((kRastOut << 8) | 1U) != 0) {
-                    g += "layout(location = 12) out vec4 out_oFog;\n";
-                    epilogue += out_write(12, "out_oFog", "oFog");
+                    epilogue += out_write(12, "out_oFog", "clamp(oFog, 0.0, 1.0)");
                     s_.outputs.push_back(Semantic{1, kFog, 0});
                 }
                 if (written_out_.count((kRastOut << 8) | 2U) != 0) epilogue += "    gl_PointSize = oPts.x;\n";
@@ -736,6 +739,13 @@ private:
             g += "layout(constant_id = 0) const int wse_alpha_func = 0;\n";
             g += "layout(constant_id = 1) const uint wse_bool_mask = 0u;\n";
             g += "layout(constant_id = 2) const uint wse_cmp_spec = 0u;\n";
+            // D3D9 fog after a ps_1_x/2_x pixel shader (D3DRS_FOGENABLE, vertex fog): `wse_fog` 1 =
+            // on; the colour is D3DRS_FOGCOLOR in u.posfix.xzw, the factor the vertex shader's oFog.
+            // ps_3_0 shaders do their own fog.
+            if (s_.major < 3) {
+                g += "layout(constant_id = 3) const uint wse_fog = 0u;\n";
+                g += "layout(location = 12) in vec4 wse_vfog;\n";
+            }
             for (const Semantic& in : s_.inputs) {
                 const int loc = link_location(in.usage, in.index);
                 if (loc < 0) return fail("pixel input with no link location");
@@ -754,6 +764,9 @@ private:
                             "float ar = u.posfix.y; bool ok = true; if (wse_alpha_func == 1) ok = false; else if (wse_alpha_func == 2) ok = a8 < ar; "
                             "else if (wse_alpha_func == 3) ok = a8 == ar; else if (wse_alpha_func == 4) ok = a8 <= ar; else if (wse_alpha_func == 5) ok = a8 > ar; "
                             "else if (wse_alpha_func == 6) ok = a8 != ar; else if (wse_alpha_func == 7) ok = a8 >= ar; if (!ok) discard; }\n";
+                        if (s_.major < 3) {
+                            epilogue += "    if (wse_fog != 0u) oC0.rgb = mix(u.posfix.xzw, oC0.rgb, clamp(wse_vfog.x, 0.0, 1.0));\n";
+                        }
                     }
                     epilogue += "    out_oC" + std::to_string(n) + " = oC" + std::to_string(n) + ";\n";
                 }

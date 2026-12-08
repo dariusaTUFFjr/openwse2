@@ -1012,6 +1012,7 @@ struct PipelineKey {
     std::uint8_t color_mask = 0xF;
     std::uint8_t alpha_func = 0;
     std::uint8_t samples = 1;  // rasterization samples: the render pass's (MSAA)
+    std::uint8_t ps_fog = 0;   // D3D9 vertex fog after a ps_1_x/2_x pixel shader (wse_fog)
     std::uint32_t bgra_swz_mask = 0;  // vertex shader inputs per VertexFix (bit = input register)
     std::uint32_t u8_fix_mask = 0;
     std::uint32_t s16_fix_mask = 0;
@@ -1068,7 +1069,8 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.blend_op) << 28) | (static_cast<std::uint64_t>(k.sep_alpha) << 32) |
             (static_cast<std::uint64_t>(k.src_alpha) << 33) | (static_cast<std::uint64_t>(k.dst_alpha) << 37) |
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
-            (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53);
+            (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53) |
+            (static_cast<std::uint64_t>(k.ps_fog) << 61);
         hash_mix(h, packed);
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
@@ -6849,6 +6851,7 @@ void main() {
             const int loc = d3d9sh::link_location(in.usage, in.index);
             if (loc >= 0 && loc < 32) ps_reads |= 1U << loc;
         }
+        if (key.ps_fog != 0U) ps_reads |= 1U << d3d9sh::link_location(d3d9sh::kFog, 0);
         const std::array<std::uint32_t, 6> vs_spec_vals{
             key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask, key.vs_bool_mask, ps_reads};
         const std::array<VkSpecializationMapEntry, 6> vs_spec_entries{{
@@ -6861,14 +6864,15 @@ void main() {
         }};
         const VkSpecializationInfo vs_spec_info{6U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
 
-        const std::array<std::uint32_t, 3> ps_spec_vals{static_cast<std::uint32_t>(key.alpha_func), key.ps_bool_mask,
-                                                        key.ps_cmp_spec};
-        const std::array<VkSpecializationMapEntry, 3> ps_spec_entries{{
+        const std::array<std::uint32_t, 4> ps_spec_vals{static_cast<std::uint32_t>(key.alpha_func), key.ps_bool_mask,
+                                                        key.ps_cmp_spec, key.ps_fog};
+        const std::array<VkSpecializationMapEntry, 4> ps_spec_entries{{
             {0U, 0U, sizeof(std::int32_t)},
             {1U, 4U, sizeof(std::uint32_t)},
             {2U, 8U, sizeof(std::uint32_t)},
+            {3U, 12U, sizeof(std::uint32_t)},
         }};
-        const VkSpecializationInfo ps_spec_info{3U, ps_spec_entries.data(), sizeof(ps_spec_vals), ps_spec_vals.data()};
+        const VkSpecializationInfo ps_spec_info{4U, ps_spec_entries.data(), sizeof(ps_spec_vals), ps_spec_vals.data()};
 
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -7261,6 +7265,13 @@ void main() {
             pkey.vs_bool_mask = vs_bool_mask;
             pkey.ps_bool_mask = ps_bool_mask;
             pkey.ps_cmp_spec = ps_cmp_spec;
+            // D3D9 fog: D3DRS_FOGENABLE with a ps_1_x/2_x pixel shader and a vertex shader that writes
+            // oFog. Table fog (D3DRS_FOGTABLEMODE != NONE) is not done: WSE2 sets only vertex fog.
+            if (st.rs[28] != 0U && st.rs[35] == 0U && ps.info.pixel && ps.info.major < 3) {
+                for (const d3d9sh::Semantic& o : vs.info.outputs) {
+                    if (o.usage == d3d9sh::kFog) pkey.ps_fog = 1U;
+                }
+            }
             if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
 
             if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {
@@ -7337,6 +7348,12 @@ void main() {
             float slope = 0.0F, bias = 0.0F;
             std::memcpy(&slope, &st.rs[175], 4);
             std::memcpy(&bias, &st.rs[195], 4);
+            // D3DRS_DEPTHBIAS is in depth units (added to z in [0, 1]); Vulkan's constant factor
+            // counts the depth format's smallest step r: 2^-24 for D24, 2^-16 for D16, and, as DXVK
+            // takes it for float depth, 2^-23.
+            bias *= (rp_depth_fmt == VK_FORMAT_D16_UNORM || rp_depth_fmt == VK_FORMAT_D16_UNORM_S8_UINT) ? 65536.0F
+                    : (rp_depth_fmt == VK_FORMAT_D32_SFLOAT || rp_depth_fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) ? 8388608.0F
+                                                                                                           : 16777216.0F;
             if (!has_bound_bias || bound_bias != bias || bound_slope != slope) {
                 flush_pending_draw();
                 vk.cmd_set_depth_bias(frame_cmd, bias, 0.0F, slope);
@@ -7367,7 +7384,12 @@ void main() {
         const float vs_pf[4] = {vpw > 0U ? (1.0F / static_cast<float>(vpw)) : 0.0F,
                                 vph > 0U ? (1.0F / static_cast<float>(vph)) : 0.0F,
                                 0.0F, 0.0F};
-        const float ps_pf[4] = {0.0F, eff_alpha_func != 0U ? static_cast<float>(st.rs[24] & 0xFFU) : 0.0F, 0.0F, 0.0F};
+        // x, z, w: D3DRS_FOGCOLOR (0xAARRGGBB) for the fog after a ps_1_x/2_x pixel shader.
+        const std::uint32_t fog_c = st.rs[34];
+        const float ps_pf[4] = {static_cast<float>((fog_c >> 16) & 0xFFU) / 255.0F,
+                                eff_alpha_func != 0U ? static_cast<float>(st.rs[24] & 0xFFU) : 0.0F,
+                                static_cast<float>((fog_c >> 8) & 0xFFU) / 255.0F,
+                                static_cast<float>(fog_c & 0xFFU) / 255.0F};
         bool vs_same = false;
         if (has_last_vs_ubo && vs_c_regs <= last_vs_valid_c &&
             (!vs.info.uses_int_c || last_vs_valid_i) && (!vs.info.uses_bool_c || last_vs_valid_b)) {
