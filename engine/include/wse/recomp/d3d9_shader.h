@@ -73,6 +73,8 @@ struct Shader {
     std::array<int, 16> samplers{};  // 0 none, 2 2D, 3 cube, 4 volume
     std::uint32_t max_c_reg = 0U;    // highest accessed float constant register + 1 (0..256)
     bool uses_rel_c = false;         // true if relative indexing into c[] is used
+    // Highest register + 1 named in the code: a direct access, or the base of a relative one.
+    std::uint32_t max_c_reg_named = 0U;
     bool uses_int_c = false;         // true if any u.i[] register is read
     bool uses_bool_c = false;        // true if any u.b[] register is read
     // Specialization constants the backend sets per draw (see `emit`):
@@ -306,12 +308,14 @@ private:
             if (p.relative) {
                 s_.uses_rel_c = true;
                 s_.max_c_reg = 256U;
+                s_.max_c_reg_named = std::max(s_.max_c_reg_named, std::min<std::uint32_t>(256U, base + p.num + 1U));
                 const std::string idx = p.rel_type == kLoop ? loop_name() : "a0." + std::string(1, kComp[p.rel_comp]);
                 return "u.c[clamp(" + idx + " + " + std::to_string(base + p.num) + ", 0, 255)]";
             }
             if (base + p.num < 256 && !defs_[base + p.num].empty()) return defs_[base + p.num];
             if (base + p.num < 256) {
                 s_.max_c_reg = std::max(s_.max_c_reg, std::min<std::uint32_t>(256U, base + p.num + 1U));
+                s_.max_c_reg_named = std::max(s_.max_c_reg_named, s_.max_c_reg);
             }
             return "u.c[" + std::to_string(base + p.num) + "]";
         }
@@ -818,10 +822,19 @@ inline bool translate(std::span<const std::uint32_t> tokens, Shader& out, std::u
     return t.run(tokens);
 }
 
+struct Ctab;
+inline bool parse_ctab(std::span<const std::uint8_t> bytecode, Ctab& out);
+
+// The float registers a relative access can reach: the arrays the compiler placed, as the shader's
+// constant table (CTAB) lists them. Without a table, all 256.
+inline void bound_relative_constants(std::span<const std::uint8_t> bytes, Shader& out);
+
 inline bool translate(std::span<const std::uint8_t> bytes, Shader& out, std::uint16_t shadow_samplers = 0U) {
     std::vector<std::uint32_t> words(bytes.size() / 4);
     if (!words.empty()) std::memcpy(words.data(), bytes.data(), words.size() * 4);
-    return translate(std::span<const std::uint32_t>(words), out, shadow_samplers);
+    const bool ok = translate(std::span<const std::uint32_t>(words), out, shadow_samplers);
+    if (ok && out.uses_rel_c) bound_relative_constants(bytes, out);
+    return ok;
 }
 
 // --- D3D9 CTAB constant table & PRES/FXLC preshader evaluator (R5a step 4) -------------------
@@ -915,6 +928,16 @@ inline bool parse_ctab(std::span<const std::uint8_t> bytecode, Ctab& out) {
         }
     }
     return false;
+}
+
+inline void bound_relative_constants(std::span<const std::uint8_t> bytes, Shader& out) {
+    Ctab ctab;
+    if (!parse_ctab(bytes, ctab) || ctab.entries.empty()) return;
+    std::uint32_t end = out.max_c_reg_named;
+    for (const CtabEntry& e : ctab.entries) {
+        if (e.reg_set == 2U) end = std::max<std::uint32_t>(end, std::uint32_t{e.reg_index} + e.reg_count);
+    }
+    out.max_c_reg = std::min<std::uint32_t>(256U, end);
 }
 
 struct PreshaderOperand {

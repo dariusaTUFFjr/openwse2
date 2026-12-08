@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -159,6 +160,7 @@ public:
         add_mount(cfg_.user_profile, nullptr, "", cfg_.user, "");
         add_mount("C:\\ProgramData", nullptr, "", cfg_.user, "ProgramData");
         cwd_ = canonical(cfg_.install_dir).value_or("C:\\");
+        live().store(this, std::memory_order_release);
         if (cfg_.console) {
             for (int i = 0; i < 3; ++i) {
                 auto f = std::make_shared<OpenFile>();
@@ -172,6 +174,39 @@ public:
     }
     Files(const Files&) = delete;
     Files& operator=(const Files&) = delete;
+    // The memory report's view: the run's one `Files` (set by the startup), or null.
+    static std::atomic<Files*>& live() noexcept {
+        static std::atomic<Files*> p{nullptr};
+        return p;
+    }
+    // Open files hold their whole contents in memory: how many are open, their bytes, the biggest.
+    struct OpenSummary {
+        std::size_t files = 0;
+        std::uint64_t bytes = 0;
+        std::uint64_t biggest_bytes = 0;
+        std::string biggest;
+    };
+    [[nodiscard]] OpenSummary open_summary() {
+        std::vector<std::shared_ptr<OpenFile>> live_files;
+        {
+            std::lock_guard<std::mutex> lock(opened_m_);
+            for (const std::weak_ptr<OpenFile>& w : opened_) {
+                if (std::shared_ptr<OpenFile> f = w.lock()) live_files.push_back(std::move(f));
+            }
+        }
+        OpenSummary out;
+        for (const std::shared_ptr<OpenFile>& f : live_files) {
+            std::lock_guard<std::mutex> fl(f->m);
+            const std::uint64_t n = f->data.capacity();
+            ++out.files;
+            out.bytes += n;
+            if (n > out.biggest_bytes) {
+                out.biggest_bytes = n;
+                out.biggest = f->loc.guest;
+            }
+        }
+        return out;
+    }
     // Writes every changed open file to its layer, as closing it would. The run ends in
     // `std::_Exit`, which runs no destructor (`r4_startup.cpp` `flush_pgo_profile_now`).
     void flush_all() {
@@ -188,6 +223,8 @@ public:
         }
     }
     ~Files() {
+        Files* self = this;
+        live().compare_exchange_strong(self, nullptr);
         std::vector<std::shared_ptr<OpenFile>> live;
         {
             std::lock_guard<std::mutex> lock(opened_m_);

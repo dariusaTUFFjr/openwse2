@@ -69,6 +69,7 @@
 #include "wse/recomp/screen.h"
 #include "wse/recomp/shim_d3d9.h"
 #include "wse/recomp/shim_fmod_steam.h"
+#include "wse/recomp/shim_files.h"
 #include "wse/recomp/shim_memory.h"
 #include "wse/recomp/shim_system.h"
 #include "wse/recomp/shim_user32.h"
@@ -996,6 +997,16 @@ void log_d3d_top_line() {
 
 // "heap:" line: what the game holds in its Windows heaps (HeapAlloc & co.) against everything
 // malloc has handed out, so the rest is ours (decoded data, copies, caches).
+// Open guest files hold their whole contents (`shim::Files`): " open_files=N:X (biggest Y name)".
+std::string open_files_part() {
+    wse::recomp::shim::Files* files = wse::recomp::shim::Files::live().load(std::memory_order_acquire);
+    if (files == nullptr) return {};
+    const auto o = files->open_summary();
+    auto mib = [](std::uint64_t b) { return std::to_string((b + (1U << 19)) >> 20); };
+    return " open_files=" + std::to_string(o.files) + ":" + mib(o.bytes) +
+           (o.biggest.empty() ? std::string{} : " (biggest " + mib(o.biggest_bytes) + " " + o.biggest + ")");
+}
+
 std::string heap_summary_line() {
     auto& st = wse::recomp::shim::Memory::stats();
     auto mib = [](std::int64_t b) { return std::to_string((std::max<std::int64_t>(0, b) + (1 << 19)) >> 20); };
@@ -1015,7 +1026,8 @@ std::string heap_summary_line() {
            mib(st.destroyed_bytes.load(std::memory_order_relaxed)) + ") in_1MiB+_blocks=" +
            mib(st.big_bytes.load(std::memory_order_relaxed)) + " | malloc total=" + mib(total) +
            " not_game=" + mib(total - proc - priv - st.destroyed_bytes.load(std::memory_order_relaxed)) +
-           " (sounds=" + mib(wse::recomp::shim::FmodSteam::sound_bytes_live().load(std::memory_order_relaxed)) + ") MiB";
+           " (sounds=" + mib(wse::recomp::shim::FmodSteam::sound_bytes_live().load(std::memory_order_relaxed)) + ")" +
+           open_files_part() + " MiB";
 }
 
 void log_memory_line() {

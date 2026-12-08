@@ -6412,6 +6412,27 @@ void test_d3d9_backend_and_preshader() {
     put32(vs_bc, 0x02000001U); put32(vs_bc, 0xC00F0000U); put32(vs_bc, 0x90E40000U);  // mov oPos, v0
     put32(vs_bc, 0x0000FFFFU);
 
+    // A relative constant access uploads only the registers the CTAB lists (bones c0..c95, a
+    // matrix at c100..c103), not all 256: mova a0.x, v0.x; mov oPos, c0[a0.x].
+    {
+        std::vector<std::uint8_t> rel_bc;
+        put32(rel_bc, 0xFFFE0200U);
+        const auto rel_ctab = make_comment(0x42415443U, build_ctab({
+                                                            {"bones", 2, 0, 96, 1, 3, 1, 4},
+                                                            {"world", 2, 100, 4, 2, 3, 4, 4},
+                                                        }));
+        rel_bc.insert(rel_bc.end(), rel_ctab.begin(), rel_ctab.end());
+        put32(rel_bc, 0x0200001FU); put32(rel_bc, 0x80000000U); put32(rel_bc, 0x900F0000U);  // dcl_position v0
+        put32(rel_bc, 0x0200002EU); put32(rel_bc, 0xB0010000U); put32(rel_bc, 0x90000000U);  // mova a0.x, v0.x
+        put32(rel_bc, 0x03000001U); put32(rel_bc, 0xC00F0000U); put32(rel_bc, 0xA0E42000U);  // mov oPos, c0[a0.x]
+        put32(rel_bc, 0xB0000000U);
+        put32(rel_bc, 0x0000FFFFU);
+        sh::Shader rel;
+        const bool rel_ok = sh::translate(std::span<const std::uint8_t>(rel_bc), rel);
+        expect(rel_ok && rel.uses_rel_c && rel.max_c_reg == 104U,
+               "d3d9 shader: a relative constant access is bounded by the CTAB's float registers (104, not 256)");
+    }
+
     sh::Ctab parsed_ctab;
     sh::Preshader parsed_pres;
     const bool ctab_ok = sh::parse_ctab(vs_bc, parsed_ctab);

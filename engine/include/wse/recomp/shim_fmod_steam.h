@@ -1050,7 +1050,19 @@ private:
                     snd->channels = pcm->channels;
                     snd->total_frames = pcm->frame_count();
                     snd->default_frequency = static_cast<float>(pcm->sample_rate);
-                    snd->pcm = std::move(pcm);
+                    // A long compressed sound (an ambience) keeps only its file bytes: each channel
+                    // decodes its own stream while it plays, as for a stream. The full decode above
+                    // still gives the exact length. Short sounds stay decoded, so the many silent
+                    // battle channels cost nothing to mix.
+                    constexpr std::size_t kStreamFromBytesAt = 2U << 20U;
+                    const auto kind = wse::asset::detect_audio_codec(raw_bytes, sound_name);
+                    if (pcm->samples.size() * sizeof(pcm->samples[0]) >= kStreamFromBytesAt &&
+                        (kind == wse::asset::AudioCodecKind::ogg || kind == wse::asset::AudioCodecKind::mp3)) {
+                        snd->is_stream = true;
+                        snd->stream_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
+                    } else {
+                        snd->pcm = std::move(pcm);
+                    }
                 }
             }
         }
