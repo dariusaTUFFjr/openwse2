@@ -1283,7 +1283,10 @@ struct VulkanD3d9Backend::Impl {
     VkBuffer dummy_vb = VK_NULL_HANDLE;
     MemAlloc dummy_vb_mem{};
 
-    // 1x1 dummy textures (2D white, Cube white, 3D white) + default sampler.
+    // 1x1 dummy textures + default sampler. White (2D, Cube, 3D): a texture that is not ready to
+    // draw with. Black (0, 0, 0, 1): a sampler with no texture set, which reads (0, 0, 0, 1) in
+    // D3D9. World of Vasnar's sky exposure map fails to load (as on Windows); white there made
+    // the sky 1024 times too bright, and the auto exposure then darkened the whole map.
     struct DummyTex {
         VkImage img = VK_NULL_HANDLE;
         MemAlloc mem{};
@@ -1292,6 +1295,9 @@ struct VulkanD3d9Backend::Impl {
     DummyTex dummy_2d{};
     DummyTex dummy_cube{};
     DummyTex dummy_3d{};
+    DummyTex unbound_2d{};
+    DummyTex unbound_cube{};
+    DummyTex unbound_3d{};
     VkSampler default_sampler = VK_NULL_HANDLE;
 
     // Backbuffer + auto depth-stencil.
@@ -3045,6 +3051,9 @@ struct VulkanD3d9Backend::Impl {
             destroy_dummy_tex(dummy_2d);
             destroy_dummy_tex(dummy_cube);
             destroy_dummy_tex(dummy_3d);
+            destroy_dummy_tex(unbound_2d);
+            destroy_dummy_tex(unbound_cube);
+            destroy_dummy_tex(unbound_3d);
 
             for (auto& [k, smp] : sampler_cache) {
                 (void)k;
@@ -5134,7 +5143,7 @@ void main() {
         return true;
     }
 
-    bool create_dummy_texture(int kind, DummyTex& dst, std::string* err) {
+    bool create_dummy_texture(int kind, DummyTex& dst, std::string* err, std::uint8_t rgb = 255U) {
         VkImageCreateInfo ici{};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ici.imageType = (kind == 2) ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
@@ -5170,7 +5179,8 @@ void main() {
             destroy_dummy_tex(dst);
             return false;
         }
-        const std::vector<std::uint8_t> px(ici.arrayLayers * 4U, 255U);
+        std::vector<std::uint8_t> px(ici.arrayLayers * 4U, 255U);
+        for (std::size_t i = 0; i < px.size(); i += 4U) px[i] = px[i + 1U] = px[i + 2U] = rgb;
         if (!ensure_staging(px.size(), err)) return false;
         std::memcpy(staging_mem.mapped, px.data(), px.size());
         alloc.flush(staging_mem, 0, px.size());
@@ -5535,6 +5545,9 @@ void main() {
             !create_dummy_texture(0, dummy_2d, err) ||
             !create_dummy_texture(1, dummy_cube, err) ||
             !create_dummy_texture(2, dummy_3d, err) ||
+            !create_dummy_texture(0, unbound_2d, err, 0U) ||
+            !create_dummy_texture(1, unbound_cube, err, 0U) ||
+            !create_dummy_texture(2, unbound_3d, err, 0U) ||
             !create_backbuffer(w, ht, err)) {
             report.error = err != nullptr ? *err : "backbuffer/dummy init failed";
             shutdown();
@@ -5659,8 +5672,13 @@ void main() {
 
         auto resolve_slot = [&](std::uint32_t i, VkImageView& out_view, std::uint64_t& out_uid, VkSampler& out_smp) {
             const int need_dim = ps.samplers[i] != 0 ? ps.samplers[i] : vs.samplers[i];
-            out_view = (need_dim == 3) ? dummy_cube.view : (need_dim == 4) ? dummy_3d.view : dummy_2d.view;
-            out_uid = (need_dim == 3) ? 1U : (need_dim == 4) ? 2U : 3U;
+            if (st.textures[i] == 0U) {  // no texture set: D3D9 reads (0, 0, 0, 1)
+                out_view = (need_dim == 3) ? unbound_cube.view : (need_dim == 4) ? unbound_3d.view : unbound_2d.view;
+                out_uid = (need_dim == 3) ? 4U : (need_dim == 4) ? 5U : 6U;
+            } else {
+                out_view = (need_dim == 3) ? dummy_cube.view : (need_dim == 4) ? dummy_3d.view : dummy_2d.view;
+                out_uid = (need_dim == 3) ? 1U : (need_dim == 4) ? 2U : 3U;
+            }
             out_smp = default_sampler;
             if (need_dim != 0 && st.textures[i] != 0U) {
                 TextureObj* tex = nullptr;
