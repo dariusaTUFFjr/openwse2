@@ -1141,6 +1141,11 @@ struct VulkanD3d9Backend::Impl {
     VkFence upload_fence = VK_NULL_HANDLE;
     VkFence frame_fence = VK_NULL_HANDLE;
     bool frame_recording = false;
+    // The stages that read textures: a barrier for a texture the GPU wrote (a render target, an upload)
+    // waits for these only. The vertex stage joins once a vertex shader samples (vertex texture fetch);
+    // until then a later pass's geometry may run while an earlier pass is still drawing pixels.
+    VkPipelineStageFlags shader_read_stages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    bool vs_read_sync_pending = false;  // set when the vertex stage joins: one full barrier first
     bool render_pass_active = false;
     bool frame_touched_rt = false;
     bool pending_clear_color = false;
@@ -5262,7 +5267,7 @@ void main() {
         bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vk.cmd_pipeline_barrier(upload_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                shader_read_stages,
                                 0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
         if (vk.end_cmd_buffer(upload_cmd) != VK_SUCCESS) return false;
         return submit_upload(upload_cmd, err);
@@ -6160,7 +6165,7 @@ void main() {
         bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                shader_read_stages |
                                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                 0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -6349,12 +6354,12 @@ void main() {
         VkAccessFlags src_access = VK_ACCESS_MEMORY_WRITE_BIT;
         if (t.layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+                        shader_read_stages;
             src_access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         } else if (t.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
                    t.layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
             src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT |
-                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+                        shader_read_stages;
             src_access = VK_ACCESS_TRANSFER_WRITE_BIT;
         }
 
@@ -6421,7 +6426,7 @@ void main() {
         image_barrier(t.img, VK_IMAGE_ASPECT_COLOR_BIT, t.levels, layers, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
                       VK_ACCESS_TRANSFER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                      shader_read_stages,
                       VK_ACCESS_SHADER_READ_BIT);
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         t.mips_dirty = false;
@@ -6448,7 +6453,7 @@ void main() {
         image_barrier(t.img, VK_IMAGE_ASPECT_COLOR_BIT, t.levels, (t.kind == 1) ? 6U : 1U,
                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                      shader_read_stages,
                       VK_ACCESS_SHADER_READ_BIT);
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
@@ -6503,7 +6508,7 @@ void main() {
         image_barrier(t.img, VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(t.vk_fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U), 1U, 1U,
                       VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+                      shader_read_stages, VK_ACCESS_SHADER_READ_BIT);
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
@@ -6639,7 +6644,7 @@ void main() {
             is_texture ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         image_barrier(to.img, VK_IMAGE_ASPECT_COLOR_BIT, to.levels, to.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, after,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                      shader_read_stages |
                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -6675,7 +6680,7 @@ void main() {
         if (*ct.layout != VK_IMAGE_LAYOUT_UNDEFINED && *ct.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             image_barrier(ct.img, VK_IMAGE_ASPECT_COLOR_BIT, ct.levels, ct.layers, *ct.layout,
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                          shader_read_stages |
                               VK_PIPELINE_STAGE_TRANSFER_BIT,
                           0U, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -6685,7 +6690,7 @@ void main() {
             *dt.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {  // a shadow map, sampled before
             image_barrier(dt.img, VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(dt.fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U), 1U, 1U,
                           *dt.layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U,
+                          shader_read_stages, 0U,
                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
             *dt.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -7132,6 +7137,11 @@ void main() {
         for (std::uint32_t i = 0; i < kMaxSamplers; ++i) {
             if (cs.info.samplers[i] != 0) cs.sampler_mask |= static_cast<std::uint16_t>(1U << i);
         }
+        if (!cs.is_pixel && cs.sampler_mask != 0U &&
+            (shader_read_stages & VK_PIPELINE_STAGE_VERTEX_SHADER_BIT) == 0U) {
+            shader_read_stages |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+            vs_read_sync_pending = true;
+        }
         if (!compiler) return false;
         std::vector<std::uint32_t> spv;
         std::string log;
@@ -7261,6 +7271,19 @@ void main() {
             for (std::uint32_t s = 0; s < kDummyVertexBinding; ++s) resolve_stream(s);
         }
 
+        if (vs_read_sync_pending) {
+            // Earlier barriers left the vertex stage out: make every earlier write visible to it.
+            end_render_pass_locked();
+            if (ensure_frame_recording()) {
+                VkMemoryBarrier mb{};
+                mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vk.cmd_pipeline_barrier(frame_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0U, 1U, &mb, 0U, nullptr, 0U, nullptr);
+            }
+            vs_read_sync_pending = false;
+        }
         if (!ensure_render_pass_active()) return false;
 
         VkPipeline pip = VK_NULL_HANDLE;
@@ -7937,7 +7960,7 @@ void VulkanD3d9Backend::upload_texture_level(std::uint64_t id, std::uint32_t fac
     bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     impl_->vk.cmd_pipeline_barrier(cmd,
                                    (t.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                                       ? (VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
+                                       ? impl_->shader_read_stages
                                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
 
@@ -7951,8 +7974,7 @@ void VulkanD3d9Backend::upload_texture_level(std::uint64_t id, std::uint32_t fac
     bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, impl_->shader_read_stages,
                                    0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
     t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     if (level == 0U && t.levels > 1U) t.mips_dirty = true;
@@ -8263,8 +8285,7 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, impl_->shader_read_stages,
                                    0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
     t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }
