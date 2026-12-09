@@ -24,6 +24,11 @@ namespace wse::platform {
 
 class AAudioDevice final : public AudioDevice {
 public:
+    // Callbacks that found too few frames queued (silence played) and those frames, since the
+    // report last read them (exchange). Counted once audio has been written.
+    static std::atomic<std::uint64_t>& underruns() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
+    static std::atomic<std::uint64_t>& underrun_frames() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
+
     AAudioDevice() = default;
     AAudioDevice(const AAudioDevice&) = delete;
     AAudioDevice& operator=(const AAudioDevice&) = delete;
@@ -136,11 +141,6 @@ public:
     [[nodiscard]] const char* backend_name() const noexcept override { return "Android AAudio"; }
 
 private:
-    // Callbacks that found too few frames queued (silence played) and those frames, since the
-    // report last read them (exchange). Counted once audio has been written.
-    static std::atomic<std::uint64_t>& underruns() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
-    static std::atomic<std::uint64_t>& underrun_frames() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
-
     static aaudio_data_callback_result_t data_callback(AAudioStream*, void* user_data,
                                                        void* audio_data, int32_t num_frames) {
         auto* self = static_cast<AAudioDevice*>(user_data);
