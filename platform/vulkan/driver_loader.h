@@ -125,6 +125,15 @@ struct MockVulkanObjectStats {
 // Dynamically loads a Vulkan system loader or direct Vulkan ICD (`.so` / `.dll`),
 // negotiates ICD v5 entry points when loading PanVK/Turnip directly, creates a
 // `VkInstance` + graphics `VkDevice` + `VkCommandPool`, and manages resource handles.
+// Host memory the Vulkan driver holds through the allocator given to the instance and the device,
+// by allocation scope (command, object, cache, device, instance). Allocations the driver makes for
+// objects created without an allocator may not pass through it.
+struct VulkanDriverHostBytes {
+    std::int64_t by_scope[5] = {};
+    std::int64_t total = 0;
+};
+[[nodiscard]] VulkanDriverHostBytes vulkan_driver_host_bytes() noexcept;
+
 class VulkanDriverLoader {
 public:
     VulkanDriverLoader();

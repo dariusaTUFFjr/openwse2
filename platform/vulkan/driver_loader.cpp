@@ -61,6 +61,69 @@ namespace wse::platform {
 
 namespace {
 
+// Counts what the driver allocates through the callbacks below. Each block has a header before the
+// aligned pointer: where malloc's block starts, its size and scope.
+struct DriverAllocHeader {
+    void* base;
+    std::size_t size;
+    std::uint32_t scope;
+};
+std::atomic<std::int64_t> g_driver_bytes[5];
+
+void* VKAPI_CALL driver_alloc(void*, std::size_t size, std::size_t alignment, VkSystemAllocationScope scope) {
+    if (size == 0U) return nullptr;
+    const std::size_t align = std::max<std::size_t>(alignment, alignof(DriverAllocHeader));
+    void* base = std::malloc(size + align + sizeof(DriverAllocHeader));
+    if (base == nullptr) return nullptr;
+    const auto first = reinterpret_cast<std::uintptr_t>(base) + sizeof(DriverAllocHeader);
+    const std::uintptr_t user = (first + align - 1U) & ~static_cast<std::uintptr_t>(align - 1U);
+    const std::uint32_t sc = static_cast<std::uint32_t>(scope) < 5U ? static_cast<std::uint32_t>(scope) : 1U;
+    auto* h = reinterpret_cast<DriverAllocHeader*>(user - sizeof(DriverAllocHeader));
+    *h = DriverAllocHeader{base, size, sc};
+    g_driver_bytes[sc].fetch_add(static_cast<std::int64_t>(size), std::memory_order_relaxed);
+    return reinterpret_cast<void*>(user);
+}
+
+void VKAPI_CALL driver_free(void*, void* p) {
+    if (p == nullptr) return;
+    auto* h = reinterpret_cast<DriverAllocHeader*>(reinterpret_cast<std::uintptr_t>(p) - sizeof(DriverAllocHeader));
+    g_driver_bytes[h->scope].fetch_sub(static_cast<std::int64_t>(h->size), std::memory_order_relaxed);
+    std::free(h->base);
+}
+
+void* VKAPI_CALL driver_realloc(void* user, void* p, std::size_t size, std::size_t alignment,
+                                VkSystemAllocationScope scope) {
+    if (p == nullptr) return driver_alloc(user, size, alignment, scope);
+    if (size == 0U) {
+        driver_free(user, p);
+        return nullptr;
+    }
+    auto* h = reinterpret_cast<DriverAllocHeader*>(reinterpret_cast<std::uintptr_t>(p) - sizeof(DriverAllocHeader));
+    void* out = driver_alloc(user, size, alignment, scope);
+    if (out == nullptr) return nullptr;  // the old block stays valid, as the spec asks
+    std::memcpy(out, p, std::min(size, h->size));
+    driver_free(user, p);
+    return out;
+}
+
+const VkAllocationCallbacks* driver_allocator() noexcept {
+    static const VkAllocationCallbacks cb{nullptr, &driver_alloc, &driver_realloc, &driver_free, nullptr, nullptr};
+    return &cb;
+}
+
+}  // namespace
+
+VulkanDriverHostBytes vulkan_driver_host_bytes() noexcept {
+    VulkanDriverHostBytes out;
+    for (int i = 0; i < 5; ++i) {
+        out.by_scope[i] = g_driver_bytes[i].load(std::memory_order_relaxed);
+        out.total += out.by_scope[i];
+    }
+    return out;
+}
+
+namespace {
+
 typedef PFN_vkVoidFunction(VKAPI_PTR* PFN_vk_icdGetInstanceProcAddr)(
     VkInstance instance, const char* pName);
 typedef VkResult(VKAPI_PTR* PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(
@@ -1265,7 +1328,7 @@ struct VulkanDriverLoader::Impl {
                 fn_destroy_command_pool(device, command_pool, nullptr);
             }
             if (fn_destroy_device != nullptr) {
-                fn_destroy_device(device, nullptr);
+                fn_destroy_device(device, driver_allocator());
             }
         }
         live_buffers.clear();
@@ -1282,7 +1345,7 @@ struct VulkanDriverLoader::Impl {
         can_execute_gpu = false;
 
         if (instance != VK_NULL_HANDLE && fn_destroy_instance != nullptr) {
-            fn_destroy_instance(instance, nullptr);
+            fn_destroy_instance(instance, driver_allocator());
         }
         instance = VK_NULL_HANDLE;
 
@@ -1738,7 +1801,7 @@ bool VulkanDriverLoader::probe_and_create_device(VulkanDriverProbeResult& out) {
     VkResult inst_res = VK_ERROR_INITIALIZATION_FAILED;
     for (int attempt = 0; attempt < 3; ++attempt) {
         impl_->instance = VK_NULL_HANDLE;
-        inst_res = create_instance(&inst_info, nullptr, &impl_->instance);
+        inst_res = create_instance(&inst_info, driver_allocator(), &impl_->instance);
         if (inst_res == VK_ERROR_EXTENSION_NOT_PRESENT && inst_info.enabledExtensionCount != 0U) {
             // Offered but refused: present through the offscreen bridge instead.
             inst_info.enabledExtensionCount = 0U;
@@ -1945,7 +2008,7 @@ bool VulkanDriverLoader::probe_and_create_device(VulkanDriverProbeResult& out) {
     dev_info.ppEnabledExtensionNames = enabled_dev_exts.empty() ? nullptr : enabled_dev_exts.data();
 
     VkResult dev_res =
-        create_dev(impl_->physical_device, &dev_info, nullptr, &impl_->device);
+        create_dev(impl_->physical_device, &dev_info, driver_allocator(), &impl_->device);
     if (dev_res == VK_ERROR_EXTENSION_NOT_PRESENT && requested_optional_ahb) {
         // Optional AHB extensions were listed but rejected at device creation: retry cleanly without them.
         enabled_dev_exts.clear();
@@ -1957,7 +2020,7 @@ bool VulkanDriverLoader::probe_and_create_device(VulkanDriverProbeResult& out) {
             out.presentation_note += "; ";
         }
         out.presentation_note += "device refused optional AHB extensions; using CPU bridge fallback";
-        dev_res = create_dev(impl_->physical_device, &dev_info, nullptr, &impl_->device);
+        dev_res = create_dev(impl_->physical_device, &dev_info, driver_allocator(), &impl_->device);
     }
     if (dev_res != VK_SUCCESS || impl_->device == VK_NULL_HANDLE) {
         impl_->device = VK_NULL_HANDLE;

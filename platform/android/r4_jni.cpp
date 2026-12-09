@@ -997,6 +997,14 @@ void log_d3d_top_line() {
 
 // "heap:" line: what the game holds in its Windows heaps (HeapAlloc & co.) against everything
 // malloc has handed out, so the rest is ours (decoded data, copies, caches).
+// The Vulkan driver's host memory through our allocator: " driver=X (cmd/obj/cache/dev/inst)".
+std::string driver_part() {
+    const auto d = wse::platform::vulkan_driver_host_bytes();
+    auto mib = [](std::int64_t b) { return std::to_string((std::max<std::int64_t>(0, b) + (1 << 19)) >> 20); };
+    return " driver=" + mib(d.total) + " (" + mib(d.by_scope[0]) + "/" + mib(d.by_scope[1]) + "/" +
+           mib(d.by_scope[2]) + "/" + mib(d.by_scope[3]) + "/" + mib(d.by_scope[4]) + " cmd/obj/cache/dev/inst)";
+}
+
 // Open guest files hold their whole contents (`shim::Files`): " open_files=N:X (biggest Y name)".
 std::string open_files_part() {
     wse::recomp::shim::Files* files = wse::recomp::shim::Files::live().load(std::memory_order_acquire);
@@ -1027,7 +1035,7 @@ std::string heap_summary_line() {
            mib(st.big_bytes.load(std::memory_order_relaxed)) + " | malloc total=" + mib(total) +
            " not_game=" + mib(total - proc - priv - st.destroyed_bytes.load(std::memory_order_relaxed)) +
            " (sounds=" + mib(wse::recomp::shim::FmodSteam::sound_bytes_live().load(std::memory_order_relaxed)) + ")" +
-           open_files_part() + " MiB";
+           open_files_part() + driver_part() + " MiB";
 }
 
 void log_memory_line() {
