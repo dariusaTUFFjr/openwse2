@@ -41,6 +41,91 @@ struct D3d9VertexElement {
     std::uint8_t usage_index = 0;
 };
 
+// Bytes of a D3DDECLTYPE; 0 for UNUSED or an unknown type.
+[[nodiscard]] inline std::uint32_t decl_type_bytes(std::uint8_t type) noexcept {
+    switch (type) {
+    case 0: case 4: case 5: case 6: case 8: case 9: case 11: case 13: case 14: case 15: return 4U;
+    case 1: case 7: case 10: case 12: case 16: return 8U;
+    case 2: return 12U;
+    case 3: return 16U;
+    default: return 0U;
+    }
+}
+
+// The position stream of a skinned vertex layout. A Mali GPU shades vertices in two phases:
+// position first, for every vertex, then the other outputs for the vertices of triangles that
+// survive culling. With one interleaved stream (World of Vasnar: 92 bytes per skinned vertex) the
+// position phase fetches the whole vertex. The backend adds a copy of stream 0 that packs only
+// POSITION, BLENDWEIGHT and BLENDINDICES; the position phase reads those from it, and everything
+// else still comes from the original buffer.
+struct PositionStreamLayout {
+    static constexpr std::uint32_t kMaxRuns = 4U;
+    struct Run {
+        std::uint32_t src = 0;  // offset in the original vertex
+        std::uint32_t len = 0;
+        std::uint32_t dst = 0;  // offset in the packed vertex
+    };
+    std::uint32_t src_stride = 0;
+    std::uint32_t stride = 0;  // bytes per packed vertex, a multiple of 4
+    std::uint32_t runs = 0;
+    std::array<Run, kMaxRuns> run{};
+
+    [[nodiscard]] static bool packs(std::uint8_t usage) noexcept { return usage <= 2U; }  // POSITION, BLENDWEIGHT, BLENDINDICES
+    // The packed offset of the byte at `src_offset` of the original vertex (in a run).
+    [[nodiscard]] std::uint32_t packed_offset(std::uint32_t src_offset) const noexcept {
+        for (std::uint32_t i = 0; i < runs; ++i) {
+            if (src_offset >= run[i].src && src_offset < run[i].src + run[i].len) return run[i].dst + (src_offset - run[i].src);
+        }
+        return 0U;
+    }
+};
+
+// False when the layout has no skinning inputs on stream 0, nothing else there to leave out, an
+// element of unknown size, or an element past `src_stride`.
+[[nodiscard]] inline bool position_stream_layout(std::span<const D3d9VertexElement> elems, std::uint32_t src_stride,
+                                                 PositionStreamLayout& out) {
+    out = PositionStreamLayout{};
+    if (src_stride == 0U) return false;
+    std::array<std::pair<std::uint32_t, std::uint32_t>, PositionStreamLayout::kMaxRuns> packed{};  // offset, end
+    std::uint32_t n = 0;
+    bool skinned = false;
+    bool other = false;
+    for (const D3d9VertexElement& e : elems) {
+        if (e.stream == 0xFFU || e.stream == 0xFFFFU) break;  // D3DDECL_END
+        if (e.stream == 14U) return false;  // the backend binds the packed stream there
+        if (e.stream != 0U) continue;
+        const std::uint32_t bytes = decl_type_bytes(e.type);
+        if (bytes == 0U || e.method != 0U || std::uint32_t{e.offset} + bytes > src_stride) return false;
+        if (!PositionStreamLayout::packs(e.usage)) {
+            other = true;
+            continue;
+        }
+        if (e.usage != 0U) skinned = true;
+        if (n == packed.size()) return false;
+        packed[n++] = {e.offset, std::uint32_t{e.offset} + bytes};
+    }
+    if (!skinned || !other) return false;
+    std::sort(packed.begin(), packed.begin() + n);
+    std::uint32_t dst = 0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (out.runs != 0U) {
+            PositionStreamLayout::Run& last = out.run[out.runs - 1U];
+            if (packed[i].first <= last.src + last.len) {  // overlapping or adjacent: one run
+                const std::uint32_t end = std::max(last.src + last.len, packed[i].second);
+                dst += end - (last.src + last.len);
+                last.len = end - last.src;
+                continue;
+            }
+        }
+        dst = (dst + 3U) & ~3U;
+        out.run[out.runs++] = {packed[i].first, packed[i].second - packed[i].first, dst};
+        dst += packed[i].second - packed[i].first;
+    }
+    out.src_stride = src_stride;
+    out.stride = (dst + 3U) & ~3U;
+    return out.stride < src_stride;
+}
+
 struct D3d9SamplerState {
     std::uint32_t address_u = 1;       // D3DTADDRESS_WRAP
     std::uint32_t address_v = 1;       // D3DTADDRESS_WRAP

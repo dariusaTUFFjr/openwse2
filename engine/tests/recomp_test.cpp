@@ -6412,6 +6412,27 @@ void test_d3d9_backend_and_preshader() {
     put32(vs_bc, 0x02000001U); put32(vs_bc, 0xC00F0000U); put32(vs_bc, 0x90E40000U);  // mov oPos, v0
     put32(vs_bc, 0x0000FFFFU);
 
+    // The position stream of a 92-byte skinned vertex: POSITION (0..11) and BLENDWEIGHT +
+    // BLENDINDICES (60..91) pack into 44 bytes; NORMAL, COLOR, TEXCOORD, TANGENT, BINORMAL stay out.
+    {
+        using wse::recomp::D3d9VertexElement;
+        const std::vector<D3d9VertexElement> skin{
+            {0, 0, 2, 0, 0, 0},  {0, 12, 2, 0, 3, 0}, {0, 24, 4, 0, 10, 0}, {0, 28, 1, 0, 5, 0},
+            {0, 36, 2, 0, 6, 0}, {0, 48, 2, 0, 7, 0}, {0, 60, 3, 0, 1, 0},  {0, 76, 3, 0, 2, 0},
+        };
+        wse::recomp::PositionStreamLayout lay;
+        const bool ok = wse::recomp::position_stream_layout(skin, 92U, lay);
+        expect(ok && lay.stride == 44U && lay.runs == 2U && lay.packed_offset(0U) == 0U &&
+                   lay.packed_offset(60U) == 12U && lay.packed_offset(76U) == 28U,
+               "position stream: a 92-byte skinned vertex packs POSITION and the skinning inputs into 44 bytes");
+        const std::vector<D3d9VertexElement> rigid{{0, 0, 2, 0, 0, 0}, {0, 12, 2, 0, 3, 0}, {0, 24, 1, 0, 5, 0}};
+        expect(!wse::recomp::position_stream_layout(rigid, 32U, lay),
+               "position stream: a layout without skinning inputs keeps one stream");
+        const std::vector<D3d9VertexElement> past_end{{0, 0, 2, 0, 0, 0}, {0, 12, 3, 0, 1, 0}, {0, 28, 2, 0, 3, 0}};
+        expect(!wse::recomp::position_stream_layout(past_end, 32U, lay),
+               "position stream: an element past the stride keeps one stream");
+    }
+
     // A relative constant access uploads only the registers the CTAB lists (bones c0..c95, a
     // matrix at c100..c103), not all 256: mova a0.x, v0.x; mov oPos, c0[a0.x].
     {

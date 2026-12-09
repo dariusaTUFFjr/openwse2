@@ -43,6 +43,9 @@ struct VulkanD3d9Config {
     // Free the backend's CPU copy of a static vertex/index buffer once its Vulkan buffer holds the
     // bytes (`docs/PERF_AND_MEMORY_PLAN.md` P1); later updates are staged from the new bytes.
     bool free_static_buffer_copies = true;
+    // A packed copy of the position and skinning inputs of skinned vertex buffers, for the GPU's
+    // position phase (`PositionStreamLayout`).
+    bool position_streams = true;
     // Optional callback invoked once per presented frame (outside internal locks).
     std::function<void(std::uint64_t frame, double inst_fps, double avg_fps,
                        std::string_view presentation_path)>
@@ -201,6 +204,9 @@ public:
         std::uint64_t buffer_shadow = 0;    // CPU copies of vertex/index buffers (`BufferObj::shadow`)
         std::uint64_t staging = 0;          // staging rings, all frame slots
         std::uint64_t textures_live = 0;    // texture objects alive (created and not destroyed)
+        std::uint64_t pos_streams = 0;      // packed position streams of skinned vertex buffers
+        std::uint64_t pos_stream_buffers = 0;
+        std::uint64_t sampler_pools = 0;    // descriptor pools of sampler sets (256 sets each)
     };
     [[nodiscard]] MemoryStats memory_stats() const noexcept;
     // "gpu passes: frames=N screen 12.10+0.20ms x3.0 rt1024x1024 1.80+0.30ms x1.0 ...": GPU

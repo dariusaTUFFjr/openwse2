@@ -57,6 +57,9 @@ using namespace wse::recomp;
 
 constexpr std::uint32_t kMaxSamplers = 16U;
 constexpr std::uint32_t kDummyVertexBinding = 15U;
+// The packed position stream of a skinned stream 0 (`PositionStreamLayout`), when the draw leaves
+// D3D9 stream 14 unused.
+constexpr std::uint32_t kPosStreamBinding = 14U;
 constexpr VkDeviceSize kInitialUboRingBytes = 8ULL * 1024ULL * 1024ULL;    // 8 MiB, doubles as needed
 constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // unused by draws since the 2026-11-22 pass
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
@@ -1174,6 +1177,8 @@ struct VulkanD3d9Backend::Impl {
     VkDescriptorPool ubo_desc_pool = VK_NULL_HANDLE;
     VkDescriptorSet ubo_desc_set = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> sampler_desc_pools;
+    // The pool sets come from; a reset empties every pool and starts again at the first.
+    std::size_t sampler_pool_cur = 0;
     std::unordered_map<SamplerSetKey, VkDescriptorSet, SamplerSetKeyHash> sampler_set_cache;
 
     // Growable per-frame UBO ring buffer.
@@ -1355,6 +1360,15 @@ struct VulkanD3d9Backend::Impl {
         // where `vk_buf` lives). Later updates are staged from the bytes `update_buffer` gets.
         bool shadow_dropped = false;
         VkDeviceSize vk_size = 0;
+        // Static vertex buffers: the packed position stream (`PositionStreamLayout`) for the layout
+        // `pos_decl` with stride `pos_src_stride`, built from `shadow` at the first draw. A later
+        // write to the buffer retires it; it is built again only while `shadow` has every byte.
+        VkBuffer pos_buf = VK_NULL_HANDLE;
+        MemAlloc pos_mem{};
+        VkDeviceSize pos_size = 0;
+        std::uint64_t pos_decl = 0;
+        std::uint32_t pos_src_stride = 0;
+        std::uint32_t pos_builds = 0;
         std::uint64_t last_used_frame = 0;  // the frame whose draws last read `vk_buf`
         // Dynamic buffers: persistent host-visible copies, renamed like a D3D9 driver does. A
         // NOOVERWRITE lock writes the current copy in place; a DISCARD (or a plain lock of a copy
@@ -1435,6 +1449,21 @@ struct VulkanD3d9Backend::Impl {
         std::uint64_t hash = 0;
     };
     std::unordered_map<std::uint64_t, VertexDeclObj> decls;
+    // The last layout `pos_layout_for` worked out (per draw, a layout changes rarely).
+    const VertexDeclObj* pos_cache_decl = nullptr;
+    std::uint64_t pos_cache_hash = 0;
+    std::uint32_t pos_cache_stride = 0;
+    bool pos_cache_ok = false;
+    PositionStreamLayout pos_cache{};
+    const PositionStreamLayout* pos_layout_for(const VertexDeclObj& d, std::uint32_t stride) {
+        if (pos_cache_decl != &d || pos_cache_hash != d.hash || pos_cache_stride != stride) {
+            pos_cache_decl = &d;
+            pos_cache_hash = d.hash;
+            pos_cache_stride = stride;
+            pos_cache_ok = config.position_streams && position_stream_layout(d.elems, stride, pos_cache);
+        }
+        return pos_cache_ok ? &pos_cache : nullptr;
+    }
 
     std::unordered_map<RenderPassKey, VkRenderPass, RenderPassKeyHash> render_passes;
     std::unordered_map<SamplerKey, VkSampler, SamplerKeyHash> sampler_cache;
@@ -3032,6 +3061,7 @@ struct VulkanD3d9Backend::Impl {
                 if (p != VK_NULL_HANDLE) vk.destroy_desc_pool(h.device, p, nullptr);
             }
             sampler_desc_pools.clear();
+            sampler_pool_cur = 0U;
             sampler_set_cache.clear();
             if (ubo_desc_pool != VK_NULL_HANDLE) {
                 vk.destroy_desc_pool(h.device, ubo_desc_pool, nullptr);
@@ -3180,12 +3210,21 @@ struct VulkanD3d9Backend::Impl {
     void retire_buffer_gpu(BufferObj& b) {
         dyn_sync_shadow(b, false);
         if (b.vk_buf != VK_NULL_HANDLE || b.vk_mem.memory != VK_NULL_HANDLE) retired_bufs.push_back({b.vk_buf, b.vk_mem});
+        retire_pos_stream(b);
         b.vk_buf = VK_NULL_HANDLE;
         b.vk_mem = {};
         for (BufferObj::DynInst& d : b.insts) retired_bufs.push_back({d.buf, d.mem});
         b.insts.clear();
         b.cur = -1;
         retire_flush_if_full();
+    }
+    void retire_pos_stream(BufferObj& b) {
+        if (b.pos_buf != VK_NULL_HANDLE || b.pos_mem.memory != VK_NULL_HANDLE) retired_bufs.push_back({b.pos_buf, b.pos_mem});
+        b.pos_buf = VK_NULL_HANDLE;
+        b.pos_mem = {};
+        b.pos_size = 0;
+        b.pos_decl = 0;
+        b.pos_src_stride = 0;
     }
     // Retires the cached framebuffers that use `view`; the others stay cached.
     void retire_target_framebuffers(VkImageView view) {
@@ -3508,6 +3547,7 @@ struct VulkanD3d9Backend::Impl {
             wait_all_locked();
             sampler_set_cache.clear();
             for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
+            sampler_pool_cur = 0U;
             return;
         }
         wait_all_locked();
@@ -3515,6 +3555,7 @@ struct VulkanD3d9Backend::Impl {
         sampler_set_cache.clear();
         ++draw_cache_gen;
         for (VkDescriptorPool p : sampler_desc_pools) (void)vk.reset_desc_pool(h.device, p, 0U);
+        sampler_pool_cur = 0U;
         destroy_target_framebuffers();
         for (auto& [sid, s] : surfaces) {
             (void)sid;
@@ -5826,7 +5867,10 @@ void main() {
         };
 
         VkDescriptorSet ds = VK_NULL_HANDLE;
-        if (!sampler_desc_pools.empty()) ds = alloc_from_pool(sampler_desc_pools.back());
+        while (ds == VK_NULL_HANDLE && sampler_pool_cur < sampler_desc_pools.size()) {
+            ds = alloc_from_pool(sampler_desc_pools[sampler_pool_cur]);
+            if (ds == VK_NULL_HANDLE) ++sampler_pool_cur;  // full until the next reset
+        }
         if (ds == VK_NULL_HANDLE) {
             constexpr std::uint32_t kSetsPerPool = 256U;
             VkDescriptorPoolSize ps_sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool * sampler_binding_count};
@@ -5838,6 +5882,7 @@ void main() {
             VkDescriptorPool pool = VK_NULL_HANDLE;
             if (vk.create_desc_pool(h.device, &pci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
             sampler_desc_pools.push_back(pool);
+            sampler_pool_cur = sampler_desc_pools.size() - 1U;
             ds = alloc_from_pool(pool);
             if (ds == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         }
@@ -6779,6 +6824,56 @@ void main() {
         (void)record_static_copy(b, false, sbuf, soff, off, n);
     }
 
+    // Packs the position stream of `b` from `shadow` (every byte of the buffer) and records its upload.
+    bool build_pos_stream(BufferObj& b, const PositionStreamLayout& lay, std::uint64_t decl_hash) {
+        retire_pos_stream(b);
+        ++b.pos_builds;
+        const std::size_t verts = b.shadow.size() / lay.src_stride;
+        if (verts == 0U) return false;
+        std::vector<std::uint8_t> packed(verts * lay.stride, 0U);
+        for (std::size_t v = 0; v < verts; ++v) {
+            const std::uint8_t* src = b.shadow.data() + v * lay.src_stride;
+            std::uint8_t* dst = packed.data() + v * lay.stride;
+            for (std::uint32_t r = 0; r < lay.runs; ++r) std::memcpy(dst + lay.run[r].dst, src + lay.run[r].src, lay.run[r].len);
+        }
+        VkBufferCreateInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size = packed.size();
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vk.create_buffer(h.device, &bi, nullptr, &b.pos_buf) != VK_SUCCESS) {
+            b.pos_buf = VK_NULL_HANDLE;
+            return false;
+        }
+        VkMemoryRequirements reqs{};
+        vk.get_buffer_mem_reqs(h.device, b.pos_buf, &reqs);
+        VkBuffer sbuf = VK_NULL_HANDLE;
+        VkDeviceSize soff = 0;
+        if (!alloc.alloc(reqs, false, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, b.pos_mem, &last_error) ||
+            vk.bind_buffer_memory(h.device, b.pos_buf, b.pos_mem.memory, b.pos_mem.offset) != VK_SUCCESS ||
+            !stage_bytes(packed, sbuf, soff)) {
+            retire_pos_stream(b);
+            return false;
+        }
+        const VkCommandBuffer cmd = begin_upload_locked(b.last_used_frame == frame_index);
+        if (cmd == VK_NULL_HANDLE) {
+            retire_pos_stream(b);
+            return false;
+        }
+        VkBufferCopy cpy{soff, 0U, packed.size()};
+        vk.cmd_copy_buffer(cmd, sbuf, b.pos_buf, 1U, &cpy);
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0U, 1U, &mb,
+                                0U, nullptr, 0U, nullptr);
+        b.pos_size = packed.size();
+        b.pos_decl = decl_hash;
+        b.pos_src_stride = lay.src_stride;
+        return true;
+    }
+
     void upload_static_buffer(BufferObj& b) {
         if (!gpu_ready || b.shadow_dropped || b.shadow.empty()) return;
         const bool fresh = (b.vk_buf == VK_NULL_HANDLE);
@@ -6822,8 +6917,11 @@ void main() {
         }
     }
 
+    // `pos`: for stream 0 of a skinned layout, the position stream wanted (`decl_hash` names the
+    // layout); `out_pos` gets its buffer, or VK_NULL_HANDLE when there is none to use.
     bool resolve_buffer_for_draw(std::uint64_t id, VkBuffer& out_buf, VkDeviceSize& out_off, bool& out_index32,
-                                 BufHit* hint = nullptr) {
+                                 BufHit* hint = nullptr, const PositionStreamLayout* pos = nullptr,
+                                 std::uint64_t decl_hash = 0U, VkBuffer* out_pos = nullptr) {
         BufferObj* bp = nullptr;
         if (hint != nullptr && hint->gen == draw_cache_gen && hint->id == id && hint->buf != nullptr) {
             bp = hint->buf;
@@ -6853,8 +6951,18 @@ void main() {
             out_off = 0U;
             return true;
         }
+        if (pos != nullptr && !b.is_index && (b.pos_decl != decl_hash || b.pos_src_stride != pos->src_stride) &&
+            !b.shadow_dropped && b.shadow.size() >= b.size && b.pos_builds < 2U && gpu_ready) {
+            (void)build_pos_stream(b, *pos, decl_hash);  // before the upload frees `shadow`
+        }
         if (b.dirty || b.vk_buf == VK_NULL_HANDLE) upload_static_buffer(b);
         if (b.vk_buf == VK_NULL_HANDLE) return false;
+        if (out_pos != nullptr) {
+            *out_pos = (pos != nullptr && b.pos_buf != VK_NULL_HANDLE && b.pos_decl == decl_hash &&
+                        b.pos_src_stride == pos->src_stride)
+                           ? b.pos_buf
+                           : VK_NULL_HANDLE;
+        }
         b.last_used_frame = frame_index;
         out_buf = b.vk_buf;
         out_off = 0U;
@@ -6966,6 +7074,9 @@ void main() {
 
         std::vector<VkVertexInputAttributeDescription> attrs;
         std::array<bool, 16> used_bindings{};
+        PositionStreamLayout pos_lay{};
+        const bool pos_stream = ((key.stream_present_mask >> kPosStreamBinding) & 1U) != 0U && decl != nullptr &&
+                                position_stream_layout(decl->elems, key.stream_strides[0], pos_lay);
         bool uses_dummy_binding = false;
         for (const d3d9sh::Semantic& in : vs.info.inputs) {
             const D3d9VertexElement* found = nullptr;
@@ -6985,8 +7096,12 @@ void main() {
                 a.binding = found->stream;
                 a.format = map_decl_type(found->type, vertex_fetch(), fix);
                 a.offset = found->offset;
+                if (pos_stream && found->stream == 0U && PositionStreamLayout::packs(found->usage)) {
+                    a.binding = kPosStreamBinding;
+                    a.offset = pos_lay.packed_offset(found->offset);
+                }
                 attrs.push_back(a);
-                used_bindings[found->stream] = true;
+                used_bindings[a.binding] = true;
             } else {
                 VkVertexInputAttributeDescription a{};
                 a.location = in.reg;
@@ -7242,6 +7357,7 @@ void main() {
         std::array<VkDeviceSize, 16> stream_offs{};
         std::uint16_t present_mask = 0;
         std::uint16_t inst_mask = 0;
+        std::uint32_t pos_stream_stride = 0;
         out_instance_count = 1U;
         auto resolve_stream = [&](std::uint32_t s) {
             const D3d9StreamBinding& sb = st.streams[s];
@@ -7249,10 +7365,23 @@ void main() {
             VkBuffer vkb = VK_NULL_HANDLE;
             VkDeviceSize vko = 0;
             bool dummy_i32 = false;
-            if (resolve_buffer_for_draw(sb.buffer, vkb, vko, dummy_i32, s == 0U ? &last_vb0_buf : nullptr)) {
+            const PositionStreamLayout* pos = nullptr;
+            if (s == 0U && decl != nullptr && sb.stride != 0U && (sb.freq & 0xC0000000U) == 0U &&
+                st.streams[kPosStreamBinding].buffer == 0U && sb.offset % sb.stride == 0U) {
+                pos = pos_layout_for(*decl, sb.stride);
+            }
+            VkBuffer pos_buf = VK_NULL_HANDLE;
+            if (resolve_buffer_for_draw(sb.buffer, vkb, vko, dummy_i32, s == 0U ? &last_vb0_buf : nullptr, pos,
+                                        decl != nullptr ? decl->hash : 0U, &pos_buf)) {
                 stream_bufs[s] = vkb;
                 stream_offs[s] = vko + sb.offset;
                 present_mask |= static_cast<std::uint16_t>(1U << s);
+                if (pos_buf != VK_NULL_HANDLE) {
+                    stream_bufs[kPosStreamBinding] = pos_buf;
+                    stream_offs[kPosStreamBinding] = static_cast<VkDeviceSize>(sb.offset / sb.stride) * pos->stride;
+                    present_mask |= static_cast<std::uint16_t>(1U << kPosStreamBinding);
+                    pos_stream_stride = pos->stride;
+                }
             }
             if ((sb.freq & 0x40000000U) != 0U) {  // D3DSTREAMSOURCE_INDEXEDDATA
                 out_instance_count = std::max<std::uint32_t>(1U, sb.freq & 0x3FFFFFFFU);
@@ -7331,6 +7460,7 @@ void main() {
             pkey.ps_hash = ps_hash;
             pkey.decl_hash = decl != nullptr ? decl->hash : 0U;
             for (std::uint32_t s = 0; s < 16U; ++s) pkey.stream_strides[s] = st.streams[s].stride;
+            if (((present_mask >> kPosStreamBinding) & 1U) != 0U) pkey.stream_strides[kPosStreamBinding] = pos_stream_stride;
             pkey.instance_mask = inst_mask;
             pkey.stream_present_mask = present_mask;
             pkey.color_fmt = rp_color_fmt;
@@ -7820,6 +7950,7 @@ void VulkanD3d9Backend::update_buffer(std::uint64_t id, std::uint32_t offset,
     const auto it = impl_->buffers.find(id);
     if (it == impl_->buffers.end() || bytes.empty()) return;
     Impl::BufferObj& b = it->second;
+    if (b.pos_buf != VK_NULL_HANDLE) impl_->retire_pos_stream(b);  // packed from the old bytes
     if (b.shadow_dropped) {  // static, and `vk_buf` already has the other bytes
         impl_->write_static_direct(b, offset, bytes);
         return;
@@ -9008,12 +9139,15 @@ VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept 
     for (const auto& [id, b] : impl_->buffers) {
         (void)id;
         ms.buffer_shadow += b.shadow.capacity();
+        ms.pos_streams += b.pos_size;
+        if (b.pos_buf != VK_NULL_HANDLE) ++ms.pos_stream_buffers;
     }
     // The current slot's ring lives in `stage_ring`; the others are parked in `slots`.
     for (std::size_t i = 0; i < kFramesInFlight; ++i) {
         ms.staging += (i == impl_->cur_slot) ? impl_->stage_ring.cap : impl_->slots[i].stage.cap;
     }
     ms.textures_live = impl_->textures.size();
+    ms.sampler_pools = impl_->sampler_desc_pools.size();
     return ms;
 }
 

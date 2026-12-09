@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 #include <map>
 #include <mutex>
 #include <set>
@@ -113,6 +114,9 @@ public:
         std::atomic<std::uint32_t> created{0};
         std::atomic<std::uint32_t> destroyed{0};
         std::atomic<std::int64_t> destroyed_bytes{0};  // left in destroyed heaps (never freed)
+        // What malloc holds for the game's blocks (`malloc_usable_size`): the blocks with our
+        // header, malloc's size-class rounding and blocks shrunk in place at their old size.
+        std::atomic<std::int64_t> usable_bytes{0};
     };
     static HeapStats& stats() noexcept {
         static HeapStats s;
@@ -128,6 +132,13 @@ public:
         const std::size_t k = heap_slot(heap);
         st.bytes[k].fetch_add(bytes, std::memory_order_relaxed);
         if (blocks != 0) st.blocks[k].fetch_add(blocks, std::memory_order_relaxed);
+    }
+    static std::int64_t usable_size(void* raw) noexcept {
+#if defined(_WIN32)
+        return static_cast<std::int64_t>(_msize(raw));
+#else
+        return static_cast<std::int64_t>(malloc_usable_size(raw));
+#endif
     }
     static void account_big(std::uint64_t size, std::int64_t sign) noexcept {
         if (size >= (1ULL << 20)) {
@@ -147,6 +158,7 @@ public:
         Header h{size, heap ^ kMagic};
         std::memcpy(raw, &h, sizeof(h));
         account(heap, static_cast<std::int64_t>(size), 1);
+        stats().usable_bytes.fetch_add(usable_size(raw), std::memory_order_relaxed);
         account_big(size, 1);
         return reinterpret_cast<std::uintptr_t>(raw) + kHeader;
     }
@@ -163,6 +175,8 @@ public:
         account_big(h.size, -1);
         h.owner = 0;
         std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)), &h, sizeof(h));
+        stats().usable_bytes.fetch_sub(usable_size(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader))),
+                                       std::memory_order_relaxed);
         std::free(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)));
         return true;
     }

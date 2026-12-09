@@ -1032,7 +1032,8 @@ std::string heap_summary_line() {
            std::to_string(st.created.load(std::memory_order_relaxed)) + " heaps made, " +
            std::to_string(st.destroyed.load(std::memory_order_relaxed)) + " destroyed holding " +
            mib(st.destroyed_bytes.load(std::memory_order_relaxed)) + ") in_1MiB+_blocks=" +
-           mib(st.big_bytes.load(std::memory_order_relaxed)) + " | malloc total=" + mib(total) +
+           mib(st.big_bytes.load(std::memory_order_relaxed)) + " held_by_malloc=" +
+           mib(st.usable_bytes.load(std::memory_order_relaxed)) + " | malloc total=" + mib(total) +
            " not_game=" + mib(total - proc - priv - st.destroyed_bytes.load(std::memory_order_relaxed)) +
            " (sounds=" + mib(wse::recomp::shim::FmodSteam::sound_bytes_live().load(std::memory_order_relaxed)) + ")" +
            open_files_part() + driver_part() + " MiB";
@@ -1055,7 +1056,9 @@ void log_memory_line() {
     if (bk) {
         const auto ms = bk->memory_stats();
         line += " | vk=" + mib(ms.vk_in_use) + "/" + mib(ms.vk_reserved) + " img=" + mib(ms.vk_images) +
-                " host=" + mib(ms.vk_host_visible) + " vb_copy=" + mib(ms.buffer_shadow) + " staging=" + mib(ms.staging);
+                " host=" + mib(ms.vk_host_visible) + " vb_copy=" + mib(ms.buffer_shadow) + " staging=" + mib(ms.staging) +
+                " pos_streams=" + mib(ms.pos_streams) + "/" + std::to_string(ms.pos_stream_buffers) +
+                " sampler_pools=" + std::to_string(ms.sampler_pools);
     }
     std::string counts;  // whether the game frees what it loads (WSE2's on-demand textures unload)
     if (bk) counts += " | textures live=" + std::to_string(bk->memory_stats().textures_live);
