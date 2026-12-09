@@ -136,6 +136,11 @@ public:
     [[nodiscard]] const char* backend_name() const noexcept override { return "Android AAudio"; }
 
 private:
+    // Callbacks that found too few frames queued (silence played) and those frames, since the
+    // report last read them (exchange). Counted once audio has been written.
+    static std::atomic<std::uint64_t>& underruns() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
+    static std::atomic<std::uint64_t>& underrun_frames() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
+
     static aaudio_data_callback_result_t data_callback(AAudioStream*, void* user_data,
                                                        void* audio_data, int32_t num_frames) {
         auto* self = static_cast<AAudioDevice*>(user_data);
@@ -163,6 +168,10 @@ private:
         }
         if (to_read < frames) {
             std::memset(out + to_read * 2U, 0, (frames - to_read) * 2U * sizeof(float));
+            if (w != 0U) {
+                underruns().fetch_add(1U, std::memory_order_relaxed);
+                underrun_frames().fetch_add(frames - to_read, std::memory_order_relaxed);
+            }
         }
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }

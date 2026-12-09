@@ -36,6 +36,7 @@
 
 #if defined(__linux__)
 #include <pthread.h>
+#include <sys/resource.h>
 #endif
 
 #include "wse/asset/audio.h"
@@ -86,6 +87,8 @@ inline constexpr std::uint32_t kFmodCallbackTypeEnd = 0U;
 class FmodSteam {
 public:
     // Bytes the created sounds hold (decoded PCM, or a stream's file bytes), for the memory report.
+    // The longest wait between two mixer wakes since the report last read it (exchange).
+    static std::atomic<std::int64_t>& mixer_max_gap_us() noexcept { static std::atomic<std::int64_t> n{0}; return n; }
     static std::atomic<std::int64_t>& sound_bytes_live() noexcept {
         static std::atomic<std::int64_t> n{0};
         return n;
@@ -1091,6 +1094,28 @@ private:
         HapticFn haptic_cb;
         std::uint64_t ch_handle = 0;
 
+        // A stream's decoder is opened here, without `m_`: it copies the file bytes (a long ambience
+        // is up to 15 MB) and reads the headers, and the mixer waits on `m_`.
+        std::unique_ptr<wse::asset::AudioStreamDecoder> pre_stream;
+        {
+            std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+            std::shared_ptr<wse::asset::AudioCodecBackend> codec;
+            std::string name;
+            {
+                const std::lock_guard<std::mutex> lock(m_);
+                const auto sit = sounds_.find(sound_handle);
+                if (sit != sounds_.end() && sit->second && sit->second->is_stream && !sit->second->initial_stream) {
+                    bytes = sit->second->stream_bytes;
+                    name = sit->second->name;
+                    codec = codec_backend_;
+                }
+            }
+            if (bytes) {
+                std::string err;
+                pre_stream = wse::asset::open_audio_stream(*bytes, name, codec.get(), &err);
+            }
+        }
+
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (channels_.empty()) {
@@ -1149,6 +1174,8 @@ private:
             if (snd && snd->is_stream && snd->stream_bytes) {
                 if (snd->initial_stream) {
                     slot->stream = std::move(snd->initial_stream);
+                } else if (pre_stream) {
+                    slot->stream = std::move(pre_stream);
                 } else {
                     std::string err;
                     slot->stream =
@@ -1651,8 +1678,10 @@ private:
         return false;
     }
 
-    // The mixer wakes every 10 ms and keeps 2,048 frames (about 43 ms at 48 kHz) queued, so each
-    // wake tops up about 480 frames with a wide margin before the device runs dry.
+    // The mixer wakes every 10 ms and keeps 4,096 frames (about 85 ms at 48 kHz) queued: FMOD's own
+    // default on Windows (four buffers of 1,024 samples). With 43 ms, a stall of the mixer thread
+    // (the game thread holding `m_`, a page fault into swap, a hot phone) played silence.
+    static constexpr std::size_t kQueuedFrames = 4096U;
     static constexpr std::chrono::milliseconds kWorkerTick{10};
 
     void worker_loop() {
@@ -1660,16 +1689,24 @@ private:
         (void)pthread_setname_np(pthread_self(), "wse-audio");
         // all the game's cores, not its creator's (a thread pinned to the fast ones)
         (void)cpu::pin_thread(0, cpu::game_mask());
+        // Android's audio priority (ANDROID_PRIORITY_AUDIO): the mixer's few ms of work run before
+        // the game's threads. Refused off Android; the mixer then runs at normal priority.
+        (void)setpriority(PRIO_PROCESS, 0, -16);
 #endif
         std::unique_lock<std::mutex> lock(m_);
         auto last_tick = std::chrono::steady_clock::now();
         while (!stop_worker_) {
             const auto now = std::chrono::steady_clock::now();
-            std::size_t pumped = pump_chunked(lock, 2048U, 512U);
+            const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick).count();
+            auto& max_gap = mixer_max_gap_us();
+            for (std::int64_t seen = max_gap.load(std::memory_order_relaxed);
+                 gap > seen && !max_gap.compare_exchange_weak(seen, gap, std::memory_order_relaxed);) {
+            }
+            std::size_t pumped = pump_chunked(lock, kQueuedFrames, 512U);
             // A failed reopen (no audio route yet) is retried every 500 ms, not every tick.
             if (recover_wanted_ && !stop_worker_ && !app_paused_ && now >= next_recover_at_) {
                 if (recover_device(lock)) {
-                    pumped += pump_chunked(lock, 2048U, 512U);
+                    pumped += pump_chunked(lock, kQueuedFrames, 512U);
                 } else {
                     next_recover_at_ = now + std::chrono::milliseconds{500};
                 }

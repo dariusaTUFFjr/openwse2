@@ -1073,6 +1073,11 @@ void log_memory_line() {
         const std::string sm = wse::platform::android_mem::smaps_summary_line();
         if (!sm.empty()) report(sm + " MiB\n");
         report(heap_summary_line() + "\n");
+        const std::uint64_t ur = wse::platform::AAudioDevice::underruns().exchange(0U);
+        const std::uint64_t ur_frames = wse::platform::AAudioDevice::underrun_frames().exchange(0U);
+        const std::int64_t gap_us = wse::recomp::shim::FmodSteam::mixer_max_gap_us().exchange(0);
+        report("audio: underruns=" + std::to_string(ur) + " silent_ms=" + std::to_string(ur_frames / 48U) +
+               " mixer_max_gap_ms=" + std::to_string(gap_us / 1000) + " (last 30 s)\n");
     }
     log_threads_line();
     log_d3d_top_line();
