@@ -1366,7 +1366,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (!savedTree.isNullOrEmpty()) {
             val uri = Uri.parse(savedTree)
             val quickName = quickTreeDisplayName(uri)
-            startScan(uri, quickName, isNewFolderPick = false)
+            startScan(uri, quickName, isNewFolderPick = false, useSaved = true)
         }
     }
 
@@ -1547,7 +1547,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startScan(uri: Uri, initialDisplayName: String, isNewFolderPick: Boolean) {
+    // The folder index the game saves at launch; the menu's scan reads and refreshes it too.
+    private fun safIndexPath(): String = File(app.filesDir, "recomp/r4/saf_index.bin").path
+
+    // useSaved: list the modules from the saved folder index (the menu opens at once), then walk
+    // the folder in the background and show the result only if it differs. A folder pick and
+    // Rescan walk the folder straight away.
+    private fun startScan(uri: Uri, initialDisplayName: String, isNewFolderPick: Boolean, useSaved: Boolean = false) {
         val currentlyScanning = _scanState.value.inProgress
         if (!currentlyScanning) {
             val prevFolder = _installFolder.value
@@ -1581,7 +1587,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             try {
                 displayName = resolveTreeDisplayName(uri)
                 val bridge = WseSafBridge(app, uri)
-                rawJson = bridge.nativeScanTree()
+                rawJson = bridge.nativeScanTree(safIndexPath(), useSaved && !isNewFolderPick)
             } catch (t: Throwable) {
                 val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
                 mainHandler.post {
@@ -1597,8 +1603,37 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     return@post
                 }
                 completeScan(gen, uri, displayName, rawJson)
+                if (rawJson.contains("\"saved\":true")) checkSavedScanLater(gen, uri, displayName, rawJson)
             }
         }
+    }
+
+    // The modules came from the saved folder index: walk the folder now and apply the result only
+    // when the modules or languages differ, so the menu does not redraw for nothing.
+    private fun checkSavedScanLater(gen: Long, uri: Uri, displayName: String, savedJson: String) {
+        executor.execute {
+            if (gen != scanGeneration.get()) return@execute
+            val fresh = try {
+                WseSafBridge(app, uri).nativeScanTree(safIndexPath(), false)
+            } catch (_: Throwable) {
+                return@execute
+            }
+            if (!scanListsDiffer(savedJson, fresh)) return@execute
+            mainHandler.post {
+                if (isCleared.get() || gen != scanGeneration.get() || _scanState.value.inProgress) return@post
+                completeScan(gen, uri, displayName, fresh)
+            }
+        }
+    }
+
+    private fun scanListsDiffer(a: String, b: String): Boolean = try {
+        val ja = JSONObject(a.trim())
+        val jb = JSONObject(b.trim())
+        jb.optBoolean("ok", false) &&
+            (ja.optJSONArray("modules")?.toString() != jb.optJSONArray("modules")?.toString() ||
+                ja.optJSONArray("languages")?.toString() != jb.optJSONArray("languages")?.toString())
+    } catch (_: Exception) {
+        false
     }
 
     private fun completeScan(gen: Long, uri: Uri, displayName: String, rawJson: String) {

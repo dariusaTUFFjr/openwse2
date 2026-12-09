@@ -126,6 +126,52 @@ struct PositionStreamLayout {
     return out.stride < src_stride;
 }
 
+// One copy into the position stream: `size` bytes from `src` in the packed bytes to `dst` in it.
+struct PositionStreamCopy {
+    std::size_t src = 0;
+    std::size_t dst = 0;
+    std::size_t size = 0;
+};
+
+// The game wrote `bytes` at byte `off` of a buffer whose position stream holds `verts` vertices:
+// fills `packed` with the packed bytes of the vertices the write touches and `copies` with where
+// they go. A vertex the write covers whole is copied whole; one it covers in part gets only the
+// packed bytes inside the write, so the rest of it keeps what it had.
+inline void position_stream_write(const PositionStreamLayout& lay, std::size_t verts, std::size_t off,
+                                  std::span<const std::uint8_t> bytes, std::vector<std::uint8_t>& packed,
+                                  std::vector<PositionStreamCopy>& copies) {
+    packed.clear();
+    copies.clear();
+    const std::size_t S = lay.src_stride;
+    const std::size_t P = lay.stride;
+    if (S == 0U || P == 0U || bytes.empty()) return;
+    const std::size_t end = off + bytes.size();
+    const std::size_t v0 = off / S;
+    const std::size_t v1 = std::min(verts, (end + S - 1U) / S);
+    if (v0 >= v1) return;
+    packed.assign((v1 - v0) * P, 0U);  // packed vertex v at (v - v0) * P
+    auto add = [&](std::size_t dst, std::size_t n) {
+        if (!copies.empty() && copies.back().dst + copies.back().size == dst) {
+            copies.back().size += n;
+        } else {
+            copies.push_back({dst - v0 * P, dst, n});
+        }
+    };
+    for (std::size_t v = v0; v < v1; ++v) {
+        const bool whole = v * S >= off && (v + 1U) * S <= end;
+        for (std::uint32_t r = 0; r < lay.runs; ++r) {
+            const std::size_t src_lo = v * S + lay.run[r].src;
+            const std::size_t lo = std::max(src_lo, off);
+            const std::size_t hi = std::min(src_lo + lay.run[r].len, end);
+            if (lo >= hi) continue;
+            const std::size_t dst = v * P + lay.run[r].dst + (lo - src_lo);
+            std::memcpy(packed.data() + (dst - v0 * P), bytes.data() + (lo - off), hi - lo);
+            if (!whole) add(dst, hi - lo);
+        }
+        if (whole) add(v * P, P);
+    }
+}
+
 struct D3d9SamplerState {
     std::uint32_t address_u = 1;       // D3DTADDRESS_WRAP
     std::uint32_t address_v = 1;       // D3DTADDRESS_WRAP

@@ -1682,6 +1682,10 @@ private:
     // default on Windows (four buffers of 1,024 samples). With 43 ms, a stall of the mixer thread
     // (the game thread holding `m_`, a page fault into swap, a hot phone) played silence.
     static constexpr std::size_t kQueuedFrames = 4096U;
+    // A stall longer than the queue (a 2 s freeze with the game in swap played 85 ms of silence,
+    // 2026-12-09) makes the mixer keep more queued for the rest of the session, up to 170 ms.
+    static constexpr std::size_t kMaxQueuedFrames = 8192U;
+    std::size_t queued_target_ = kQueuedFrames;
     static constexpr std::chrono::milliseconds kWorkerTick{10};
 
     void worker_loop() {
@@ -1702,11 +1706,17 @@ private:
             for (std::int64_t seen = max_gap.load(std::memory_order_relaxed);
                  gap > seen && !max_gap.compare_exchange_weak(seen, gap, std::memory_order_relaxed);) {
             }
-            std::size_t pumped = pump_chunked(lock, kQueuedFrames, 512U);
+            const auto gap_frames = static_cast<std::size_t>(
+                (static_cast<std::uint64_t>(std::max<std::int64_t>(0, gap)) * output_sample_rate_) / 1000000ULL);
+            const bool playing = !app_paused_ && audio_device_ != nullptr && audio_device_->is_open();
+            if (playing && gap_frames + 512U > queued_target_ && queued_target_ < kMaxQueuedFrames) {
+                queued_target_ = std::min(kMaxQueuedFrames, (gap_frames + 1024U + 1023U) & ~std::size_t{1023U});
+            }
+            std::size_t pumped = pump_chunked(lock, queued_target_, 512U);
             // A failed reopen (no audio route yet) is retried every 500 ms, not every tick.
             if (recover_wanted_ && !stop_worker_ && !app_paused_ && now >= next_recover_at_) {
                 if (recover_device(lock)) {
-                    pumped += pump_chunked(lock, kQueuedFrames, 512U);
+                    pumped += pump_chunked(lock, queued_target_, 512U);
                 } else {
                     next_recover_at_ = now + std::chrono::milliseconds{500};
                 }

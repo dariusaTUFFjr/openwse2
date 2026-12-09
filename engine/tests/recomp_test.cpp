@@ -6431,6 +6431,37 @@ void test_d3d9_backend_and_preshader() {
         const std::vector<D3d9VertexElement> past_end{{0, 0, 2, 0, 0, 0}, {0, 12, 3, 0, 1, 0}, {0, 28, 2, 0, 3, 0}};
         expect(!wse::recomp::position_stream_layout(past_end, 32U, lay),
                "position stream: an element past the stride keeps one stream");
+
+        // A write into the buffer, applied to the packed copy, gives what packing the whole new
+        // buffer gives: whole vertices, and partial ones at both ends of the write.
+        const bool lay_ok = wse::recomp::position_stream_layout(skin, 92U, lay);
+        constexpr std::size_t kVerts = 5U;
+        std::vector<std::uint8_t> src(kVerts * 92U);
+        for (std::size_t i = 0; i < src.size(); ++i) src[i] = static_cast<std::uint8_t>(i % 251U);
+        auto pack_all = [&](const std::vector<std::uint8_t>& from) {
+            std::vector<std::uint8_t> out(kVerts * lay.stride, 0U);
+            for (std::size_t v = 0; v < kVerts; ++v) {
+                for (std::uint32_t r = 0; r < lay.runs; ++r) {
+                    std::memcpy(out.data() + v * lay.stride + lay.run[r].dst, from.data() + v * 92U + lay.run[r].src,
+                                lay.run[r].len);
+                }
+            }
+            return out;
+        };
+        bool writes_ok = lay_ok;
+        const std::array<std::pair<std::size_t, std::size_t>, 4> writes{{{0U, kVerts * 92U}, {100U, 92U}, {5U, 3U}, {180U, 200U}}};
+        for (const auto& [off, n] : writes) {
+            std::vector<std::uint8_t> pos = pack_all(src);
+            std::vector<std::uint8_t> next = src;
+            for (std::size_t i = 0; i < n; ++i) next[off + i] = static_cast<std::uint8_t>(next[off + i] ^ 0x5AU);
+            std::vector<std::uint8_t> packed;
+            std::vector<wse::recomp::PositionStreamCopy> copies;
+            wse::recomp::position_stream_write(lay, kVerts, off, std::span<const std::uint8_t>(next.data() + off, n),
+                                               packed, copies);
+            for (const auto& c : copies) std::memcpy(pos.data() + c.dst, packed.data() + c.src, c.size);
+            writes_ok = writes_ok && !copies.empty() && pos == pack_all(next);
+        }
+        expect(writes_ok, "position stream: a write keeps the packed copy equal to packing the new bytes");
     }
 
     // A relative constant access uploads only the registers the CTAB lists (bones c0..c95, a

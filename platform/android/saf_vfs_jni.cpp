@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -411,6 +413,27 @@ private:
 constexpr const char* kFolderUnreadable =
     "Android couldn't read your Warband folder. Tap Rescan. If that doesn't help, restart your phone.";
 
+// The folder index the game saves at launch (`r4_jni.cpp`, work/r4/saf_index.bin), shared with the
+// launcher's scan: whichever walked the folder last keeps it fresh for the other.
+std::string read_index_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+void write_index_file(const std::string& path, const std::string& bytes) {
+    if (path.empty() || bytes.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!out) return;
+    }
+    std::filesystem::rename(tmp, path, ec);
+}
+
 // Attaches `session` to the cached `SafVfs` for its tree URI, rebuilding the index on a miss.
 // Caller must hold `cache.mutex`.
 [[nodiscard]] bool ensure_cached_tree_vfs(SafCacheState& cache,
@@ -457,7 +480,12 @@ constexpr const char* kFolderUnreadable =
 extern "C" {
 
 JNIEXPORT jstring JNICALL
-Java_org_wse2_android_WseSafBridge_nativeScanTree(JNIEnv* env, jobject thiz) {
+Java_org_wse2_android_WseSafBridge_nativeScanTree(JNIEnv* env, jobject thiz, jstring jindex_path,
+                                                  jboolean use_saved) {
+    // use_saved: answer from the saved folder index when it is for this folder (the menu opens at
+    // once; the launcher then scans again with use_saved false, in the background). Otherwise walk
+    // the folder and save the index.
+    const std::string index_path = jindex_path != nullptr ? jstring_to_utf8(env, jindex_path) : std::string{};
     SafCacheState& cache = get_saf_cache();
     std::lock_guard<std::mutex> lock(cache.mutex);
 
@@ -475,7 +503,12 @@ Java_org_wse2_android_WseSafBridge_nativeScanTree(JNIEnv* env, jobject thiz) {
 
     wse::platform::SteadyClock clock;
     const std::int64_t t0 = clock.ticks();
-    const bool indexed = cache.vfs->rebuild_index();
+    bool from_saved = false;
+    if (use_saved == JNI_TRUE && !index_path.empty()) {
+        from_saved = cache.vfs->load_index(read_index_file(index_path));
+    }
+    const bool indexed = from_saved || cache.vfs->rebuild_index();
+    if (indexed && !from_saved) write_index_file(index_path, cache.vfs->save_index());
     const std::int64_t t1 = clock.ticks();
     const std::int64_t index_ms = ((t1 - t0) * 1000) / wse::platform::kTicksPerSecond;
 
@@ -488,7 +521,7 @@ Java_org_wse2_android_WseSafBridge_nativeScanTree(JNIEnv* env, jobject thiz) {
     const std::vector<std::string> languages =
         wse::platform::list_warband_languages(*cache.vfs, "");
 
-    std::string json = "{\"ok\":true,\"index_ms\":";
+    std::string json = from_saved ? "{\"ok\":true,\"saved\":true,\"index_ms\":" : "{\"ok\":true,\"index_ms\":";
     json.append(std::to_string(index_ms));
     json.append(",\"files\":");
     json.append(std::to_string(cache.vfs->index_file_count()));

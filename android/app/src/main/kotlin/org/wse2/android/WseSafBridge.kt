@@ -177,7 +177,9 @@ class WseSafBridge(
         }
     }
 
-    external fun nativeScanTree(): String
+    // indexPath: the folder index the game saves at launch (files/recomp/r4/saf_index.bin).
+    // useSaved: answer from it when it is for this folder, without walking the folder.
+    external fun nativeScanTree(indexPath: String, useSaved: Boolean): String
     // Keeps this bridge (JNI global reference) for the game thread's module shell
     // (platform/android/saf_game_tree.h); `WseActivity` calls it before SDL starts.
     external fun nativeRegisterGameTree()

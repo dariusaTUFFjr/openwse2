@@ -1369,6 +1369,7 @@ struct VulkanD3d9Backend::Impl {
         std::uint64_t pos_decl = 0;
         std::uint32_t pos_src_stride = 0;
         std::uint32_t pos_builds = 0;
+        PositionStreamLayout pos_lay{};  // the layout `pos_buf` was packed with
         std::uint64_t last_used_frame = 0;  // the frame whose draws last read `vk_buf`
         // Dynamic buffers: persistent host-visible copies, renamed like a D3D9 driver does. A
         // NOOVERWRITE lock writes the current copy in place; a DISCARD (or a plain lock of a copy
@@ -6871,7 +6872,49 @@ void main() {
         b.pos_size = packed.size();
         b.pos_decl = decl_hash;
         b.pos_src_stride = lay.src_stride;
+        b.pos_lay = lay;
         return true;
+    }
+
+    // The game wrote `bytes` at `off` of a buffer with a position stream: the same bytes, packed,
+    // go into `pos_buf`. A vertex the write covers whole is copied whole; one it covers in part
+    // gets only the packed bytes inside the write, the rest of it keeps what it had.
+    void write_pos_stream(BufferObj& b, std::size_t off, std::span<const std::uint8_t> bytes) {
+        const std::size_t verts = static_cast<std::size_t>(b.pos_size) / std::max<std::uint32_t>(1U, b.pos_lay.stride);
+        if (off + bytes.size() > verts * b.pos_lay.src_stride) {  // the buffer grew past the packed copy
+            retire_pos_stream(b);
+            return;
+        }
+        std::vector<std::uint8_t> packed;
+        std::vector<PositionStreamCopy> copies;
+        position_stream_write(b.pos_lay, verts, off, bytes, packed, copies);
+        std::vector<VkBufferCopy> regions;
+        regions.reserve(copies.size());
+        for (const PositionStreamCopy& c : copies) regions.push_back({c.src, c.dst, c.size});
+        if (regions.empty()) return;
+        VkBuffer sbuf = VK_NULL_HANDLE;
+        VkDeviceSize soff = 0;
+        if (!stage_bytes(packed, sbuf, soff)) {
+            retire_pos_stream(b);  // could not keep it in step: the draws use the original layout
+            return;
+        }
+        const VkCommandBuffer cmd = begin_upload_locked(b.last_used_frame == frame_index);
+        if (cmd == VK_NULL_HANDLE) {
+            retire_pos_stream(b);
+            return;
+        }
+        for (VkBufferCopy& c : regions) c.srcOffset += soff;
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = 0U;  // queued draws may still read the old bytes
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
+                                0U, nullptr, 0U, nullptr);
+        vk.cmd_copy_buffer(cmd, sbuf, b.pos_buf, static_cast<std::uint32_t>(regions.size()), regions.data());
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0U, 1U, &mb,
+                                0U, nullptr, 0U, nullptr);
     }
 
     void upload_static_buffer(BufferObj& b) {
@@ -7950,7 +7993,7 @@ void VulkanD3d9Backend::update_buffer(std::uint64_t id, std::uint32_t offset,
     const auto it = impl_->buffers.find(id);
     if (it == impl_->buffers.end() || bytes.empty()) return;
     Impl::BufferObj& b = it->second;
-    if (b.pos_buf != VK_NULL_HANDLE) impl_->retire_pos_stream(b);  // packed from the old bytes
+    if (b.pos_buf != VK_NULL_HANDLE) impl_->write_pos_stream(b, offset, bytes);  // keep it in step
     if (b.shadow_dropped) {  // static, and `vk_buf` already has the other bytes
         impl_->write_static_direct(b, offset, bytes);
         return;
