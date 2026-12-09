@@ -393,6 +393,15 @@ public:
         (void)size;
         (void)lock_flags;
     }
+    // Every byte of static buffer `id` as the GPU will draw it (waits for the GPU when only the
+    // GPU has them). Lets the shim free its copy of a buffer the game no longer locks and refill
+    // it when the game locks it again. False when the backend cannot (the default).
+    virtual bool read_buffer(std::uint64_t id, std::vector<std::uint8_t>& out) {
+        (void)id;
+        (void)out;
+        return false;
+    }
+    [[nodiscard]] virtual bool can_read_buffers() const noexcept { return false; }
     virtual void destroy_buffer(std::uint64_t id) = 0;
 
     // kind: 0 = 2D texture, 1 = Cube texture, 2 = Volume texture.

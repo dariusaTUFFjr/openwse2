@@ -1065,6 +1065,8 @@ void log_memory_line() {
     if (const auto* shim = g_d3d9_shim.load(std::memory_order_acquire)) {
         const auto mb = shim->cpu_memory_bytes();
         line += " | shim_vb=" + mib(mb.buffers) + " shim_tex=" + mib(mb.textures) + " shim_other=" + mib(mb.other);
+        line += " vb_refills=" + std::to_string(shim->buffer_refills()) + "/" +
+                std::to_string(shim->buffer_refill_failures()) + " (failed)";
         counts += " released=" + std::to_string(shim->freed());
     }
     report(line + " MiB" + counts + "\n");

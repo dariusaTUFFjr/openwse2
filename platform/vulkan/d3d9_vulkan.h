@@ -103,6 +103,8 @@ public:
                               std::span<const std::uint8_t> bytes, std::uint32_t row_pitch) override;
     void upload_texture_dds(std::uint64_t id, std::span<const std::uint8_t> dds_bytes) override;
     void generate_mipmaps(std::uint64_t id) override;
+    bool read_buffer(std::uint64_t id, std::vector<std::uint8_t>& out) override;
+    [[nodiscard]] bool can_read_buffers() const noexcept override { return true; }
     bool read_surface(std::uint64_t id, std::vector<std::uint8_t>& texels, std::uint32_t& width,
                       std::uint32_t& height) override;
     void destroy_texture(std::uint64_t id) override;

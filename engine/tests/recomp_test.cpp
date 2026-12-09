@@ -7192,6 +7192,15 @@ void test_d3d9_backend_and_preshader() {
                 void unlock_buffer(std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t) override {
                     ++unlock_calls;
                 }
+                int read_calls = 0;
+                bool read_buffer(std::uint64_t id, std::vector<std::uint8_t>& out) override {
+                    ++read_calls;
+                    const auto it = bufs.find(id);
+                    if (it == bufs.end()) return false;
+                    out = it->second;
+                    return true;
+                }
+                [[nodiscard]] bool can_read_buffers() const noexcept override { return true; }
             };
             DirectMock dm;
             d3d.backend = &dm;
@@ -7240,7 +7249,20 @@ void test_d3d9_backend_and_preshader() {
             (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
             const bool nested_ok = nested_waits && dm.update_calls == upd_before + 1 &&
                                    dm.bufs[svb][0] == 0x11 && dm.bufs[svb][32] == 0x22;
+            // 5. A static buffer not locked for 300 frames loses the shim's copy; the next Lock reads
+            //    its bytes back from the backend, so the game sees what it wrote. Dynamic ones stay.
+            const std::uint64_t vb_before = d3d.cpu_memory_bytes().buffers;
+            for (int f = 0; f < 400; ++f) (void)com(s, dev, comi::kIDirect3DDevice9, "Present", {0, 0, 0, 0});
+            const std::uint64_t vb_after = d3d.cpu_memory_bytes().buffers;
+            p = 0;
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 0, va(&p), 0x10});
+            const auto* back = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p));
+            const bool refill_ok = p != 0 && back[0] == 0x11 && back[32] == 0x22 && dm.read_calls == 1 &&
+                                   d3d.buffer_refills() == 1 && d3d.buffer_refill_failures() == 0;
+            (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            const bool dropped_ok = vb_after + 64U <= vb_before;
             d3d.backend = &live_mock;
+            expect(dropped_ok && refill_ok, "shim::D3d9: frees cold static buffer copies and reads them back on Lock");
             expect(direct_ok && fallback_ok && cap_ok,
                    "shim::D3d9: direct-maps dynamic locks, preserves READONLY/stray Unlock, falls back for static/capture");
             expect(nested_ok, "shim::D3d9: nested buffer Locks send both ranges once, on the last Unlock");

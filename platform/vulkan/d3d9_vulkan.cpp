@@ -1362,7 +1362,8 @@ struct VulkanD3d9Backend::Impl {
         VkDeviceSize vk_size = 0;
         // Static vertex buffers: the packed position stream (`PositionStreamLayout`) for the layout
         // `pos_decl` with stride `pos_src_stride`, built from `shadow` at the first draw. A later
-        // write to the buffer retires it; it is built again only while `shadow` has every byte.
+        // write is packed into it too (`write_pos_stream`); one past its end retires it, and it is
+        // built again only while `shadow` has every byte.
         VkBuffer pos_buf = VK_NULL_HANDLE;
         MemAlloc pos_mem{};
         VkDeviceSize pos_size = 0;
@@ -6924,7 +6925,7 @@ void main() {
             VkBufferCreateInfo bi{};
             bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             bi.size = std::max<std::size_t>(b.shadow.size(), 16U);
-            bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |  // SRC: `read_buffer`
                        (b.is_index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
             bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             if (vk.create_buffer(h.device, &bi, nullptr, &b.vk_buf) != VK_SUCCESS) return;
@@ -8506,6 +8507,43 @@ void VulkanD3d9Backend::destroy_texture(std::uint64_t id) {
 // WSE2 renders its sky into cube faces and reads them back (GetRenderTargetData) to light the
 // scene and fill its reflection cube; without the texels it logged "SKY CUBE probe ... too dark
 // to read" and metal (helmets) reflected black.
+bool VulkanD3d9Backend::read_buffer(std::uint64_t id, std::vector<std::uint8_t>& out) {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    const auto it = impl_->buffers.find(id);
+    if (it == impl_->buffers.end() || it->second.dynamic) return false;
+    Impl::BufferObj& b = it->second;
+    if (!b.shadow_dropped) {  // every byte is still here (not uploaded yet, or kept)
+        out.assign(b.shadow.begin(), b.shadow.end());
+        out.resize(b.size, 0U);
+        return true;
+    }
+    if (!impl_->gpu_ready || b.vk_buf == VK_NULL_HANDLE || b.size == 0U) return false;
+    const VkDeviceSize bytes = std::min<VkDeviceSize>(b.size, b.vk_size);
+    if (!impl_->ensure_readback(bytes, &impl_->last_error)) return false;
+    impl_->flush_pending_draw();
+    const VkCommandBuffer cmd = impl_->begin_upload_locked(true);  // after the copies that filled it
+    if (cmd == VK_NULL_HANDLE) return false;
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
+                                   0U, nullptr, 0U, nullptr);
+    const VkBufferCopy cpy{0U, 0U, bytes};
+    impl_->vk.cmd_copy_buffer(cmd, b.vk_buf, impl_->readback_buf, 1U, &cpy);
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    impl_->vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0U, 1U, &mb, 0U,
+                                   nullptr, 0U, nullptr);
+    if (!impl_->submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, true)) return false;
+    impl_->alloc.invalidate(impl_->readback_mem, 0U, bytes);
+    const auto* src = static_cast<const std::uint8_t*>(impl_->readback_mem.mapped);
+    if (src == nullptr) return false;
+    out.assign(src, src + static_cast<std::size_t>(bytes));
+    out.resize(b.size, 0U);
+    return true;
+}
+
 bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>& texels, std::uint32_t& width,
                                      std::uint32_t& height) {
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);

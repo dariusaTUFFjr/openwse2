@@ -217,6 +217,12 @@ public:
     RecompInputHub* input_hub = nullptr;
 
     [[nodiscard]] std::uint64_t frames() const noexcept { return frames_; }
+    // Locks of static buffers whose copy had been dropped (each read back from the GPU), and
+    // those the backend could not read back (filled with zeros).
+    [[nodiscard]] std::uint64_t buffer_refills() const noexcept { return buffer_refills_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t buffer_refill_failures() const noexcept {
+        return buffer_refill_failures_.load(std::memory_order_relaxed);
+    }
     // The current value of a parsed effect's parameter (the R5 device uploads these; tests read
     // them). Empty for an unknown effect or parameter, or an opaque effect.
     [[nodiscard]] std::vector<std::uint8_t> effect_value(std::uint64_t effect, const std::string& name) {
@@ -457,6 +463,8 @@ private:
         bool lock_direct = false;  // true when Lock handed out a backend-mapped GPU pointer directly
         std::uint32_t lock_depth = 0;  // outstanding VB/IB Lock calls (Unlock finishes at 0)
         bool cpu_stale = false;        // direct-mapped writes went to the GPU copy, not `memory`
+        bool cpu_dropped = false;      // a static buffer's `memory` was freed (`drop_cold_buffer_copies`)
+        std::uint64_t unlock_frame = 0;  // a static buffer: the frame of its last Unlock
         DeviceState* dev_state = nullptr;  // direct pointer to owning DeviceState (avoids map lookup on hot COM calls)
         std::shared_ptr<EffectState> fx;  // an effect read from a compiled fx_2_0 file
     };
@@ -991,6 +999,38 @@ private:
         p->children[index] = s;
         return s;
     }
+    // Static vertex/index buffers the game has not locked for `kColdBufferFrames`: the shim's copy
+    // of their bytes is freed (the backend has them; a later Lock reads them back). They were
+    // 160-225 MB of a battle, written once at load and then only swapped out (2026-12-09).
+    static constexpr std::uint64_t kColdBufferFrames = 300U;
+    void drop_cold_buffer_copies() {
+        if (backend == nullptr || on_call || !backend->can_read_buffers()) return;
+        const std::lock_guard<std::mutex> lock(m_);
+        for (auto& [addr, op] : objs_) {
+            (void)addr;
+            Obj& o = *op;
+            if ((o.kind != Kind::vbuffer && o.kind != Kind::ibuffer) || (o.desc.usage & 0x200U) != 0U ||
+                o.locked || o.cpu_dropped || o.memory.empty() || o.memory[0].capacity() == 0U ||
+                frames_ - o.unlock_frame < kColdBufferFrames) {
+                continue;
+            }
+            std::vector<std::uint8_t>().swap(o.memory[0]);
+            o.cpu_dropped = true;
+        }
+    }
+    // A Lock of a buffer whose copy was dropped: its bytes back from the backend (zeros if it
+    // cannot, counted, so the report shows it).
+    void refill_buffer_copy(Obj& o, std::uint64_t self, std::vector<std::uint8_t>& mem) {
+        o.cpu_dropped = false;
+        buffer_refills_.fetch_add(1U, std::memory_order_relaxed);
+        std::vector<std::uint8_t> got;
+        if (backend != nullptr && backend->read_buffer(self, got)) {
+            std::memcpy(mem.data(), got.data(), std::min(mem.size(), got.size()));
+        } else {
+            buffer_refill_failures_.fetch_add(1U, std::memory_order_relaxed);
+        }
+    }
+
     // Memory entry `i` of `o`, allocated on first use (a texture's levels cost memory only once locked).
     std::vector<std::uint8_t>* bytes(Obj& o, std::size_t i) {
         const std::lock_guard<std::mutex> lock(m_);
@@ -1527,6 +1567,7 @@ private:
     void build_vtables();
 
     void handle_present() {
+        if ((frames_ & 63U) == 0U) drop_cold_buffer_copies();
         ++frames_;
         {
             const std::lock_guard<std::mutex> lock(m_);
@@ -1666,6 +1707,7 @@ private:
     static constexpr std::size_t kSeenFastSlots = 512;
     std::array<std::atomic<std::uintptr_t>, kSeenFastSlots> seen_fast_{};
     std::uint64_t frames_ = 0;
+    std::atomic<std::uint64_t> buffer_refills_{0}, buffer_refill_failures_{0};
     std::uint64_t next_handle_ = 0x7E000000;
     std::uint64_t next_effect_shader_ = 0xE000000000000000ULL;
     // DrawPrimitiveUP / DrawIndexedPrimitiveUP: the backend buffers their vertices and indices are
@@ -2578,6 +2620,7 @@ inline void D3d9::build_vtables() {
                 if ((o.lock_flags & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
             }
         } else if (backend != nullptr && !readonly) {
+            o.unlock_frame = frames_;
             if (std::vector<std::uint8_t>* mem = bytes(o, 0); mem != nullptr && !mem->empty()) {
                 // The locked range only (a DISCARD no longer sends the whole buffer:
                 // the game rewrites a small part of a 2.5 MB buffer per lock).
@@ -2650,6 +2693,8 @@ inline void D3d9::build_vtables() {
                  }
                  std::vector<std::uint8_t>* mem = bytes(o, 0);
                  if (mem == nullptr || (off >= mem->size() && !mem->empty())) return ret(s, kD3dErrInvalidCall);
+                 if (o.cpu_dropped) refill_buffer_copy(o, self, *mem);
+                 o.unlock_frame = frames_;
                  // Earlier direct-mapped writes live only in the GPU copy: refresh ours from it.
                  if (o.cpu_stale && backend != nullptr && !mem->empty()) {
                      if (const void* gpu = backend->lock_buffer(self, 0U, 0U, 0x10U); gpu != nullptr) {

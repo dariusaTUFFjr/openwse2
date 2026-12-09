@@ -1095,10 +1095,13 @@ private:
         std::uint64_t ch_handle = 0;
 
         // A stream's decoder is opened here, without `m_`: it copies the file bytes (a long ambience
-        // is up to 15 MB) and reads the headers, and the mixer waits on `m_`.
+        // is up to 15 MB) and reads the headers, and the mixer waits on `m_`. A decoded sound's pages
+        // are touched here too: one played rarely is often in swap (2.6 GB of it in a battle), and
+        // the fault then stalls this thread, not the mixer's.
         std::unique_ptr<wse::asset::AudioStreamDecoder> pre_stream;
         {
             std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+            std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
             std::shared_ptr<wse::asset::AudioCodecBackend> codec;
             std::string name;
             {
@@ -1108,7 +1111,17 @@ private:
                     bytes = sit->second->stream_bytes;
                     name = sit->second->name;
                     codec = codec_backend_;
+                } else if (sit != sounds_.end() && sit->second) {
+                    pcm = sit->second->pcm;
                 }
+            }
+            if (pcm) {
+                const std::vector<std::int16_t>& v = pcm->samples;
+                std::int32_t sum = 0;
+                for (std::size_t i = 0; i < v.size(); i += 2048U) sum += v[i];  // one read per 4 KiB page
+                if (!v.empty()) sum += v.back();
+                static std::atomic<std::int32_t> sink{0};
+                sink.store(sum, std::memory_order_relaxed);  // keeps the reads
             }
             if (bytes) {
                 std::string err;
