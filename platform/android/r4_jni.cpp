@@ -1078,8 +1078,17 @@ void log_memory_line() {
         const std::uint64_t ur = wse::platform::AAudioDevice::underruns().exchange(0U);
         const std::uint64_t ur_frames = wse::platform::AAudioDevice::underrun_frames().exchange(0U);
         const std::int64_t gap_us = wse::recomp::shim::FmodSteam::mixer_max_gap_us().exchange(0);
+        auto& ls = wse::recomp::shim::FmodSteam::load_stats();
+        const std::uint64_t creates = ls.creates.exchange(0U);
+        const std::uint64_t create_ms = ls.create_ns.exchange(0U) / 1000000U;
+        const std::uint64_t pdec = ls.play_decodes.exchange(0U);
+        const std::uint64_t pdec_ms = ls.play_decode_ns.exchange(0U) / 1000000U;
+        const std::uint64_t pdec_max_ms = ls.play_decode_max_ns.exchange(0U) / 1000000U;
         report("audio: underruns=" + std::to_string(ur) + " silent_ms=" + std::to_string(ur_frames / 48U) +
-               " mixer_max_gap_ms=" + std::to_string(gap_us / 1000) + " (last 30 s)\n");
+               " mixer_max_gap_ms=" + std::to_string(gap_us / 1000) + " sounds_created=" + std::to_string(creates) +
+               " create_ms=" + std::to_string(create_ms) + " first_play_decodes=" + std::to_string(pdec) +
+               " decode_ms=" + std::to_string(pdec_ms) + " decode_max_ms=" + std::to_string(pdec_max_ms) +
+               " (last 30 s)\n");
     }
     log_threads_line();
     log_d3d_top_line();
@@ -1132,6 +1141,21 @@ double g_interval_max_frame_ms = 0.0;
 std::size_t g_last_pip_total = 0U;
 std::atomic<bool> g_reported_driver_summary{false};
 std::atomic<bool> g_saved_menu_cache{false};
+// The pipeline cache is saved again once new pipelines stop appearing (a battle's), and on pause:
+// Android often kills the game without the save at a clean exit.
+constexpr std::uint64_t kPipelineSettleFrames = 120U;
+std::size_t g_cache_seen_pips = 0U;
+std::size_t g_cache_saved_pips = 0U;
+std::uint64_t g_cache_seen_frame = 0U;
+std::atomic<bool> g_cache_saving{false};
+
+void save_pipeline_cache_async(const std::shared_ptr<wse::platform::VulkanD3d9Backend>& bk) {
+    if (!bk || g_cache_saving.exchange(true)) return;
+    std::thread([bk]() {
+        bk->flush_pipeline_cache();
+        g_cache_saving.store(false);
+    }).detach();
+}
 std::atomic<bool> g_finished_report{false};
 std::atomic<wse::platform::CachingVfs*> g_install_cache{nullptr};
 
@@ -1429,6 +1453,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     g_progress_path = (work / "progress.txt").string();
     g_reported_driver_summary.store(false);
     g_saved_menu_cache.store(false);
+    g_cache_seen_pips = 0U;
+    g_cache_saved_pips = 0U;
+    g_cache_seen_frame = 0U;
     g_finished_report.store(false);
     g_notified_first_frame.store(false);
 
@@ -1544,6 +1571,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         return {mv.zoom, mv.pan_x, mv.pan_y};
     };
     cfg.pipeline_cache_path = (work / "r5_pipeline_cache.bin").string();
+    cfg.spirv_cache_dir = (work / "spirv").string();
     {
         const std::filesystem::path tex_cache_dir = work / "texcache";
         std::error_code tex_ec;
@@ -1609,6 +1637,17 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         }
         if (bk && frame >= kMenuStartFrame && !g_saved_menu_cache.exchange(true)) {
             bk->flush_pipeline_cache();
+            g_cache_saved_pips = bk->cached_pipeline_count();
+        }
+        if (bk && frame >= kMenuStartFrame) {
+            const std::size_t pips = bk->cached_pipeline_count();
+            if (pips != g_cache_seen_pips) {
+                g_cache_seen_pips = pips;
+                g_cache_seen_frame = frame;
+            } else if (pips > g_cache_saved_pips && frame - g_cache_seen_frame >= kPipelineSettleFrames) {
+                g_cache_saved_pips = pips;
+                save_pipeline_cache_async(bk);
+            }
         }
 
         const auto now = std::chrono::steady_clock::now();
@@ -2184,6 +2223,12 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     const bool is_paused = (paused == JNI_TRUE);
     if (is_paused) {
         wse::recomp::shim::RecompInputHub::shared().release_all();
+        std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
+        {
+            const std::lock_guard<std::mutex> lock(g_vk_m);
+            bk = g_vk_backend;
+        }
+        save_pipeline_cache_async(bk);
     }
     {
         const std::lock_guard<std::mutex> lock(g_pause_m);

@@ -93,6 +93,13 @@ public:
         static std::atomic<std::int64_t> n{0};
         return n;
     }
+    // Time in createSound (file read and header or decode), and the decodes a first play does
+    // (`decode_on_play`), for the report's audio line; the report exchanges them.
+    struct LoadStats {
+        std::atomic<std::uint64_t> create_ns{0}, creates{0};
+        std::atomic<std::uint64_t> play_decode_ns{0}, play_decodes{0}, play_decode_max_ns{0};
+    };
+    static LoadStats& load_stats() noexcept { static LoadStats st; return st; }
 
     using ReadFileFn = std::function<bool(const std::string& path, std::vector<std::uint8_t>& out)>;
     using HapticFn = std::function<void(const CombatHapticPulse& pulse)>;
@@ -833,6 +840,8 @@ private:
         std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
         std::shared_ptr<const std::vector<std::uint8_t>> stream_bytes;
         std::unique_ptr<wse::asset::AudioStreamDecoder> initial_stream;
+        // A short Ogg sound keeps its file bytes in `stream_bytes` until its first play decodes it.
+        bool decode_on_play = false;
         std::int64_t counted_bytes = 0;  // in `sound_bytes_live()` while this sound exists
         Sound() = default;
         Sound(const Sound&) = delete;
@@ -964,6 +973,7 @@ private:
     }
 
     void handle_create_sound(CpuState& s, bool force_stream) {
+        const auto create_t0 = std::chrono::steady_clock::now();
         const std::uint64_t name_or_data = win64_arg(s, 1);
         const auto mode = static_cast<std::uint32_t>(win64_arg(s, 2));
         const std::uint64_t exinfo = win64_arg(s, 3);
@@ -1045,7 +1055,7 @@ private:
                         snd->pcm = std::move(pcm);
                     }
                 }
-            } else {
+            } else if (!probe_ogg_sound(*snd, raw_bytes, sound_name, codec.get())) {
                 auto pcm = std::make_shared<wse::asset::AudioPcmBuffer>();
                 std::string err;
                 if (wse::asset::decode_audio_bytes(raw_bytes, sound_name, codec.get(), *pcm, &err) && pcm->valid()) {
@@ -1082,6 +1092,63 @@ private:
         sounds_created_.fetch_add(1U, std::memory_order_relaxed);
         crt_detail::put<std::uint64_t>(out_sound, handle);
         win64_return(s, kFmodOk);
+        load_stats().creates.fetch_add(1U, std::memory_order_relaxed);
+        load_stats().create_ns.fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now() - create_t0).count()),
+                                         std::memory_order_relaxed);
+    }
+
+    // An Ogg Vorbis sound's length is in its last page's header: no full decode at createSound.
+    // A long one streams from its bytes as it plays (as before); a short one is decoded at its
+    // first play (`decode_on_play`), so the hundreds a module never plays cost neither the start-up
+    // decode nor their PCM in RAM. False (the caller decodes) when it is not Ogg or the probe fails.
+    static bool probe_ogg_sound(Sound& snd, std::vector<std::uint8_t>& raw_bytes, const std::string& name,
+                                wse::asset::AudioCodecBackend* codec) {
+        if (wse::asset::detect_audio_codec(raw_bytes, name) != wse::asset::AudioCodecKind::ogg) return false;
+        std::string err;
+        const auto probe = wse::asset::open_audio_stream(raw_bytes, name, codec, &err);
+        if (!probe || probe->total_frames() == 0U || probe->sample_rate() == 0U || probe->channels() == 0U) {
+            return false;
+        }
+        snd.sample_rate = probe->sample_rate();
+        snd.channels = static_cast<std::uint16_t>(probe->channels());
+        snd.total_frames = static_cast<std::size_t>(probe->total_frames());
+        snd.default_frequency = static_cast<float>(snd.sample_rate);
+        constexpr std::size_t kStreamFromBytesAt = 2U << 20U;  // bytes of 16-bit PCM
+        const bool long_sound = snd.total_frames * snd.channels * 2U >= kStreamFromBytesAt;
+        snd.is_stream = long_sound;
+        snd.decode_on_play = !long_sound;
+        snd.stream_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
+        return true;
+    }
+
+    // The first play of a `decode_on_play` sound: decode outside `m_` (the mixer waits on it), then
+    // swap the PCM in for the file bytes.
+    void decode_sound_now(Sound& snd, const std::shared_ptr<const std::vector<std::uint8_t>>& bytes,
+                          const std::string& name, wse::asset::AudioCodecBackend* codec) {
+        if (!bytes) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        auto pcm = std::make_shared<wse::asset::AudioPcmBuffer>();
+        std::string err;
+        const bool ok = wse::asset::decode_audio_bytes(*bytes, name, codec, *pcm, &err) && pcm->valid();
+        const auto ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        LoadStats& st = load_stats();
+        st.play_decodes.fetch_add(1U, std::memory_order_relaxed);
+        st.play_decode_ns.fetch_add(ns, std::memory_order_relaxed);
+        std::uint64_t prev = st.play_decode_max_ns.load(std::memory_order_relaxed);
+        while (prev < ns && !st.play_decode_max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+        }
+        const std::lock_guard<std::mutex> lock(m_);
+        if (!snd.decode_on_play) return;  // another thread's play decoded it first
+        snd.decode_on_play = false;
+        if (!ok) return;  // plays silent, as a sound that failed to decode at createSound
+        snd.total_frames = pcm->frame_count();
+        const auto counted = static_cast<std::int64_t>(pcm->samples.size() * sizeof(pcm->samples[0]));
+        sound_bytes_live().fetch_add(counted - snd.counted_bytes, std::memory_order_relaxed);
+        snd.counted_bytes = counted;
+        snd.pcm = std::move(pcm);
+        snd.stream_bytes.reset();
     }
 
     void handle_play_sound(CpuState& s) {
@@ -1103,17 +1170,27 @@ private:
             std::shared_ptr<const std::vector<std::uint8_t>> bytes;
             std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
             std::shared_ptr<wse::asset::AudioCodecBackend> codec;
+            std::shared_ptr<Sound> to_decode;
             std::string name;
             {
                 const std::lock_guard<std::mutex> lock(m_);
                 const auto sit = sounds_.find(sound_handle);
-                if (sit != sounds_.end() && sit->second && sit->second->is_stream && !sit->second->initial_stream) {
+                if (sit != sounds_.end() && sit->second && sit->second->decode_on_play && !sit->second->pcm) {
+                    to_decode = sit->second;
+                    bytes = sit->second->stream_bytes;
+                    name = sit->second->name;
+                    codec = codec_backend_;
+                } else if (sit != sounds_.end() && sit->second && sit->second->is_stream && !sit->second->initial_stream) {
                     bytes = sit->second->stream_bytes;
                     name = sit->second->name;
                     codec = codec_backend_;
                 } else if (sit != sounds_.end() && sit->second) {
                     pcm = sit->second->pcm;
                 }
+            }
+            if (to_decode) {
+                decode_sound_now(*to_decode, bytes, name, codec.get());
+                bytes.reset();
             }
             if (pcm) {
                 const std::vector<std::int16_t>& v = pcm->samples;

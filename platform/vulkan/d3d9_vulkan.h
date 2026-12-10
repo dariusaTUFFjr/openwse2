@@ -25,6 +25,7 @@ namespace wse::platform {
 
 struct VulkanD3d9Config {
     std::string pipeline_cache_path{};     // optional on-disk VkPipelineCache file
+    std::string spirv_cache_dir{};         // optional: glslang's SPIR-V per GLSL text, kept across runs
     std::uint32_t max_texture_size = 0U;   // optional P10.7 mip-cap for RGBA8 fallback (0 = uncapped)
     bool prefer_bc_compression = true;     // upload BC1/BC2/BC3 natively when supported
     bool prefer_bgra_vertex_format = true; // use B8G8R8A8_UNORM vertex fetch when supported (false forces shader swizzle)

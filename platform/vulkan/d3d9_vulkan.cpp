@@ -145,6 +145,23 @@ struct StageUboData {
 };
 static_assert(sizeof(StageUboData) == 4624U, "StageUboData must match d3d9_shader.h std140 block");
 
+// Writes `path` through a temporary file and a rename, so a process killed mid-write leaves the
+// old file whole. An empty `data` writes nothing.
+bool write_file_atomic(const std::string& path, const std::vector<std::uint8_t>& data) noexcept {
+    if (data.empty() || path.empty()) return false;
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        out.flush();
+        if (!out) return false;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    return !ec;
+}
+
 [[nodiscard]] VkDeviceSize align_up(VkDeviceSize v, VkDeviceSize a) noexcept {
     if (a <= 1U) return v;
     const VkDeviceSize r = v % a;
@@ -4854,17 +4871,20 @@ void main() {
         }
     }
 
-    void save_pipeline_cache() noexcept {
-        if (pipeline_cache == VK_NULL_HANDLE || config.pipeline_cache_path.empty() ||
-            vk.get_pipeline_cache_data == nullptr) {
-            return;
-        }
+    [[nodiscard]] std::vector<std::uint8_t> pipeline_cache_data() noexcept {
+        std::vector<std::uint8_t> data;
+        if (pipeline_cache == VK_NULL_HANDLE || vk.get_pipeline_cache_data == nullptr) return data;
         std::size_t sz = 0;
-        if (vk.get_pipeline_cache_data(h.device, pipeline_cache, &sz, nullptr) != VK_SUCCESS || sz == 0) return;
-        std::vector<std::uint8_t> data(sz);
-        if (vk.get_pipeline_cache_data(h.device, pipeline_cache, &sz, data.data()) != VK_SUCCESS) return;
-        std::ofstream out(config.pipeline_cache_path, std::ios::binary | std::ios::trunc);
-        if (out) out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(sz));
+        if (vk.get_pipeline_cache_data(h.device, pipeline_cache, &sz, nullptr) != VK_SUCCESS || sz == 0) return data;
+        data.resize(sz);
+        if (vk.get_pipeline_cache_data(h.device, pipeline_cache, &sz, data.data()) != VK_SUCCESS) data.clear();
+        data.resize(std::min(sz, data.size()));
+        return data;
+    }
+
+    void save_pipeline_cache() noexcept {
+        if (config.pipeline_cache_path.empty()) return;
+        (void)write_file_atomic(config.pipeline_cache_path, pipeline_cache_data());
     }
 
     bool submit_upload(VkCommandBuffer cmd, std::string* err = nullptr) {
@@ -7305,9 +7325,13 @@ void main() {
         std::vector<std::uint32_t> spv;
         std::string log;
         const auto stage = cs.is_pixel ? wse::asset::SpirvStage::Fragment : wse::asset::SpirvStage::Vertex;
-        if (!compiler->compile_vulkan_glsl_to_spirv(cs.info.glsl, stage, "main", spv, nullptr, &log) || spv.empty()) {
-            last_error = "glslang failed: " + log;
-            return false;
+        const std::string spv_path = spirv_cache_path(cs.info.glsl, cs.is_pixel);
+        if (!read_spirv(spv_path, spv)) {
+            if (!compiler->compile_vulkan_glsl_to_spirv(cs.info.glsl, stage, "main", spv, nullptr, &log) || spv.empty()) {
+                last_error = "glslang failed: " + log;
+                return false;
+            }
+            write_spirv(spv_path, spv);
         }
         if (gpu_ready) {
             VkShaderModuleCreateInfo ci{};
@@ -7327,6 +7351,45 @@ void main() {
             cs.bytecode.shrink_to_fit();
         }
         return cs.valid;
+    }
+
+    // glslang's output for one GLSL text, kept in `config.spirv_cache_dir` (empty path = off). The
+    // name hashes the text and the stage; kSpirvCacheVersion changes when glslang or its options do.
+    [[nodiscard]] std::string spirv_cache_path(const std::string& glsl, bool pixel) const {
+        if (config.spirv_cache_dir.empty()) return {};
+        constexpr std::uint64_t kSpirvCacheVersion = 1U;
+        std::uint64_t h = 0xCBF29CE484222325ULL ^ kSpirvCacheVersion;
+        for (const char c : glsl) {
+            h ^= static_cast<std::uint8_t>(c);
+            h *= 0x100000001B3ULL;
+        }
+        char name[40];
+        std::snprintf(name, sizeof(name), "%016llx.%s.spv", static_cast<unsigned long long>(h), pixel ? "frag" : "vert");
+        return config.spirv_cache_dir + "/" + name;
+    }
+
+    static bool read_spirv(const std::string& path, std::vector<std::uint32_t>& spv) {
+        if (path.empty()) return false;
+        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        if (!in) return false;
+        const auto size = static_cast<std::size_t>(in.tellg());
+        if (size < 20U || size % 4U != 0U) return false;
+        spv.resize(size / 4U);
+        in.seekg(0);
+        in.read(reinterpret_cast<char*>(spv.data()), static_cast<std::streamsize>(size));
+        if (!in || spv[0] != 0x07230203U) {  // the SPIR-V magic number
+            spv.clear();
+            return false;
+        }
+        return true;
+    }
+
+    static void write_spirv(const std::string& path, const std::vector<std::uint32_t>& spv) {
+        if (path.empty() || spv.empty()) return;
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        const auto* p = reinterpret_cast<const std::uint8_t*>(spv.data());
+        (void)write_file_atomic(path, std::vector<std::uint8_t>(p, p + spv.size() * sizeof(std::uint32_t)));
     }
 
     // Shadow-map samplers for this draw: the pixel shader's 2D samplers bound to a depth texture.
@@ -8542,6 +8605,15 @@ bool VulkanD3d9Backend::read_buffer(std::uint64_t id, std::vector<std::uint8_t>&
     if (src == nullptr) return false;
     out.assign(src, src + static_cast<std::size_t>(bytes));
     out.resize(b.size, 0U);
+    // A big readback buffer is freed at once (the submit above waited): a refilled 12 MB vertex
+    // pool kept 12 MB of host memory for the rest of the game.
+    constexpr VkDeviceSize kKeepReadbackBytes = 4U << 20U;
+    if (impl_->readback_cap > kKeepReadbackBytes) {
+        impl_->vk.destroy_buffer(impl_->h.device, impl_->readback_buf, nullptr);
+        impl_->readback_buf = VK_NULL_HANDLE;
+        impl_->alloc.free(impl_->readback_mem);
+        impl_->readback_cap = 0;
+    }
     return true;
 }
 
@@ -9234,10 +9306,16 @@ VulkanD3d9Backend::MemoryStats VulkanD3d9Backend::memory_stats() const noexcept 
 }
 
 void VulkanD3d9Backend::flush_pipeline_cache() noexcept {
-    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
-    if (impl_->gpu_ready) {
-        impl_->save_pipeline_cache();
+    // The file is written outside the lock: the render thread keeps drawing meanwhile.
+    std::vector<std::uint8_t> data;
+    std::string path;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+        if (!impl_->gpu_ready) return;
+        data = impl_->pipeline_cache_data();
+        path = impl_->config.pipeline_cache_path;
     }
+    if (!path.empty()) (void)write_file_atomic(path, data);
 }
 
 std::string VulkanD3d9Backend::active_presentation_path() const {
