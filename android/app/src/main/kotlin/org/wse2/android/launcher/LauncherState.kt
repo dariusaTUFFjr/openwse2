@@ -253,13 +253,18 @@ data class ScanState(
     val indexStatsText: String = "SafVfs index: idle"
 )
 
+// Play's state: STARTING from the tap until the game screen is asked to open, then GAME_OPEN
+// until it returns to the launcher. Play is off in both, so a second tap cannot start a second game.
+enum class GameLaunchState { IDLE, STARTING, GAME_OPEN }
+
 data class HomeUiState(
     val installFolder: InstallFolderState = InstallFolderState(),
     val scanState: ScanState = ScanState(),
     val selectedModule: ModuleChoice? = null,
     val installStatus: ModuleInstallStatus? = null,
     val heroArt: ModuleArt? = null,
-    val statusLog: String = "Ready."
+    val statusLog: String = "Ready.",
+    val gameLaunch: GameLaunchState = GameLaunchState.IDLE
 )
 
 data class ModulesUiState(

@@ -104,7 +104,8 @@ fun HomeScreen(
         !state.installFolder.displayName.isNullOrBlank()
     val selectedModule = state.selectedModule
     val installStatus = state.installStatus
-    val isReady = !state.scanState.inProgress &&
+    val isReady = state.gameLaunch == GameLaunchState.IDLE &&
+        !state.scanState.inProgress &&
         hasFolder &&
         selectedModule != null &&
         installStatus?.state == InstallCheckState.READY
@@ -112,6 +113,12 @@ fun HomeScreen(
         hasFolder &&
         selectedModule != null &&
         installStatus?.state == InstallCheckState.MISSING
+
+    val playLabel = when (state.gameLaunch) {
+        GameLaunchState.STARTING -> "Starting…"
+        GameLaunchState.GAME_OPEN -> "Game is open"
+        GameLaunchState.IDLE -> "Play"
+    }
 
     val statusInfo = resolveHomeStatus(
         state = state,
@@ -189,6 +196,7 @@ fun HomeScreen(
                         statusInfo = statusInfo,
                         hasFolder = hasFolder,
                         isReady = isReady,
+                        playLabel = playLabel,
                         isMissing = isMissing,
                         scanInProgress = state.scanState.inProgress,
                         selectedModule = selectedModule,
@@ -247,6 +255,7 @@ fun HomeScreen(
                         statusInfo = statusInfo,
                         hasFolder = hasFolder,
                         isReady = isReady,
+                        playLabel = playLabel,
                         isMissing = isMissing,
                         scanInProgress = state.scanState.inProgress,
                         selectedModule = selectedModule,
@@ -299,6 +308,16 @@ private fun resolveHomeStatus(
     installStatus: ModuleInstallStatus?
 ): HomeStatusInfo {
     return when {
+        state.gameLaunch == GameLaunchState.STARTING -> HomeStatusInfo(
+            chipLabel = "Starting…",
+            tone = HomeChipTone.PENDING,
+            disabledReason = "Starting the game. This takes a few seconds."
+        )
+        state.gameLaunch == GameLaunchState.GAME_OPEN -> HomeStatusInfo(
+            chipLabel = "Game is open",
+            tone = HomeChipTone.PENDING,
+            disabledReason = "The game is already open. Close it to start it again."
+        )
         state.scanState.inProgress -> {
             val label = state.scanState.folderLabel?.takeIf { it.isNotBlank() }
                 ?: state.installFolder.displayName?.takeIf { it.isNotBlank() }
@@ -476,6 +495,7 @@ private fun HomeActionsPanel(
     statusInfo: HomeStatusInfo,
     hasFolder: Boolean,
     isReady: Boolean,
+    playLabel: String,
     isMissing: Boolean,
     scanInProgress: Boolean,
     selectedModule: ModuleChoice?,
@@ -498,7 +518,7 @@ private fun HomeActionsPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         WsePrimaryButton(
-            text = "Play",
+            text = playLabel,
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onPlay()

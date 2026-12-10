@@ -87,6 +87,7 @@ fun LauncherApp(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val installFolder by viewModel.installFolder.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val gameLaunch by viewModel.gameLaunch.collectAsStateWithLifecycle()
     val modulesState by viewModel.modulesState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val driverState by viewModel.driverState.collectAsStateWithLifecycle()
@@ -162,6 +163,7 @@ fun LauncherApp(
         selectedTab = selectedTab,
         installFolder = installFolder,
         scanState = scanState,
+        gameLaunch = gameLaunch,
         modulesState = modulesState,
         settingsState = settingsState,
         driverState = driverState,
@@ -412,6 +414,7 @@ fun LauncherAppContent(
     onDismissR4Report: () -> Unit = {},
     pictureSharpen: Boolean = true,
     pictureFxaa: Boolean = false,
+    gameLaunch: GameLaunchState = GameLaunchState.IDLE,
     onPictureSharpenChange: (Boolean) -> Unit = {},
     onPictureFxaaChange: (Boolean) -> Unit = {}
 ) {
@@ -436,7 +439,8 @@ fun LauncherAppContent(
         selectedModule = selectedModule,
         installStatus = modulesState.selectedInstallStatus,
         heroArt = resolvedHeroArt,
-        statusLog = statusLog
+        statusLog = statusLog,
+        gameLaunch = gameLaunch
     )
 
     val advancedState = AdvancedUiState(

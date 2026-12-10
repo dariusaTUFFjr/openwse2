@@ -156,6 +156,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private var pendingExportSlot: SaveSlotEntry? = null
     private var pendingLaunchAfterZip = false
+    private val _gameLaunch = MutableStateFlow(GameLaunchState.IDLE)
+    val gameLaunch: StateFlow<GameLaunchState> = _gameLaunch.asStateFlow()
     private var showReportOnCleanExit = false
 
     private val _statusLog = MutableStateFlow("Ready.")
@@ -431,6 +433,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onRecompActivityReturned() {
+        _gameLaunch.value = GameLaunchState.IDLE
         r4Runner.refreshAllStorageSizes()
         refreshDiagnostics()
         val mod = activeModuleFolderName()
@@ -790,8 +793,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     _events.trySend(LauncherEvent.ShowToast(summary))
                     if (shouldLaunch) {
                         launchRecompVulkanInternal(treeUri)
+                    } else {
+                        _gameLaunch.value = GameLaunchState.IDLE
                     }
                 } else {
+                    _gameLaunch.value = GameLaunchState.IDLE
                     _statusLog.value = res.error
                     _events.trySend(LauncherEvent.ShowToast(res.error))
                 }
@@ -808,6 +814,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val treeUri = _installFolder.value.treeUri
         if (shouldLaunch && treeUri != null) {
             launchRecompVulkanInternal(treeUri)
+        } else {
+            _gameLaunch.value = GameLaunchState.IDLE
         }
     }
 
@@ -838,6 +846,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        if (_gameLaunch.value != GameLaunchState.IDLE) return
+        _gameLaunch.value = GameLaunchState.STARTING
         showReportOnCleanExit = fromAdvanced
         // P14.6: check for an unconfirmed PC-prepared zip before launching so the player confirms
         // and verifies its SHA-256 manifest explicitly.
@@ -881,8 +891,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             RglConfigStore.activateModuleConfig(app.filesDir, moduleName)
             mainHandler.post {
                 if (isCleared.get()) return@post
-                r4Runner.prepareForLiveVulkan(treeUri) { copyDir, workDir, jobs ->
+                val accepted = r4Runner.prepareForLiveVulkan(treeUri) { copyDir, workDir, jobs ->
                     if (!isCleared.get()) {
+                        _gameLaunch.value = GameLaunchState.GAME_OPEN
                         _events.trySend(
                             LauncherEvent.LaunchRecompVulkan(
                                 treeUri = treeUri.toString(),
@@ -912,6 +923,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                 }
+                if (!accepted) _gameLaunch.value = GameLaunchState.IDLE  // a run is already going
             }
         }
     }
@@ -1042,7 +1054,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onPlayClicked() {
-        if (_scanState.value.inProgress) {
+        if (_gameLaunch.value != GameLaunchState.IDLE || _scanState.value.inProgress) {
             return
         }
         val treeUri = _installFolder.value.treeUri

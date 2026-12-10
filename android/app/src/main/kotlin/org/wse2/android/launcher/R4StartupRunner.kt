@@ -389,11 +389,12 @@ class R4StartupRunner private constructor(private val app: Application) {
     // thread count, and calls `onReady` on the main thread with (copyDir, workDir, jobs).
     // PC-prepared zips are now confirmed and SHA-256 verified via `findPendingPreparedZip` +
     // `importConfirmedPreparedZip` before launching (P14.6).
+    // False when a run or another launch is already being prepared (`onReady` is then not called).
     fun prepareForLiveVulkan(
         treeUri: Uri,
         onReady: (copyDir: String, workDir: String, jobs: Int) -> Unit
-    ) {
-        if (state.running || r5Preparing) return
+    ): Boolean {
+        if (state.running || r5Preparing) return false
         r5Preparing = true
         stopRequested = false
         UserStorage.migrateLegacyUserDirIfNeeded(app.filesDir)
@@ -421,6 +422,7 @@ class R4StartupRunner private constructor(private val app: Application) {
             r5Preparing = false
             onReady(resolvedCopy, workDir.absolutePath, resolvedJobs)
         }
+        return true
     }
 
     // The report to save as a file (Advanced > "Save the game test report"), during a run too:
