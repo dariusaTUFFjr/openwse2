@@ -190,10 +190,6 @@ public:
         std::uint64_t ubo_reused_vs = 0;
         std::uint64_t ubo_reused_ps = 0;
         std::uint64_t ubo_bytes_vs = 0;   // vertex constant bytes uploaded
-        // Uploads of a shader that reads a constant array relatively (bones), and those whose array
-        // held the same values as the previous such upload (a bone split could share them).
-        std::uint64_t bone_uploads = 0;
-        std::uint64_t bone_same = 0;
         std::uint64_t state_binds_skipped = 0;
         std::uint64_t render_passes = 0;  // game render passes begun (each loads and stores its targets)
         std::uint64_t draw_ns = 0;  // wall time inside draw_indexed / draw_primitive, waiting for the lock included

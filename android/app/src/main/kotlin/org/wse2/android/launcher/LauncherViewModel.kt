@@ -432,6 +432,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         r4Runner.showLastReport(force = force)
     }
 
+    // WSE2's first-run setup turns bOnDemandTextures off on any 64-bit system, so every texture stays
+    // loaded (3.5 GB for World of Vasnar, and the phone swaps). Once that setup has run, turn it on,
+    // once per module: a player who turns it off afterwards keeps it off. Executor thread only.
+    private fun onDemandTexturesOnce(filesDir: File, moduleName: String, cfg: RglConfigState): RglConfigState {
+        val key = KEY_ON_DEMAND_DEFAULT_PREFIX + moduleName
+        val prefs = prefs()
+        if (prefs.getBoolean(key, false)) return cfg
+        if (!cfg.ini.get("General", "bFirstRun").equals("false", ignoreCase = true)) return cfg
+        var out = cfg
+        if (!cfg.useOnDemandTextures) {
+            val next = cfg.copy(useOnDemandTextures = true)
+            if (!RglConfigStore.saveForModule(filesDir, moduleName, next)) return cfg
+            out = next.copy(ini = RglConfigCodec.toIni(next), presetWrites = emptyList())
+        }
+        prefs.edit().putBoolean(key, true).apply()
+        return out
+    }
+
     fun onRecompActivityReturned() {
         _gameLaunch.value = GameLaunchState.IDLE
         r4Runner.refreshAllStorageSizes()
@@ -1442,7 +1460,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         rglLoaded = false
         settingsExecutor.execute {
             RglConfigStore.activateModuleConfig(filesDir, moduleName)
-            val (cfg, source) = RglConfigStore.loadForModule(filesDir, moduleName)
+            val (loaded, source) = RglConfigStore.loadForModule(filesDir, moduleName)
+            val cfg = if (source == RglConfigSource.LOADED) onDemandTexturesOnce(filesDir, moduleName, loaded) else loaded
             // Defaults for a missing file are what the exe would write; an unreadable file is kept
             // (save moves it aside) and is not taken as the state on disk.
             rglOnDisk = if (source == RglConfigSource.LOADED) cfg else null
@@ -2254,6 +2273,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_PICTURE_FXAA = "picture_fxaa"
         private const val KEY_CUSTOM_DRIVER_SHARED_BUFFERS = "custom_driver_shared_buffers"
         private const val KEY_STRICT_TSO = "strict_tso"
+        private const val KEY_ON_DEMAND_DEFAULT_PREFIX = "on_demand_textures_set_"
         private const val KEY_SAFE_MODE_OFFERED_FOR = "safe_mode_offered_for_crash"
         private const val KEY_RECORD_PGO_PROFILE = "record_pgo_profile"
         private const val KEY_SAVE_MIRROR_URI = "save_mirror_tree_uri"

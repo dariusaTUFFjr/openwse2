@@ -1841,7 +1841,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     static std::uint64_t last_frame = 0, last_draws = 0, last_passes = 0, last_com = 0;
                     static std::uint64_t last_tris = 0, last_sk_draws = 0, last_sk_tris = 0;
                     static std::uint64_t last_ubo_vs = 0, last_pip_binds = 0, last_vb_binds = 0;
-                    static std::uint64_t last_ubo_vs_bytes = 0, last_bone_uploads = 0, last_bone_same = 0;
+                    static std::uint64_t last_ubo_vs_bytes = 0;
                     static std::uint64_t last_shim_ns = 0, last_draw_ns = 0, last_mip_gens = 0;
                     static double last_proc_ms = -1.0, last_mip_gpu_ms = 0.0, last_present_in_shim_ms = 0.0;
                     static SelfThreadProcStats last_self_proc{};
@@ -1866,8 +1866,6 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                                 " sk_tris_pf=" + std::to_string((ds.skinned_triangles - last_sk_tris) / nf) +
                                 " ubo_vs_pf=" + std::to_string((ds.ubo_uploads_vs - last_ubo_vs) / nf) +
                                 " ubo_vs_kb_pf=" + std::to_string((ds.ubo_bytes_vs - last_ubo_vs_bytes) / nf / 1024U) +
-                                " bones_pf=" + std::to_string((ds.bone_uploads - last_bone_uploads) / nf) +
-                                " bones_same_pf=" + std::to_string((ds.bone_same - last_bone_same) / nf) +
                                 " pip_pf=" + std::to_string((ds.pipeline_binds - last_pip_binds) / nf) +
                                 " vb_pf=" + std::to_string((ds.vb_binds - last_vb_binds) / nf) +
                                 " mipgen_pf=" + format_fixed2(static_cast<double>(ds.mip_gens - last_mip_gens) / static_cast<double>(nf)) +
@@ -1903,8 +1901,6 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                     last_sk_tris = ds.skinned_triangles;
                     last_ubo_vs = ds.ubo_uploads_vs;
                     last_ubo_vs_bytes = ds.ubo_bytes_vs;
-                    last_bone_uploads = ds.bone_uploads;
-                    last_bone_same = ds.bone_same;
                     last_pip_binds = ds.pipeline_binds;
                     last_vb_binds = ds.vb_binds;
                     last_shim_ns = shim_ns;
