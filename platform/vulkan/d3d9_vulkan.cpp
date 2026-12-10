@@ -1492,6 +1492,7 @@ struct VulkanD3d9Backend::Impl {
     VkIndexType bound_ib_type = VK_INDEX_TYPE_UINT16;
 
     bool has_last_vs_ubo = false;
+    std::vector<std::uint8_t> last_bones;  // the bone array of the last skinned upload (`bone_same`)
     bool has_last_ps_ubo = false;
     std::uint32_t last_vs_valid_c = 0U;
     std::uint32_t last_ps_valid_c = 0U;
@@ -7707,6 +7708,17 @@ void main() {
         if (!vs_same) {
             auto* dst = static_cast<std::uint8_t*>(ubo_ring.mem.mapped) + vs_off;
             if (vs_c_regs > 0U) std::memcpy(dst, st.vs_const.c.data(), vs_c_regs * 16U);
+            draw_stats.ubo_bytes_vs += vs_c_regs * 16U;
+            if (vs.info.rel_hi > vs.info.rel_lo) {  // measures what a bone split could share
+                const std::size_t n = (vs.info.rel_hi - vs.info.rel_lo) * 16U;
+                const auto* bones = reinterpret_cast<const std::uint8_t*>(st.vs_const.c.data() + vs.info.rel_lo * 4U);
+                ++draw_stats.bone_uploads;
+                if (last_bones.size() == n && std::memcmp(last_bones.data(), bones, n) == 0) {
+                    ++draw_stats.bone_same;
+                } else {
+                    last_bones.assign(bones, bones + n);
+                }
+            }
             if (vs.info.uses_int_c) std::memcpy(dst + offsetof(StageUboData, i), st.vs_const.i.data(), sizeof(last_vs_ubo.i));
             if (vs.info.uses_bool_c) std::memcpy(dst + offsetof(StageUboData, b), st.vs_const.b.data(), sizeof(last_vs_ubo.b));
             std::memcpy(dst + offsetof(StageUboData, posfix), vs_pf, sizeof(vs_pf));

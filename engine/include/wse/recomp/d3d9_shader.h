@@ -75,6 +75,9 @@ struct Shader {
     bool uses_rel_c = false;         // true if relative indexing into c[] is used
     // Highest register + 1 named in the code: a direct access, or the base of a relative one.
     std::uint32_t max_c_reg_named = 0U;
+    // The registers of the constant array a relative access reads (a skinned shader's bones), from
+    // the CTAB: [rel_lo, rel_hi), empty when unknown. `rel_base_min`: lowest base register of one.
+    std::uint32_t rel_lo = 0U, rel_hi = 0U, rel_base_min = 256U;
     bool uses_int_c = false;         // true if any u.i[] register is read
     bool uses_bool_c = false;        // true if any u.b[] register is read
     // Specialization constants the backend sets per draw (see `emit`):
@@ -308,6 +311,7 @@ private:
             if (p.relative) {
                 s_.uses_rel_c = true;
                 s_.max_c_reg = 256U;
+                s_.rel_base_min = std::min<std::uint32_t>(s_.rel_base_min, base + p.num);
                 s_.max_c_reg_named = std::max(s_.max_c_reg_named, std::min<std::uint32_t>(256U, base + p.num + 1U));
                 const std::string idx = p.rel_type == kLoop ? loop_name() : "a0." + std::string(1, kComp[p.rel_comp]);
                 return "u.c[clamp(" + idx + " + " + std::to_string(base + p.num) + ", 0, 255)]";
@@ -935,7 +939,13 @@ inline void bound_relative_constants(std::span<const std::uint8_t> bytes, Shader
     if (!parse_ctab(bytes, ctab) || ctab.entries.empty()) return;
     std::uint32_t end = out.max_c_reg_named;
     for (const CtabEntry& e : ctab.entries) {
-        if (e.reg_set == 2U) end = std::max<std::uint32_t>(end, std::uint32_t{e.reg_index} + e.reg_count);
+        if (e.reg_set != 2U) continue;
+        const std::uint32_t lo = e.reg_index, hi = std::uint32_t{e.reg_index} + e.reg_count;
+        end = std::max<std::uint32_t>(end, hi);
+        if (out.rel_base_min >= lo && out.rel_base_min < hi) {
+            out.rel_lo = lo;
+            out.rel_hi = std::min<std::uint32_t>(256U, hi);
+        }
     }
     out.max_c_reg = std::min<std::uint32_t>(256U, end);
     // Only `max_c_reg` registers are uploaded: a relative index past them must stay inside, not
