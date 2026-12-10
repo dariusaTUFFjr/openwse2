@@ -68,7 +68,7 @@ constexpr std::size_t kFramesInFlight = 2U;
 // GPU time per render pass (the report's "gpu passes:" line): two timestamps per pass (before
 // begin and after end, outside the pass), in queries 2.., after frame start (0) and end (1).
 // Passes past `kMaxPassTimestamps` go uncounted.
-constexpr std::uint32_t kMaxPassTimestamps = 48U;
+constexpr std::uint32_t kMaxPassTimestamps = 128U;  // 48 overflowed with 40+ shadow passes
 constexpr std::uint32_t kPassQueryCount = 2U + 2U * kMaxPassTimestamps;
 // Raw monotonic ticks for hot draw-call timing (avoids clock_gettime syscalls on ARM64).
 inline std::uint64_t vk_clock_ticks() noexcept {
@@ -6800,11 +6800,11 @@ void main() {
         if (cmd == VK_NULL_HANDLE) return false;
         VkMemoryBarrier mb{};
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        if (!fresh) {  // queued draws may still read the old bytes
-            mb.srcAccessMask = 0U;
+        if (!fresh) {  // queued draws may still read the old bytes; an earlier copy may write the same ones
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
-                                    0U, nullptr, 0U, nullptr);
+            vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb, 0U, nullptr, 0U, nullptr);
         }
         VkBufferCopy cpy{soff, dst, n};
         vk.cmd_copy_buffer(cmd, sbuf, b.vk_buf, 1U, &cpy);
@@ -6907,10 +6907,10 @@ void main() {
         for (VkBufferCopy& c : regions) c.srcOffset += soff;
         VkMemoryBarrier mb{};
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        mb.srcAccessMask = 0U;  // queued draws may still read the old bytes
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;  // queued draws may read, an earlier copy write, these bytes
         mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb,
-                                0U, nullptr, 0U, nullptr);
+        vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &mb, 0U, nullptr, 0U, nullptr);
         vk.cmd_copy_buffer(cmd, sbuf, b.pos_buf, static_cast<std::uint32_t>(regions.size()), regions.data());
         mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;

@@ -6481,6 +6481,8 @@ void test_d3d9_backend_and_preshader() {
         put32(rel_bc, 0x0000FFFFU);
         sh::Shader rel;
         const bool rel_ok = sh::translate(std::span<const std::uint8_t>(rel_bc), rel);
+        expect(rel_ok && rel.glsl.find(", 0, 103)]") != std::string::npos && rel.glsl.find(", 0, 255)]") == std::string::npos,
+               "d3d9 shader: a relative constant index stays inside the registers the CTAB bounds");
         expect(rel_ok && rel.uses_rel_c && rel.max_c_reg == 104U,
                "d3d9 shader: a relative constant access is bounded by the CTAB's float registers (104, not 256)");
     }

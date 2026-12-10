@@ -938,6 +938,14 @@ inline void bound_relative_constants(std::span<const std::uint8_t> bytes, Shader
         if (e.reg_set == 2U) end = std::max<std::uint32_t>(end, std::uint32_t{e.reg_index} + e.reg_count);
     }
     out.max_c_reg = std::min<std::uint32_t>(256U, end);
+    // Only `max_c_reg` registers are uploaded: a relative index past them must stay inside, not
+    // read what an earlier draw left in the ring (D3D9 would read the device's register there).
+    if (out.max_c_reg == 0U || out.max_c_reg >= 256U) return;
+    const std::string from = ", 0, 255)]";
+    const std::string to = ", 0, " + std::to_string(out.max_c_reg - 1U) + ")]";
+    for (std::size_t at = out.glsl.find(from); at != std::string::npos; at = out.glsl.find(from, at + to.size())) {
+        out.glsl.replace(at, from.size(), to);
+    }
 }
 
 struct PreshaderOperand {
