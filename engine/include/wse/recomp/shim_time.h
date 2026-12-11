@@ -155,8 +155,23 @@ public:
                             std::chrono::system_clock::now().time_since_epoch()).count();
         return static_cast<std::uint64_t>(ns / 100 + kFileTimeUnixEpoch);
     }
-    // Monotonic 100 ns ticks (the performance counter).
+    // Monotonic 100 ns ticks (the performance counter). On ARM64 the CPU's virtual counter is read
+    // directly: the game calls QueryPerformanceCounter so often that the clock_gettime call behind
+    // steady_clock took 12% of its main thread in a battle (simpleperf, 2026-12-11). The counter
+    // is the one CLOCK_MONOTONIC is built on, and counts through sleep as Windows' QPC does.
     [[nodiscard]] static std::int64_t counter_now() noexcept {
+#if defined(__aarch64__)
+        static const std::uint64_t freq = [] {
+            std::uint64_t f = 0;
+            asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+            return f;
+        }();
+        if (freq != 0U) {
+            std::uint64_t t = 0;
+            asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+            return static_cast<std::int64_t>((static_cast<unsigned __int128>(t) * 10000000U) / freq);
+        }
+#endif
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
                    std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
     }
