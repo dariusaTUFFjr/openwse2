@@ -24,7 +24,7 @@ inline constexpr std::uint64_t kQuadContainsVa = 0x1402D5E40ULL;
 inline constexpr std::uint64_t kQuadGridSlotVa = 0x140668888ULL;   // the global holding the grid pointer
 inline constexpr std::uint64_t kGetMinBoundVa = 0x140258680ULL;    // rglBodyPart::getMinBound: lea rax, [rcx+0x38]
 inline constexpr std::uint64_t kGetMaxBoundVa = 0x140258690ULL;    // rglBodyPart::getMaxBound: lea rax, [rcx+0x48]
-inline constexpr std::uint32_t kMinQuadAreaBits = 0x3D23D70AU;     // 0.04f, the constant at 0x140577320
+inline constexpr std::uint32_t kMinQuadAreaBits = 0x3D23D70AU;     // 0.04f, the .rdata minimum area getQuadAtPosition reads
 
 namespace quad_detail {
 template <class T>

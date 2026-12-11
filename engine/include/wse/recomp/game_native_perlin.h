@@ -33,7 +33,7 @@ inline constexpr std::uint64_t kRglPerlinVa = 0x1402CB890ULL;        // ?rglPerl
 inline constexpr std::uint64_t kRglPerlinOctaveVa = 0x1402CB710ULL;  // ?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z
 inline constexpr std::uint64_t kPerlinPermVa = 0x140619970ULL;  // 256 bytes, a permutation of 0..255 (.data)
 inline constexpr std::uint64_t kPerlinGradVa = 0x140618D70ULL;  // 256 gradients of 3 floats (.data)
-inline constexpr std::uint32_t kOctaveFalloffBits = 0x3F1C28F6U;  // 0.61f, the constant at 0x14057759C
+inline constexpr std::uint32_t kOctaveFalloffBits = 0x3F1C28F6U;  // 0.61f, the .rdata constant rglPerlinOctave multiplies by
 
 namespace perlin_detail {
 
@@ -101,7 +101,7 @@ inline void perlin_core(float* acc, float scale, const float* pos, const std::ui
     const float fx = F::div(F::add(pos[0], 1.0F), scale);
     const float fy = F::div(F::add(pos[1], 1.0F), scale);
     const float fz = F::div(F::add(pos[2], 1.0F), scale);
-    const std::int32_t ix = cvttss2si(std::floor(fx));  // floorf at 0x1404D8D18
+    const std::int32_t ix = cvttss2si(std::floor(fx));  // the floorf rglPerlin calls
     const std::int32_t iy = cvttss2si(std::floor(fy));
     const std::int32_t iz = cvttss2si(std::floor(fz));
     const auto ux = static_cast<std::uint32_t>(ix);
@@ -186,7 +186,7 @@ inline void perlin_octave_core(float* res, float freq, float persistence, std::i
 // rglPerlin (VA 0x1402CB890), `rglVector4 rglPerlin(float scale, const rglVector4& pos)`.
 // Lattice noise over the 256-entry permutation and gradient tables (both static .data, read only
 // by this function; read here through the pointers so a changed table is honoured): the point
-// (pos + 1) / scale, floorf (0x1404D8D18) and cvttss2si for the cell, the 8 corner gradients
+// (pos + 1) / scale, floorf and cvttss2si for the cell, the 8 corner gradients
 // weighted by 1 - 3t^2 + 2|t|^3 per axis and dotted per component with the offset to the corner.
 // The x86 code ADDS the 8 terms to the x, y, z already in its result buffer (the w float is not
 // written); `out` is that buffer. Not a leaf: it calls floorf three times, which is pure apart from
