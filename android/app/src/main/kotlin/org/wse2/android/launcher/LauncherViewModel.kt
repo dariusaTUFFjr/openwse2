@@ -5,8 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
@@ -601,56 +599,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         pendingIconButtonId = null
         val mod = activeModuleFolderName()
         executor.execute {
-            val ok = try {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                app.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, bounds)
-                }
-                val rawW = bounds.outWidth
-                val rawH = bounds.outHeight
-                if (rawW > 0 && rawH > 0) {
-                    var sample = 1
-                    while ((rawW / (sample * 2)) >= 256 && (rawH / (sample * 2)) >= 256) {
-                        sample *= 2
-                    }
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val decoded = app.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream, null, opts)
-                    }
-                    if (decoded != null) {
-                        var cropped: Bitmap? = null
-                        var scaled: Bitmap? = null
-                        try {
-                            val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
-                            val x0 = (decoded.width - side) / 2
-                            val y0 = (decoded.height - side) / 2
-                            cropped = Bitmap.createBitmap(decoded, x0, y0, side, side)
-                            scaled = Bitmap.createScaledBitmap(cropped, 128, 128, true)
-                            val dst = ModuleProfileStore.buttonIconFile(app.filesDir, mod, buttonId)
-                            dst.parentFile?.mkdirs()
-                            val tmp = File(dst.parentFile, "${dst.name}.tmp")
-                            tmp.outputStream().use { out ->
-                                scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
-                            }
-                            if (!tmp.renameTo(dst)) {
-                                tmp.copyTo(dst, overwrite = true)
-                                tmp.delete()
-                            }
-                            true
-                        } finally {
-                            if (scaled != null && scaled !== cropped && scaled !== decoded) scaled.recycle()
-                            if (cropped != null && cropped !== decoded) cropped.recycle()
-                            decoded.recycle()
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } catch (_: Throwable) {
-                false
-            }
+            val ok = ModuleProfileStore.importButtonIcon(app.contentResolver, uri, app.filesDir, mod, buttonId)
             mainHandler.post {
                 if (!isCleared.get()) {
                     if (ok) {

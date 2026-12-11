@@ -1375,6 +1375,9 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     o.quiet = false;
     o.frame_limit = frames <= 0 ? 0 : static_cast<std::uint64_t>(frames);
     o.log = report;
+    o.on_text_focus = [hud](bool focused) {
+        if (hud) hud->ui_action(focused ? "text_focus_on" : "text_focus_off");
+    };
     o.progress = [hud](const std::string& image, std::size_t done, std::size_t total) {
         std::ofstream(g_progress_path) << image << " " << done << " " << total << "\n";
         if (hud && total > 0 && done < total) {

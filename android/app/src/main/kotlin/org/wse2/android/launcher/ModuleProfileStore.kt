@@ -1,5 +1,9 @@
 package org.wse2.android.launcher
 
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import org.json.JSONObject
 import java.io.File
 
@@ -24,7 +28,10 @@ data class ModuleControlsPrefs(
     val gamepadSensitivity: Float = 1.0f,
     val fpsPillCompact: Boolean = false,
     val fpsPillXFrac: Float = -1f,
-    val fpsPillYFrac: Float = -1f
+    val fpsPillYFrac: Float = -1f,
+    // Typing keyboard: false = Phone keyboard (opens by itself when the game wants text),
+    // true = External keyboard (never opens by itself; the manual Keyboard button still works).
+    val externalKeyboard: Boolean = false
 )
 
 data class ModulePicturePrefs(
@@ -98,7 +105,8 @@ object ModuleProfileStore {
                 gamepadSensitivity = obj.optDouble("gamepadSensitivity", fallback.gamepadSensitivity.toDouble()).toFloat().coerceIn(0.25f, 2.5f),
                 fpsPillCompact = obj.optBoolean("fpsPillCompact", fallback.fpsPillCompact),
                 fpsPillXFrac = obj.optDouble("fpsPillXFrac", fallback.fpsPillXFrac.toDouble()).toFloat(),
-                fpsPillYFrac = obj.optDouble("fpsPillYFrac", fallback.fpsPillYFrac.toDouble()).toFloat()
+                fpsPillYFrac = obj.optDouble("fpsPillYFrac", fallback.fpsPillYFrac.toDouble()).toFloat(),
+                externalKeyboard = obj.optBoolean("externalKeyboard", fallback.externalKeyboard)
             )
         } catch (_: Throwable) {
             fallback
@@ -127,6 +135,7 @@ object ModuleProfileStore {
             .put("fpsPillCompact", prefs.fpsPillCompact)
             .put("fpsPillXFrac", prefs.fpsPillXFrac.toDouble())
             .put("fpsPillYFrac", prefs.fpsPillYFrac.toDouble())
+            .put("externalKeyboard", prefs.externalKeyboard)
         val dir = UserStorage.moduleProfileDir(filesDir, moduleName)
         return writeAtomicText(File(dir, CONTROLS_PREFS_FILE), obj.toString(2))
     }
@@ -142,6 +151,67 @@ object ModuleProfileStore {
     fun deleteButtonIcon(filesDir: File, moduleName: String, buttonId: String): Boolean {
         val f = buttonIconFile(filesDir, moduleName, buttonId)
         return !f.exists() || f.delete()
+    }
+
+    /**
+     * Decodes a picked image, crops it to a centred square, scales it to 128x128 and saves it as
+     * the button's PNG icon. Blocking: call off the UI thread. Returns false if it could not.
+     */
+    fun importButtonIcon(
+        resolver: ContentResolver,
+        uri: Uri,
+        filesDir: File,
+        moduleName: String,
+        buttonId: String
+    ): Boolean = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW > 0 && rawH > 0) {
+            var sample = 1
+            while ((rawW / (sample * 2)) >= 256 && (rawH / (sample * 2)) >= 256) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, opts)
+            }
+            if (decoded != null) {
+                var cropped: Bitmap? = null
+                var scaled: Bitmap? = null
+                try {
+                    val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
+                    val x0 = (decoded.width - side) / 2
+                    val y0 = (decoded.height - side) / 2
+                    cropped = Bitmap.createBitmap(decoded, x0, y0, side, side)
+                    scaled = Bitmap.createScaledBitmap(cropped, 128, 128, true)
+                    val dst = buttonIconFile(filesDir, moduleName, buttonId)
+                    dst.parentFile?.mkdirs()
+                    val tmp = File(dst.parentFile, "${dst.name}.tmp")
+                    tmp.outputStream().use { out ->
+                        scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    }
+                    if (!tmp.renameTo(dst)) {
+                        tmp.copyTo(dst, overwrite = true)
+                        tmp.delete()
+                    }
+                    true
+                } finally {
+                    if (scaled != null && scaled !== cropped && scaled !== decoded) scaled.recycle()
+                    if (cropped != null && cropped !== decoded) cropped.recycle()
+                    decoded.recycle()
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } catch (_: Throwable) {
+        false
     }
 
     fun hasAnyButtonIcons(filesDir: File, moduleName: String): Boolean {

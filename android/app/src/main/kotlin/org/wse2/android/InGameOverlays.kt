@@ -358,6 +358,7 @@ internal class QuickOptionsOverlay(
         fun onFpsCompactChanged(compact: Boolean)
         fun onResetFpsPillPosition()
         fun onOpenKeyboard()
+        fun onOpenControlsEditor()
         fun onEnterLayoutEdit()
         fun onSendEscape()
         fun onSendQuickSave()
@@ -508,6 +509,15 @@ internal class QuickOptionsOverlay(
 
         fun buildControlsTab(): View = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            addView(
+                s.pillButton("Controls Editor", primary = true, sp = 12f, padH = 10, padV = 8) {
+                    dismiss(notifyDismissed = false)
+                    callbacks.onOpenControlsEditor()
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = s.dp(6)
+                }
+            )
             addView(
                 s.switchRow("Show touch controls", initial = callbacks.showTouchControls) {
                     callbacks.showTouchControls = it

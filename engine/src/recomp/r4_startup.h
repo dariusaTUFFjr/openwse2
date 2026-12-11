@@ -64,6 +64,10 @@ struct StartupOptions {
     std::function<void(const std::string& text)> log;
     // Translation progress: batches done of the batches to translate, per image ("exe", "lua5164").
     std::function<void(const std::string& image, std::size_t done, std::size_t total)> progress;
+    // A game text box gained (true) or lost (false) the keyboard focus (`rglTextBoxWidget`
+    // obtainFocus / loseFocus): the embedder can open or close an on-screen keyboard. Called on the
+    // game thread after the game's own function returns.
+    std::function<void(bool focused)> on_text_focus;
 };
 
 // Exit codes of the process (`run_startup` ends it with `_Exit` once the exe has started).

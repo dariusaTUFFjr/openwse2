@@ -666,6 +666,24 @@ fun ControlsEditorScreen(
                 )
             }
 
+            // Which keyboard the player types with when the game asks for text (names, saves).
+            LauncherSectionHeader(title = "Typing")
+            LauncherGroupedCard {
+                TileGridListItem(
+                    headline = "Typing keyboard",
+                    supporting = if (prefs.externalKeyboard) {
+                        "Type on your connected keyboard. The on-screen keyboard stays closed (the Keyboard button in the game menu still opens it)."
+                    } else {
+                        "The on-screen keyboard opens by itself when the game asks you to type."
+                    },
+                    options = listOf("Phone keyboard", "External keyboard"),
+                    selectedIndex = if (prefs.externalKeyboard) 1 else 0,
+                    columns = 2,
+                    enabled = true,
+                    onSelected = { idx -> prefs = prefs.copy(externalKeyboard = idx == 1) }
+                )
+            }
+
             // Theme presets + progressive custom colors for buttons & radial scroll wheels
             LauncherSectionHeader(title = "Theme & colors")
             LauncherGroupedCard {

@@ -44,6 +44,8 @@
 #include "wse/platform/vfs.h"
 #include "wse/recomp/batch_budget.h"
 #include "wse/recomp/crt_native.h"
+#include "wse/recomp/game_native_perlin.h"
+#include "wse/recomp/game_native_quad.h"
 #include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/pdb_reader.h"
@@ -472,7 +474,12 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
              p.name == "?endBatch@rglAsyncTaskPool@@QEAAXXZ" ||
              // the host C runtime overrides (crt_native.h, wired below): a caller in the same
              // batch would call the translated copy directly
-             p.name == "memcpy" || p.name == "memset" || p.name == "floorf" || p.name == "ceilf")) {
+             p.name == "memcpy" || p.name == "memset" || p.name == "floorf" || p.name == "ceilf" ||
+             // the host versions of hot game functions (game_native_*.h, wired below)
+             p.name == "?rglPerlin@@YA?AVrglVector4@@MAEBV1@@Z" || p.name == "?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z" ||
+             p.name == "?getQuadAtPosition@mbGame@@QEAAPEAVrglQuad@@AEBVrglVector2@@PEAV2@@Z" || p.name == "?contains@rglQuad@@QEBA_NAEBVrglVector2@@@Z" ||
+             // the text box focus hooks (`StartupOptions::on_text_focus`)
+             p.name == "?obtainFocus@rglTextBoxWidget@@UEAAXXZ" || p.name == "?loseFocus@rglTextBoxWidget@@UEAAXXZ")) {
             hooked_vas.insert(pva);
         }
     }
@@ -1036,6 +1043,9 @@ ScriptTelemetry g_script_telemetry;
 kernel::Kernel* g_end_batch_kern = nullptr;
 std::uint64_t g_task_pool_va = 0;
 GuestFn g_orig_end_batch = nullptr;
+GuestFn g_orig_text_focus_on = nullptr;
+GuestFn g_orig_text_focus_off = nullptr;
+std::function<void(bool)> g_on_text_focus;
 
 void hook_trigger_mgr_execute(CpuState* s) { g_script_telemetry.on_trigger_manager_execute(s); }
 void hook_block_execute(CpuState* s) { g_script_telemetry.on_block_execute(s); }
@@ -1048,6 +1058,14 @@ void hook_end_batch(CpuState* s) {
         return;
     }
     if (g_orig_end_batch != nullptr) g_orig_end_batch(s);
+}
+void hook_text_focus_on(CpuState* s) {
+    g_orig_text_focus_on(s);
+    g_on_text_focus(true);
+}
+void hook_text_focus_off(CpuState* s) {
+    g_orig_text_focus_off(s);
+    g_on_text_focus(false);
 }
 std::mutex g_raise_m;
 std::string g_last_raise;  // the last RaiseException's report (under g_raise_m)
@@ -1447,35 +1465,42 @@ int run_startup(StartupOptions& o) {
         // Runs on every import call of every thread: the count is added in steps of 64 per
         // thread, and a slot this thread has already seen skips the shared index (a direct-mapped
         // per-thread cache), so most calls touch no shared cache line but the ring's.
-        thread_local std::uint32_t pending = 0;
-        thread_local std::uint64_t seen_here[256] = {};
-        // The thread's own newest import (`g_thread_now`): a plain store to its own line.
-        thread_local std::atomic<std::uint64_t>* now = nullptr;
-        if (now == nullptr) {
+        // All per-thread state is one thread_local: each separate one cost a TLS descriptor call
+        // into the dynamic linker on every import call (profile 2026-12-11: the trace 6% and
+        // linker64 1.7% of the game thread in battle).
+        struct PerThread {
+            std::uint32_t pending = 0;
+            std::uint64_t seen_here[256] = {};
+            // The thread's own newest import (`g_thread_now`): a plain store to its own line.
+            std::atomic<std::uint64_t>* now = nullptr;
+            std::uint64_t recent_here[4] = {};
+            std::uint32_t recent_next = 0;
+        };
+        thread_local PerThread pt;
+        if (pt.now == nullptr) {
             const std::size_t i = g_thread_now_count.fetch_add(1, std::memory_order_acq_rel);
-            now = &g_thread_now[std::min(i, kThreadNow - 1)].slot;
+            pt.now = &g_thread_now[std::min(i, kThreadNow - 1)].slot;
         }
-        now->store(slot, std::memory_order_relaxed);
+        pt.now->store(slot, std::memory_order_relaxed);
         // The shared "latest" ring: a call goes in when this thread made none to that import among
         // its last 4 ring entries, and once every 64 calls of a thread anyway. A thread repeating a
         // few imports in a loop (an idle ConcRT worker calls QueryPerformanceCounter millions of
         // times a second, 2026-12-05) no longer takes the shared ring position on every call, so
         // the ring can miss a repeat; the per-thread entry above always holds the newest.
-        thread_local std::uint64_t recent_here[4] = {};
-        thread_local std::uint32_t recent_next = 0;
-        bool ring = pending == 63U;
-        if (++pending == 64) {
+        bool ring = pt.pending == 63U;
+        if (++pt.pending == 64) {
             g_calls.fetch_add(64, std::memory_order_relaxed);
-            pending = 0;
+            pt.pending = 0;
         }
         if (!ring) {
-            ring = recent_here[0] != slot && recent_here[1] != slot && recent_here[2] != slot && recent_here[3] != slot;
+            ring = pt.recent_here[0] != slot && pt.recent_here[1] != slot && pt.recent_here[2] != slot &&
+                   pt.recent_here[3] != slot;
         }
         if (ring) {
-            recent_here[recent_next++ & 3U] = slot;
+            pt.recent_here[pt.recent_next++ & 3U] = slot;
             g_ring[g_ring_pos.fetch_add(1, std::memory_order_relaxed) % kRecent].store(slot, std::memory_order_relaxed);
         }
-        std::uint64_t& cached = seen_here[(slot >> 3) & 255U];
+        std::uint64_t& cached = pt.seen_here[(slot >> 3) & 255U];
         if (cached == slot) return;
         cached = slot;
         const auto it = g_slot_index.find(slot);
@@ -1566,6 +1591,40 @@ int run_startup(StartupOptions& o) {
             }
         }
         out("native C runtime: %s\n", crt_on.empty() ? "none" : crt_on.c_str());
+        // Host versions of hot game functions, bit-identical to the x86 code (proven against the
+        // exe's own bytes in recomp_test): battle terrain noise and the world map's quad lookup.
+        const std::pair<const char*, GuestFn> game_fns[] = {
+            {"?rglPerlin@@YA?AVrglVector4@@MAEBV1@@Z", &game_native::rgl_perlin_fn},
+            {"?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z", &game_native::rgl_perlin_octave_fn},
+            {"?getQuadAtPosition@mbGame@@QEAAPEAVrglQuad@@AEBVrglVector2@@PEAV2@@Z", &game_native::get_quad_at_position_fn},
+            {"?contains@rglQuad@@QEBA_NAEBVrglVector2@@@Z", &game_native::quad_contains_fn}};
+        std::size_t game_on = 0;
+        for (const auto& [name, fn] : game_fns) {
+            for (const PdbSym& sym : g_pdb_syms) {
+                if (sym.name == name) {
+                    if (rt.override_function(sym.va, fn) != nullptr) ++game_on;
+                    break;
+                }
+            }
+        }
+        out("native game functions: %zu of %zu\n", game_on, std::size(game_fns));
+        if (o.on_text_focus) {
+            g_on_text_focus = o.on_text_focus;
+            for (const PdbSym& sym : g_pdb_syms) {
+                if (sym.name == "?obtainFocus@rglTextBoxWidget@@UEAAXXZ") g_orig_text_focus_on = rt.override_function(sym.va, &hook_text_focus_on);
+                else if (sym.name == "?loseFocus@rglTextBoxWidget@@UEAAXXZ") g_orig_text_focus_off = rt.override_function(sym.va, &hook_text_focus_off);
+            }
+            // Both or neither: a focus that is never lost would keep the keyboard open.
+            if (g_orig_text_focus_on == nullptr || g_orig_text_focus_off == nullptr) {
+                for (const PdbSym& sym : g_pdb_syms) {
+                    if (sym.name == "?obtainFocus@rglTextBoxWidget@@UEAAXXZ" && g_orig_text_focus_on != nullptr) (void)rt.override_function(sym.va, g_orig_text_focus_on);
+                    if (sym.name == "?loseFocus@rglTextBoxWidget@@UEAAXXZ" && g_orig_text_focus_off != nullptr) (void)rt.override_function(sym.va, g_orig_text_focus_off);
+                }
+                g_orig_text_focus_on = nullptr;
+                g_orig_text_focus_off = nullptr;
+            }
+            out("text box focus hook: %s\n", g_orig_text_focus_on != nullptr ? "on" : "off");
+        }
     }
     {
         std::size_t patched_edges = 0;

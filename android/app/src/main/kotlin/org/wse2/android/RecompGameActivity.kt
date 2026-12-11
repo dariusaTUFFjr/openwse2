@@ -41,16 +41,23 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import androidx.activity.ComponentDialog
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.ComposeView
+import org.wse2.android.launcher.ControlsEditorScreen
 import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
 import org.wse2.android.launcher.ModuleProfileStore
 import org.wse2.android.launcher.R4Native
+import org.wse2.android.launcher.theme.Wse2Theme
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -71,6 +78,13 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private lateinit var editLayoutBar: LinearLayout
     private var quickOptionsOverlay: QuickOptionsOverlay? = null
     private var keyboardOverlay: InGameKeyboardOverlay? = null
+    private var controlsEditorDialog: ComponentDialog? = null
+    // Bumped when a picked button image is saved, so the open editor reloads its icons.
+    private val controlsIconRefresh = mutableIntStateOf(0)
+    private var pendingIconButtonId: String? = null
+    private var activityResumed = false
+    // True only while the on-screen keyboard is open because the game asked for text.
+    private var keyboardOpenedByGame = false
 
     private val started = AtomicBoolean(false)
     private val finishing = AtomicBoolean(false)
@@ -101,6 +115,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var hapticWhenHit = true
     private var hapticWhenDealing = true
     private var hapticStrength = 60
+    @Volatile private var externalKeyboard = false
 
     private var pictureSharpen = true
     private var pictureFxaa = false
@@ -197,20 +212,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         )
 
         // Optional non-touch-intercepting overlay for user-picked external PNG button icons.
-        if (ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)) {
-            val iconsOverlay = CustomButtonIconsView(this, filesDir, activeModule).apply {
-                isClickable = false
-                isFocusable = false
-            }
-            customIconsView = iconsOverlay
-            root.addView(
-                iconsOverlay,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
+        rebuildCustomIconsView()
 
         var lastInsets: WindowInsets? = null
         fun updateSafeArea(v: View, insets: WindowInsets?) {
@@ -448,6 +450,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onPause() {
         super.onPause()
+        activityResumed = false
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
         if (started.get() && R4Native.loadError == null) {
@@ -457,13 +460,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         applyImmersiveFullscreen()
         registerGyroIfEnabled()
         if (customIconsView != null) {
             telemetryHandler.removeCallbacks(customIconsRefresher)
             telemetryHandler.postDelayed(customIconsRefresher, 50L)
         }
-        if (started.get() && R4Native.loadError == null) {
+        // The controls editor keeps the game paused until it closes (the image picker resumes us).
+        if (started.get() && R4Native.loadError == null && controlsEditorDialog == null) {
             R4Native.nativeSetPaused(false)
         }
     }
@@ -1013,6 +1018,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 },
                 onDismissed = {
                     keyboardOverlay = null
+                    keyboardOpenedByGame = false
                     applyImmersiveFullscreen()
                 }
             )
@@ -1120,6 +1126,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     applyHudPillPosition()
                 }
                 override fun onOpenKeyboard() = showSoftKeyboardDialog()
+                override fun onOpenControlsEditor() = showControlsEditor()
                 override fun onEnterLayoutEdit() = enterLayoutEditMode()
                 override fun onSendEscape() {
                     pulseKey(0x01, 0x1B)
@@ -1145,6 +1152,152 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             quickOptionsOverlay = overlay
             overlay.show()
         }
+    }
+
+    // The game asked for text (text_focus_on) or stopped asking (text_focus_off). May come from
+    // the game thread and repeat: only the first "on" opens the keyboard, and "off" closes it only
+    // if it was opened that way (never one the player opened with the Keyboard button).
+    private fun onGameTextFocus(focused: Boolean) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (focused) {
+                if (externalKeyboard || keyboardOverlay?.isShowing == true) return@runOnUiThread
+                if (controlsEditorDialog != null || quickOptionsOverlay?.isShowing == true) return@runOnUiThread
+                showSoftKeyboardDialog() // on the UI thread this runs at once
+                keyboardOpenedByGame = keyboardOverlay?.isShowing == true
+            } else if (keyboardOpenedByGame) {
+                keyboardOpenedByGame = false
+                keyboardOverlay?.dismiss()
+            }
+        }
+    }
+
+    // Full-screen launcher Controls Editor over the paused game; on close the game takes the new
+    // layout and settings at once.
+    private fun showControlsEditor() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || controlsEditorDialog != null) return@runOnUiThread
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
+                surfaceView.releasePointerCapture()
+            }
+            keyboardOverlay?.dismiss()
+            quickOptionsOverlay?.dismiss(notifyDismissed = false)
+            if (editLayoutBar.visibility == View.VISIBLE) finishLayoutEdit(save = false)
+            // The editor reads the saved files: save what the game menu changed first.
+            savePrefs()
+            if (started.get() && R4Native.loadError == null) {
+                R4Native.nativeSetPaused(true)
+            }
+            val dialog = ComponentDialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
+            val content = ComposeView(dialog.context).apply {
+                setContent {
+                    Wse2Theme {
+                        ControlsEditorScreen(
+                            moduleName = activeModule,
+                            iconRefreshVersion = controlsIconRefresh.intValue,
+                            onRequestPickExternalIcon = { buttonId -> openButtonIconPicker(buttonId) },
+                            onClose = { dialog.dismiss() }
+                        )
+                    }
+                }
+            }
+            dialog.setContentView(content)
+            dialog.setOnDismissListener { onControlsEditorClosed() }
+            dialog.window?.let { w ->
+                w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    w.attributes = w.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+            }
+            controlsEditorDialog = dialog
+            dialog.show()
+            dialog.window?.let { applyImmersiveFullscreen(it) }
+        }
+    }
+
+    private fun onControlsEditorClosed() {
+        controlsEditorDialog = null
+        pendingIconButtonId = null
+        loadPrefs()
+        pushLiveConfig()
+        if (R4Native.loadError == null) {
+            val layoutJson = ModuleProfileStore.loadTouchLayoutJson(filesDir, activeModule)
+            if (layoutJson != null) {
+                R4Native.nativeImportTouchLayoutJson(layoutJson)
+            } else {
+                R4Native.nativeResetTouchLayout() // the editor's Reset deletes the saved layout
+            }
+        }
+        unregisterGyro()
+        if (activityResumed) registerGyroIfEnabled()
+        rebuildCustomIconsView()
+        if (activityResumed && started.get() && R4Native.loadError == null) {
+            R4Native.nativeSetPaused(false)
+        }
+        applyImmersiveFullscreen()
+    }
+
+    // (Re)creates the overlay that draws the player's own button images, if there are any.
+    private fun rebuildCustomIconsView() {
+        telemetryHandler.removeCallbacks(customIconsRefresher)
+        customIconsView?.let { rootContainer.removeView(it) }
+        customIconsView = null
+        if (!ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)) return
+        val iconsOverlay = CustomButtonIconsView(this, filesDir, activeModule).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        customIconsView = iconsOverlay
+        // Right above the game picture, under the FPS badge and menus.
+        rootContainer.addView(
+            iconsOverlay,
+            rootContainer.indexOfChild(surfaceView) + 1,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        if (started.get()) {
+            telemetryHandler.postDelayed(customIconsRefresher, 50L)
+        }
+    }
+
+    private fun openButtonIconPicker(buttonId: String) {
+        pendingIconButtonId = buttonId
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            startActivityForResult(intent, REQUEST_PICK_BUTTON_ICON)
+        } catch (_: Throwable) {
+            pendingIconButtonId = null
+            Toast.makeText(this, "Could not open the image picker.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_BUTTON_ICON) return
+        val buttonId = pendingIconButtonId ?: return
+        pendingIconButtonId = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        val module = activeModule
+        Thread {
+            val ok = ModuleProfileStore.importButtonIcon(contentResolver, uri, filesDir, module, buttonId)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (ok) {
+                    controlsIconRefresh.intValue += 1
+                } else {
+                    Toast.makeText(this, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun enterLayoutEditMode() {
@@ -1207,6 +1360,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         hapticWhenHit = c.hapticWhenHit
         hapticWhenDealing = c.hapticWhenDealing
         hapticStrength = c.hapticStrength
+        externalKeyboard = c.externalKeyboard
 
         val fallbackPic = ModulePicturePrefs(
             sharpen = intent.getFloatExtra(EXTRA_SHARPNESS, 0.2f) > 0.01f,
@@ -1256,7 +1410,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 gamepadSensitivity = gamepadSensitivity,
                 fpsPillCompact = fpsPillCompact,
                 fpsPillXFrac = fpsPillXFrac,
-                fpsPillYFrac = fpsPillYFrac
+                fpsPillYFrac = fpsPillYFrac,
+                externalKeyboard = externalKeyboard
             )
         )
     }
@@ -1383,6 +1538,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 when (action) {
                     "pause_drawer" -> showQuickDrawer()
                     "soft_keyboard" -> showSoftKeyboardDialog()
+                    "text_focus_on" -> onGameTextFocus(true)
+                    "text_focus_off" -> onGameTextFocus(false)
                     "first_frame" -> {
                         if (firstFrameShown.compareAndSet(false, true)) {
                             runOnUiThread {
@@ -1597,16 +1754,16 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     }
 
     @Suppress("DEPRECATION")
-    private fun applyImmersiveFullscreen() {
+    private fun applyImmersiveFullscreen(target: Window = window) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let { controller ->
+            target.setDecorFitsSystemWindows(false)
+            target.insetsController?.let { controller ->
                 controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                 controller.systemBarsBehavior =
                     WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         } else {
-            window.decorView.systemUiVisibility = (
+            target.decorView.systemUiVisibility = (
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                     View.SYSTEM_UI_FLAG_FULLSCREEN or
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -1637,6 +1794,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_SHADER_CACHE_DIR = "wse.recomp.shader_cache_dir"
         const val EXTRA_MAX_TEXTURE_SIZE = "wse.recomp.max_texture_size"
         private const val MAX_RENDER_LINES = 1080
+        private const val REQUEST_PICK_BUTTON_ICON = 4101
         const val EXTRA_SHARPNESS = "wse.recomp.sharpness"
         const val EXTRA_FXAA = "wse.recomp.fxaa"
         const val EXTRA_CUSTOM_DRIVER_SHARED_BUFFERS = "wse.recomp.custom_driver_shared_buffers"
