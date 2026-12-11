@@ -840,7 +840,7 @@ private:
         std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
         std::shared_ptr<const std::vector<std::uint8_t>> stream_bytes;
         std::unique_ptr<wse::asset::AudioStreamDecoder> initial_stream;
-        // A short Ogg sound keeps its file bytes in `stream_bytes` until its first play decodes it.
+        // A short Ogg or MP3 sound keeps its file bytes in `stream_bytes` until its first play decodes it.
         bool decode_on_play = false;
         std::int64_t counted_bytes = 0;  // in `sound_bytes_live()` while this sound exists
         Sound() = default;
@@ -1055,7 +1055,7 @@ private:
                         snd->pcm = std::move(pcm);
                     }
                 }
-            } else if (!probe_ogg_sound(*snd, raw_bytes, sound_name, codec.get())) {
+            } else if (!probe_compressed_sound(*snd, raw_bytes, sound_name, codec.get())) {
                 auto pcm = std::make_shared<wse::asset::AudioPcmBuffer>();
                 std::string err;
                 if (wse::asset::decode_audio_bytes(raw_bytes, sound_name, codec.get(), *pcm, &err) && pcm->valid()) {
@@ -1098,13 +1098,15 @@ private:
                                          std::memory_order_relaxed);
     }
 
-    // An Ogg Vorbis sound's length is in its last page's header: no full decode at createSound.
-    // A long one streams from its bytes as it plays (as before); a short one is decoded at its
-    // first play (`decode_on_play`), so the hundreds a module never plays cost neither the start-up
-    // decode nor their PCM in RAM. False (the caller decodes) when it is not Ogg or the probe fails.
-    static bool probe_ogg_sound(Sound& snd, std::vector<std::uint8_t>& raw_bytes, const std::string& name,
-                                wse::asset::AudioCodecBackend* codec) {
-        if (wse::asset::detect_audio_codec(raw_bytes, name) != wse::asset::AudioCodecKind::ogg) return false;
+    // An Ogg Vorbis or MP3 sound's length comes from its headers (the last Ogg page; every MP3
+    // frame header, not decoded): no full decode at createSound. A long one streams from its bytes
+    // as it plays (as before); a short one is decoded at its first play (`decode_on_play`), so the
+    // hundreds a module never plays cost neither the start-up decode nor their PCM in RAM. False
+    // (the caller decodes) for WAV or when the probe fails.
+    static bool probe_compressed_sound(Sound& snd, std::vector<std::uint8_t>& raw_bytes, const std::string& name,
+                                       wse::asset::AudioCodecBackend* codec) {
+        const auto kind = wse::asset::detect_audio_codec(raw_bytes, name);
+        if (kind != wse::asset::AudioCodecKind::ogg && kind != wse::asset::AudioCodecKind::mp3) return false;
         std::string err;
         const auto probe = wse::asset::open_audio_stream(raw_bytes, name, codec, &err);
         if (!probe || probe->total_frames() == 0U || probe->sample_rate() == 0U || probe->channels() == 0U) {

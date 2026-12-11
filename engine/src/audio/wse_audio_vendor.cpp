@@ -166,14 +166,22 @@ public:
             return false;
         }
         out_channels_ = raw_channels_;  // MPEG audio is mono or stereo
-        // `drmp3_get_pcm_frame_count` would walk every frame header of the file and
-        // seek back; the mixer never needs the length, so report "unknown" (0).
         return true;
     }
 
     [[nodiscard]] std::uint32_t sample_rate() const noexcept override { return mp3_.sampleRate; }
     [[nodiscard]] std::uint16_t channels() const noexcept override { return out_channels_; }
-    [[nodiscard]] std::uint64_t total_frames() const noexcept override { return 0U; }
+    // Walks the frame headers (no decoding) once, on first ask: createSound needs the length, the
+    // mixer's per-play decoders never ask. Leaves the decoder at the frame it was at.
+    [[nodiscard]] std::uint64_t total_frames() const noexcept override {
+        if (!opened_) return 0U;
+        if (!total_known_) {
+            total_ = static_cast<std::uint64_t>(drmp3_get_pcm_frame_count(&mp3_));
+            total_known_ = true;
+            (void)drmp3_seek_to_pcm_frame(&mp3_, static_cast<drmp3_uint64>(cursor_));
+        }
+        return total_;
+    }
     [[nodiscard]] std::uint64_t cursor_frame() const noexcept override { return cursor_; }
 
     [[nodiscard]] bool seek_start() override {
@@ -202,8 +210,10 @@ public:
 
 private:
     std::vector<std::uint8_t> bytes_;
-    drmp3 mp3_{};
+    mutable drmp3 mp3_{};
     bool opened_ = false;
+    mutable bool total_known_ = false;
+    mutable std::uint64_t total_ = 0;
     std::uint16_t raw_channels_ = 0;
     std::uint16_t out_channels_ = 0;
     std::uint64_t cursor_ = 0;

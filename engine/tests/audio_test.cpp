@@ -455,6 +455,8 @@ void test_ogg_and_mp3_codecs_and_streaming() {
     expect(ogg_stream != nullptr && ogg_stream->sample_rate() == 44100U &&
                ogg_stream->channels() == 1U,
            "opens Ogg Vorbis stream decoder");
+    expect(ogg_stream != nullptr && ogg_stream->total_frames() == ogg_pcm.frame_count(),
+           "Ogg stream length from the last page matches the full decode (createSound uses it)");
     if (ogg_stream != nullptr) {
         std::vector<float> chunk;
         std::size_t total = 0;
@@ -477,6 +479,8 @@ void test_ogg_and_mp3_codecs_and_streaming() {
            "decodes MP3 memory payload with non-zero RMS");
 
     auto mp3_stream = open_audio_stream(mp3_bytes, "track.mp3", backend.get(), &err);
+    expect(mp3_stream != nullptr && mp3_stream->total_frames() == mp3_pcm.frame_count(),
+           "MP3 stream length from frame headers matches the full decode (createSound uses it)");
     expect(mp3_stream != nullptr && mp3_stream->sample_rate() == 44100U &&
                mp3_stream->channels() == 1U,
            "opens MP3 stream decoder");
