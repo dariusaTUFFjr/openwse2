@@ -51,6 +51,10 @@ by how fast their graphics chip can fill those pixels, so they end up close.
 The phone was measured on 12 December 2026 with the current version. The laptop was measured in
 early December 2026, in the same kind of battle.
 
+**Loading is faster on the phone.** Loading Paradigm Chronotest, another big mod, took about
+**90 seconds on the phone** and **about 103 seconds on the laptop** at the phone's settings (99
+seconds at the laptop's usual settings). Both were measured in early December 2026.
+
 ### Memory and heat on the phone
 
 Measured over the same session: menus, the world map and a big battle.
