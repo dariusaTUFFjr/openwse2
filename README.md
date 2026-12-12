@@ -11,11 +11,14 @@ mods. On top of that it adds touch controls, controller support and phone-friend
 
 ## What it is
 
-Warband was made for Windows PCs, and there is no official Android version. Most ways of playing PC
-games on a phone run an emulator, which imitates a Windows PC while the game runs and costs a lot of
-speed.
+Warband was made for Windows PCs. Its only official version for ARM chips, the kind phones use, was
+made for the NVIDIA Shield, and people now also run it unofficially on Android phones. But it is the
+original Warband, without WSE2, so it has the same problems as the original game: it can't run heavy
+mods, and when you try one it simply crashes. The other way to play on a phone is an emulator,
+which imitates a Windows PC while the game runs and costs a lot of speed.
 
-WSE2 Android works differently. Before you play, it **translates the game's own program into code
+WSE2 Android works differently. It runs WSE2, the 64-bit Warband that big mods like World of Vasnar
+are built for. Before you play, it **translates the game's own program into code
 your phone's processor runs directly**, once. You can do this on a Windows PC in about 15 minutes, or
 on the phone itself in a few hours. After that the game runs as a phone program:
 - the game's logic, AI and scripts run as translated phone code;
