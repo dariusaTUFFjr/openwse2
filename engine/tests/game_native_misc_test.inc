@@ -12,7 +12,7 @@
             std::memcpy(&f, &u, 4);
             return f;
         };
-        auto bf = [](float f) {
+        [[maybe_unused]] auto bf = [](float f) {
             std::uint32_t u;
             std::memcpy(&u, &f, 4);
             return u;
