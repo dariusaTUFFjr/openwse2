@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -169,11 +171,54 @@ public:
         if (freq != 0U) {
             std::uint64_t t = 0;
             asm volatile("mrs %0, cntvct_el0" : "=r"(t));
-            return static_cast<std::int64_t>((static_cast<unsigned __int128>(t) * 10000000U) / freq);
+            // t * 10^7 / freq without a 128-bit division (a __udivmodti4 call: 11% of the game
+            // thread while it waited for its frame cap, 2026-12-12). Same result: r < freq, so
+            // r * 10^7 fits in 64 bits for any counter below 1.8 THz.
+            const std::uint64_t q = t / freq;
+            const std::uint64_t r = t % freq;
+            return static_cast<std::int64_t>(q * 10000000U + r * 10000000U / freq);
         }
 #endif
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
                    std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+    }
+
+    // The game waits for its frame-rate cap by calling QueryPerformanceCounter in a loop
+    // (CD3DApplication::Render3DEnvironment), which kept a big core at full power on loading
+    // screens. A call from inside that function (`set_spin_site`, from the PDB), from the same
+    // call site again and again within 20 us, is that wait: after 32 calls it rests 100 us per
+    // call. The loop still ends when its time is up, a little later. Any other caller is untouched.
+    static inline std::atomic<std::uint64_t> spin_site_lo{0};
+    static inline std::atomic<std::uint64_t> spin_site_hi{0};
+    static void set_spin_site(std::uint64_t lo, std::uint64_t hi) noexcept {
+        spin_site_lo.store(lo, std::memory_order_relaxed);
+        spin_site_hi.store(hi, std::memory_order_relaxed);
+    }
+    // Returns the time to report (taken again after a rest).
+    static std::int64_t spin_rest(const CpuState& s, std::int64_t now) noexcept {
+        struct Spin {
+            std::uint64_t ret = 0;
+            std::int64_t last = 0;
+            std::uint32_t count = 0;
+        };
+        thread_local Spin sp;
+        if (s.gpr[4] == 0U) return now;
+        std::uint64_t ret = 0;
+        std::memcpy(&ret, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(s.gpr[4])), sizeof(ret));
+        if (ret < spin_site_lo.load(std::memory_order_relaxed) || ret >= spin_site_hi.load(std::memory_order_relaxed)) {
+            return now;
+        }
+        if (ret == sp.ret && now - sp.last < 200) {
+            if (++sp.count >= 32U) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                now = counter_now();
+            }
+        } else {
+            sp.ret = ret;
+            sp.count = 0;
+        }
+        sp.last = now;
+        return now;
     }
 
     std::size_t install() {
@@ -186,7 +231,8 @@ public:
         };
         using time_detail::put;
         bind("KERNEL32.dll", "QueryPerformanceCounter", [](CpuState& s) {
-            put<std::int64_t>(win64_arg(s, 0), SessionLog::shared().on_qpc(counter_now()));
+            const std::int64_t now = spin_rest(s, counter_now());
+            put<std::int64_t>(win64_arg(s, 0), SessionLog::shared().on_qpc(now));
             win64_return(s, 1);
         });
         bind("KERNEL32.dll", "QueryPerformanceFrequency", [](CpuState& s) {

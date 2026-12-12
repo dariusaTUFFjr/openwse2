@@ -42,8 +42,11 @@ struct Topology {
 // highest clock: all fast (Snapdragon 8 Elite: 6 x 3.53 + 2 x 4.32 GHz, all big cores). Otherwise
 // the cores within 10% of the lowest clock are slow and the rest fast, fastest first (stable, so
 // cores of one cluster stay in index order). Chips with little cores sit at 75% or below
-// (Snapdragon 7 Gen 1: 1.8 of 2.4 GHz).
-inline void classify(Topology& t, std::vector<std::pair<unsigned, unsigned long>> khz) {
+// (Snapdragon 7 Gen 1: 1.8 of 2.4 GHz). `low_cap_pct`, when known, is the slowest core's
+// cpu_capacity in percent of the highest (0 when unknown or all equal, as on kernels without
+// capacity data): it decides "alike" instead of the clocks, because a
+// little core can clock close to a big one (Exynos 1380: 2.0 of 2.4 GHz, capacity about 40%).
+inline void classify(Topology& t, std::vector<std::pair<unsigned, unsigned long>> khz, unsigned low_cap_pct = 0) {
     if (khz.empty()) return;
     unsigned long top = 0, low = ~0UL;
     for (const auto& [c, f] : khz) {
@@ -51,7 +54,7 @@ inline void classify(Topology& t, std::vector<std::pair<unsigned, unsigned long>
         low = std::min(low, f);
     }
     std::stable_sort(khz.begin(), khz.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-    const bool alike = low * 10 >= top * 8;
+    const bool alike = low_cap_pct != 0 ? low_cap_pct >= 80U : low * 10 >= top * 8;
     for (const auto& [c, f] : khz) {
         const auto mhz = static_cast<unsigned>(f / 1000);
         if (alike || f * 10 > low * 11) {
@@ -71,12 +74,26 @@ inline Topology read_topology() {
     t.host_cores = hc == 0 ? 1 : std::min(hc, 64U);
 #if defined(__linux__)
     std::vector<std::pair<unsigned, unsigned long>> khz;
+    unsigned long cap_top = 0, cap_low = ~0UL;
+    bool caps = true;
     for (unsigned i = 0; i < 64; ++i) {
-        std::ifstream in("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
+        const std::string dir = "/sys/devices/system/cpu/cpu" + std::to_string(i);
+        std::ifstream in(dir + "/cpufreq/cpuinfo_max_freq");
         unsigned long f = 0;
-        if (in >> f && f != 0) khz.emplace_back(i, f);
+        if (!(in >> f) || f == 0) continue;
+        khz.emplace_back(i, f);
+        std::ifstream cin(dir + "/cpu_capacity");
+        unsigned long c = 0;
+        if (cin >> c && c != 0) {
+            cap_top = std::max(cap_top, c);
+            cap_low = std::min(cap_low, c);
+        } else {
+            caps = false;
+        }
     }
-    classify(t, std::move(khz));
+    const unsigned low_cap_pct =
+        caps && cap_low < cap_top ? static_cast<unsigned>(std::max(1UL, cap_low * 100 / cap_top)) : 0U;
+    classify(t, std::move(khz), low_cap_pct);
 #endif
     if (t.fast.empty()) {
         t.slow.clear();

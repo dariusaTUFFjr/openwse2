@@ -219,6 +219,9 @@ public:
         }
         for (const std::shared_ptr<OpenFile>& f : live) {
             std::lock_guard<std::mutex> fl(f->m);
+            // A savegame still open is one the game is in the middle of writing: committing it
+            // would swap a cut-off save in over the good one (the save is only atomic at close).
+            if (f->writable && !f->commit_on_write) continue;
             flush_locked(*f);
         }
     }

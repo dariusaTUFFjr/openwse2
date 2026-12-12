@@ -2691,6 +2691,12 @@ inline void D3d9::build_vtables() {
                          return ret(s, 0);
                      }
                  }
+                 {
+                     // Marked used under the lock first: `drop_cold_buffer_copies` (presenting
+                     // thread) cannot free the copy between here and the pointer handed out.
+                     const std::lock_guard<std::mutex> lock(m_);
+                     o.unlock_frame = frames_;
+                 }
                  std::vector<std::uint8_t>* mem = bytes(o, 0);
                  if (mem == nullptr || (off >= mem->size() && !mem->empty())) return ret(s, kD3dErrInvalidCall);
                  if (o.cpu_dropped) refill_buffer_copy(o, self, *mem);

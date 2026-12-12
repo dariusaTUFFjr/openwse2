@@ -46,6 +46,9 @@
 #include "wse/recomp/crt_native.h"
 #include "wse/recomp/game_native_perlin.h"
 #include "wse/recomp/game_native_quad.h"
+#include "wse/recomp/game_native_collide.h"
+#include "wse/recomp/game_native_misc.h"
+#include "wse/recomp/game_native_transform.h"
 #include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/pdb_reader.h"
@@ -478,6 +481,14 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
              // the host versions of hot game functions (game_native_*.h, wired below)
              p.name == "?rglPerlin@@YA?AVrglVector4@@MAEBV1@@Z" || p.name == "?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z" ||
              p.name == "?getQuadAtPosition@mbGame@@QEAAPEAVrglQuad@@AEBVrglVector2@@PEAV2@@Z" || p.name == "?contains@rglQuad@@QEBA_NAEBVrglVector2@@@Z" ||
+             p.name == "?hasTrigger@mbTriggerManager@@QEAA_NH@Z" ||
+             p.name == "?getKeyForTime@?$rglIpo@VrglQuaternion@@@@QEBAXAEAHAEAMM@Z" ||
+             p.name == "?cullBoundingBox@rglCameraFrustum@@QEAA_NAEBVrglBoundingBox@@AEBVrglTransform@@AEBVrglVector4@@@Z" ||
+             p.name == "?transformToParent@rglTransform@@QEBA?AV1@AEBV1@@Z" ||
+             p.name == "?transformRotationToParent@rglTransform@@QEBA?AV1@AEBV1@@Z" ||
+             p.name == "?getSkinningTransform@rglBone@@QEAAAEBVrglTransform@@XZ" ||
+             p.name == "?rglCheckQuadCapsuleIntersection@@YAXPEBVrglQuad@@PEBVrglCapsule@@HPEAUrglIntersectionPoint@@AEAH@Z" ||
+             p.name == "?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z" ||
              // the text box focus hooks (`StartupOptions::on_text_focus`)
              p.name == "?obtainFocus@rglTextBoxWidget@@UEAAXXZ" || p.name == "?loseFocus@rglTextBoxWidget@@UEAAXXZ")) {
             hooked_vas.insert(pva);
@@ -1053,7 +1064,9 @@ void hook_stmt_execute(CpuState* s) { g_script_telemetry.on_statement_execute(s)
 script_fast::ScriptFastPath g_script_fast;
 void fast_stmt_execute(CpuState* s) { g_script_fast.execute(s); }
 void hook_end_batch(CpuState* s) {
-    if (g_rt != nullptr && g_end_batch_kern != nullptr && g_task_pool_va != 0) {
+    // Only the global pool the replacement knows (`g_taskPool`); any other pool (rcx = this) runs
+    // the game's own endBatch.
+    if (g_rt != nullptr && g_end_batch_kern != nullptr && g_task_pool_va != 0 && s->gpr[1] == g_task_pool_va) {
         run_async_task_pool_end_batch(*s, *g_rt, *g_end_batch_kern, g_task_pool_va);
         return;
     }
@@ -1592,12 +1605,21 @@ int run_startup(StartupOptions& o) {
         }
         out("native C runtime: %s\n", crt_on.empty() ? "none" : crt_on.c_str());
         // Host versions of hot game functions, bit-identical to the x86 code (proven against the
-        // exe's own bytes in recomp_test): battle terrain noise and the world map's quad lookup.
+        // exe's own bytes in game_native_test.cpp): battle terrain noise, the world map's quad
+        // lookup, mission triggers, animation keys, frustum culling, transforms and map collisions.
         const std::pair<const char*, GuestFn> game_fns[] = {
             {"?rglPerlin@@YA?AVrglVector4@@MAEBV1@@Z", &game_native::rgl_perlin_fn},
             {"?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z", &game_native::rgl_perlin_octave_fn},
             {"?getQuadAtPosition@mbGame@@QEAAPEAVrglQuad@@AEBVrglVector2@@PEAV2@@Z", &game_native::get_quad_at_position_fn},
-            {"?contains@rglQuad@@QEBA_NAEBVrglVector2@@@Z", &game_native::quad_contains_fn}};
+            {"?contains@rglQuad@@QEBA_NAEBVrglVector2@@@Z", &game_native::quad_contains_fn},
+            {"?hasTrigger@mbTriggerManager@@QEAA_NH@Z", &game_native::has_trigger_fn},
+            {"?getKeyForTime@?$rglIpo@VrglQuaternion@@@@QEBAXAEAHAEAMM@Z", &game_native::ipo_get_key_for_time_fn},
+            {"?cullBoundingBox@rglCameraFrustum@@QEAA_NAEBVrglBoundingBox@@AEBVrglTransform@@AEBVrglVector4@@@Z", &game_native::cull_bounding_box_fn},
+            {"?transformToParent@rglTransform@@QEBA?AV1@AEBV1@@Z", &game_native::transform_to_parent_fn},
+            {"?transformRotationToParent@rglTransform@@QEBA?AV1@AEBV1@@Z", &game_native::transform_rotation_to_parent_fn},
+            {"?getSkinningTransform@rglBone@@QEAAAEBVrglTransform@@XZ", &game_native::get_skinning_transform_fn},
+            {"?rglCheckQuadCapsuleIntersection@@YAXPEBVrglQuad@@PEBVrglCapsule@@HPEAUrglIntersectionPoint@@AEAH@Z", &game_native::quad_capsule_fn},
+            {"?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z", &game_native::shortest_segment_fn}};
         std::size_t game_on = 0;
         for (const auto& [name, fn] : game_fns) {
             for (const PdbSym& sym : g_pdb_syms) {
@@ -1608,6 +1630,19 @@ int run_startup(StartupOptions& o) {
             }
         }
         out("native game functions: %zu of %zu\n", game_on, std::size(game_fns));
+        // The frame-cap wait's function, for the clock shim's rest (`Time::spin_rest`): from its
+        // start to the next symbol.
+        for (const PdbSym& sym : g_pdb_syms) {
+            if (sym.name.rfind("?Render3DEnvironment@CD3DApplication@@", 0) != 0) continue;
+            std::uint64_t end = ~std::uint64_t{0};
+            for (const PdbSym& other : g_pdb_syms) {
+                if (other.va > sym.va && other.va < end) end = other.va;
+            }
+            if (end != ~std::uint64_t{0}) shim::Time::set_spin_site(sym.va, end);
+            out("frame-cap wait rest: 0x%llx-0x%llx\n", static_cast<unsigned long long>(sym.va),
+                static_cast<unsigned long long>(end));
+            break;
+        }
         if (o.on_text_focus) {
             g_on_text_focus = o.on_text_focus;
             for (const PdbSym& sym : g_pdb_syms) {
