@@ -443,12 +443,12 @@ std::atomic<std::uint64_t> g_va_cheat_mode{0U};
 std::atomic<std::uint64_t> g_va_mission{0U};
 std::atomic<bool> g_crouch_mod_supported{false};
 
-// Battle/scene-only PGO recording (2026-11-29). `run_startup` arms a 1 kHz `ITIMER_PROF` for the
-// whole run when a profile is recorded; the frame callback turns it off while no battle or scene
-// (`mbTacticalWindow`) is on screen, so loading screens, menus and the map do not compete with
-// battle code for the profile's -O3 batches. Done here, not in r4_startup.cpp, so the translator
+// Battle and world map PGO recording (2026-11-29, map added 2026-12-12). `run_startup` arms a 1 kHz
+// `ITIMER_PROF` for the whole run when a profile is recorded; the frame callback turns it off
+// while neither a battle or scene (`mbTacticalWindow`) nor the world map is on screen, so loading
+// screens and menus do not compete with battle and map code for the profile's -O3 batches. Done here, not in r4_startup.cpp, so the translator
 // fingerprint stays. Game thread only.
-std::atomic<bool> g_pgo_battle_only{false};  // a profile is being recorded this run
+std::atomic<bool> g_pgo_battle_only{false};  // a profile is being recorded this run (battle + map)
 bool g_pgo_armed = false;                     // the timer runs (run_startup started it)
 
 void set_pgo_sampling(bool on) noexcept {
@@ -516,7 +516,8 @@ void poll_guest_scene_and_cheats() noexcept {
         return;
     }
     const auto scene = wse::recomp::shim::scene_for_open_window(top);
-    set_pgo_sampling(scene == wse::recomp::shim::TouchScene::battle);
+    set_pgo_sampling(scene == wse::recomp::shim::TouchScene::battle ||
+                     scene == wse::recomp::shim::TouchScene::campaign_map);
     hub.set_inferred_scene(scene);
 
     if (scene == wse::recomp::shim::TouchScene::battle) {

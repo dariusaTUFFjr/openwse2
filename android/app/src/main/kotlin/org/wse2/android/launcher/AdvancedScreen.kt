@@ -516,7 +516,7 @@ fun AdvancedScreen(
                     LauncherSectionDivider()
                     SwitchListItem(
                         headline = "Record performance profile (PGO)",
-                        supporting = "Samples the game while a battle or scene is on screen " +
+                        supporting = "Samples the game during battles, scenes and on the world map " +
                             "(${state.pgoProfileSummary}), so the PC can speed those parts up.",
                         checked = state.recordPgoProfile,
                         enabled = !r4State.running,
