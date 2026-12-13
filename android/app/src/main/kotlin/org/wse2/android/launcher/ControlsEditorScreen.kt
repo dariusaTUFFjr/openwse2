@@ -1,5 +1,8 @@
 package org.wse2.android.launcher
 
+import androidx.compose.ui.focus.focusProperties
+import org.wse2.android.launcher.ui.WseListRow
+import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -448,6 +451,10 @@ fun ControlsEditorScreen(
     var wheelPreviewMode by rememberSaveable { mutableStateOf(WheelPreviewMode.OFF) }
     var wheelPreviewWedge by rememberSaveable { mutableIntStateOf(0) }
     var showResetDialog by remember { mutableStateOf(false) }
+    var showGamepadEditor by remember { mutableStateOf(false) }
+    if (showGamepadEditor) {
+        GamepadEditorDialog(moduleName = moduleName, onClose = { showGamepadEditor = false })
+    }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
     // Reload custom button PNG bitmaps off the UI thread whenever user picks a new external image.
@@ -530,6 +537,7 @@ fun ControlsEditorScreen(
             .fillMaxSize()
             .wseBackdrop(colors.accent)
             .windowInsetsPadding(WindowInsets.safeDrawing)
+            .focusProperties { canFocus = false }  // a tap on the background only; a controller skips it
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() }
@@ -732,6 +740,7 @@ fun ControlsEditorScreen(
                                         if (selected) colors.primary else colors.outline,
                                         RoundedCornerShape(10.dp)
                                     )
+                                    .wseFocusRing()
                                     .clickable { theme = preset }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -777,6 +786,7 @@ fun ControlsEditorScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .wseFocusRing()
                                 .clickable {
                                     wheelPreviewMode = when (wheelPreviewMode) {
                                         WheelPreviewMode.OFF -> WheelPreviewMode.ORDERS
@@ -815,6 +825,7 @@ fun ControlsEditorScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (active) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
                                             .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                                            .wseFocusRing()
                                             .clickable {
                                                 wheelPreviewMode = mode
                                                 wheelPreviewWedge = 0
@@ -873,12 +884,12 @@ fun ControlsEditorScreen(
                 title = stringResource(R.string.controls_hw_card_title),
                 subtitle = hwSubtitle
             ) {
-                SwitchListItem(
-                    headline = stringResource(R.string.controls_hw_controller_support),
-                    supporting = stringResource(R.string.controls_hw_controller_support_supporting),
-                    checked = prefs.gamepadEnabled,
-                    enabled = true,
-                    onCheckedChange = { v -> prefs = prefs.copy(gamepadEnabled = v) }
+                // A connected controller is always used; here only what its buttons do.
+                WseListRow(
+                    title = stringResource(R.string.pad_editor_title),
+                    supporting = stringResource(R.string.pad_editor_open_supporting),
+                    onClick = { showGamepadEditor = true },
+                    showDivider = false
                 )
                 LauncherSectionDivider()
                 FloatSliderListItem(
@@ -887,7 +898,7 @@ fun ControlsEditorScreen(
                     minValue = 0.25f,
                     maxValue = 2.5f,
                     step = 0.05f,
-                    enabled = prefs.gamepadEnabled,
+                    enabled = true,
                     formatValue = { "${(it * 100f).roundToInt()}%" },
                     onCommitValue = { v -> prefs = prefs.copy(gamepadSensitivity = v) }
                 )
@@ -898,7 +909,7 @@ fun ControlsEditorScreen(
                     minValue = 0.05f,
                     maxValue = 0.40f,
                     step = 0.01f,
-                    enabled = prefs.gamepadEnabled,
+                    enabled = true,
                     formatValue = { "${(it * 100f).roundToInt()}%" },
                     onCommitValue = { v -> prefs = prefs.copy(gamepadDeadzone = v) }
                 )
@@ -1403,6 +1414,7 @@ private fun ButtonInspectorCard(
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (sel) colors.primary.copy(alpha = 0.18f) else colors.surfaceContainer)
                             .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                            .wseFocusRing()
                             .clickable { iconCategory = cat }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
@@ -1436,6 +1448,7 @@ private fun ButtonInspectorCard(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (active) colors.primary.copy(alpha = 0.20f) else colors.surfaceContainer)
                             .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                            .wseFocusRing()
                             .clickable { onUpdate(button.copy(icon = item.key, customIcon = false)) }
                             .padding(horizontal = 4.dp, vertical = 6.dp)
                     ) {
@@ -1460,7 +1473,7 @@ private fun ButtonInspectorCard(
             // Progressive disclosure for per-button color override
             var showCustomColor by rememberSaveable(button.id) { mutableStateOf(button.customFillHex != null) }
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { showCustomColor = !showCustomColor }.padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().wseFocusRing().clickable { showCustomColor = !showCustomColor }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1524,7 +1537,7 @@ private fun ColorSwatchPickerRow(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.clickable { showRgb = !showRgb }
+                modifier = Modifier.wseFocusRing().clickable { showRgb = !showRgb }
             ) {
                 Box(
                     modifier = Modifier
@@ -1552,6 +1565,7 @@ private fun ColorSwatchPickerRow(
                         .clip(CircleShape)
                         .background(ControlsEditorCodec.parseHexColor(hex))
                         .border(if (sel) 2.5.dp else 1.dp, if (sel) colors.primary else colors.outline, CircleShape)
+                        .wseFocusRing()
                         .clickable { onPick(hex) }
                 )
             }

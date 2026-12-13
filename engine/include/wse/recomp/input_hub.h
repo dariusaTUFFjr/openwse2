@@ -293,6 +293,125 @@ struct XInputPadState {
     std::int16_t thumb_ry = 0;
 };
 
+// ---- Controller bindings (2026-12-13) ----
+// Buttons by their XInput bits; LT and RT use the two bits XInput leaves free (0x0400, 0x0800).
+// Start (pause, Esc) and Back (the app's quick menu) are fixed and never bound to an action.
+namespace pad_btn {
+inline constexpr std::uint16_t kUp = 0x0001U, kDown = 0x0002U, kLeft = 0x0004U, kRight = 0x0008U;
+inline constexpr std::uint16_t kStart = 0x0010U, kBack = 0x0020U, kL3 = 0x0040U, kR3 = 0x0080U;
+inline constexpr std::uint16_t kLb = 0x0100U, kRb = 0x0200U, kLt = 0x0400U, kRt = 0x0800U;
+inline constexpr std::uint16_t kA = 0x1000U, kB = 0x2000U, kX = 0x4000U, kY = 0x8000U;
+inline constexpr std::uint16_t kDpad = kUp | kDown | kLeft | kRight;
+}  // namespace pad_btn
+
+// One action per row of the app's controller editor. Battle: battle and scenes; map: the world
+// map; menus: every other screen (main menu, inventory, party, character, conversations, menus).
+enum class PadAction : std::uint8_t {
+    attack, block, jump, use, kick, weapon_mode, next_weapon, prev_weapon, orders_wheel, zoom, camera,
+    orders_move, orders_formation, orders_fire, select_all, leave,
+    map_select, map_back, map_wait, map_fast_wait, map_center, map_zoom_in, map_zoom_out,
+    map_character, map_inventory, map_party, map_quests,
+    menu_click, menu_right_click, menu_back, menu_confirm, menu_stack, menu_ten,
+    count
+};
+inline constexpr std::size_t kPadActionCount = static_cast<std::size_t>(PadAction::count);
+
+struct PadBindings {
+    std::array<std::uint16_t, kPadActionCount> button{};
+    bool swap_sticks = false;    // right stick moves, left stick looks / moves the cursor
+    bool invert_look_y = false;  // battle camera up/down
+};
+
+// Names shared with the Android app (GamepadBindings.kt): same order as PadAction.
+inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames = {
+    "attack", "block", "jump", "use", "kick", "weapon_mode", "next_weapon", "prev_weapon", "orders_wheel",
+    "zoom", "camera", "orders_move", "orders_formation", "orders_fire", "select_all", "leave",
+    "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_zoom_in", "map_zoom_out",
+    "map_character", "map_inventory", "map_party", "map_quests",
+    "menu_click", "menu_right_click", "menu_back", "menu_confirm", "menu_stack", "menu_ten",
+};
+
+[[nodiscard]] inline std::uint16_t pad_button_from_name(std::string_view n) noexcept {
+    using namespace pad_btn;
+    struct Entry { std::string_view name; std::uint16_t bit; };
+    static constexpr Entry kNames[] = {
+        {"A", kA}, {"B", kB}, {"X", kX}, {"Y", kY}, {"LB", kLb}, {"RB", kRb}, {"LT", kLt}, {"RT", kRt},
+        {"L3", kL3}, {"R3", kR3}, {"UP", kUp}, {"DOWN", kDown}, {"LEFT", kLeft}, {"RIGHT", kRight},
+    };
+    for (const auto& e : kNames) {
+        if (e.name == n) return e.bit;
+    }
+    return 0U;  // "NONE" or unknown: unbound
+}
+
+// Defaults follow the game's own controller table (mbGameKeyManager's gamepad keys: RT attack,
+// LT block, A jump, Y use, X kick, RB next weapon, R3 zoom, L3 camera) with the orders wheel on LB.
+[[nodiscard]] inline PadBindings default_pad_bindings() noexcept {
+    using namespace pad_btn;
+    PadBindings b{};
+    auto set = [&b](PadAction a, std::uint16_t bit) { b.button[static_cast<std::size_t>(a)] = bit; };
+    set(PadAction::attack, kRt);
+    set(PadAction::block, kLt);
+    set(PadAction::jump, kA);
+    set(PadAction::use, kY);
+    set(PadAction::kick, kX);
+    set(PadAction::weapon_mode, kB);
+    set(PadAction::next_weapon, kRb);
+    set(PadAction::orders_wheel, kLb);
+    set(PadAction::zoom, kR3);
+    set(PadAction::camera, kL3);
+    set(PadAction::orders_move, kUp);
+    set(PadAction::orders_formation, kLeft);
+    set(PadAction::orders_fire, kRight);
+    set(PadAction::leave, kDown);
+    set(PadAction::map_select, kA);
+    set(PadAction::map_back, kB);
+    set(PadAction::map_wait, kY);
+    set(PadAction::map_fast_wait, kX);
+    set(PadAction::map_center, kRb);
+    set(PadAction::map_zoom_in, kRt);
+    set(PadAction::map_zoom_out, kLt);
+    set(PadAction::map_character, kUp);
+    set(PadAction::map_inventory, kDown);
+    set(PadAction::map_party, kLeft);
+    set(PadAction::map_quests, kRight);
+    set(PadAction::menu_click, kA);
+    set(PadAction::menu_right_click, kX);
+    set(PadAction::menu_back, kB);
+    set(PadAction::menu_confirm, kY);
+    set(PadAction::menu_stack, kLb);
+    set(PadAction::menu_ten, kRb);
+    return b;
+}
+
+// Reads "attack=RT;jump=A;...;swap_sticks=1;invert_look_y=0" over the defaults. Unknown names are
+// skipped, so an older or newer app never breaks the game's controls.
+[[nodiscard]] inline PadBindings parse_pad_bindings(std::string_view spec) noexcept {
+    PadBindings out = default_pad_bindings();
+    while (!spec.empty()) {
+        const std::size_t semi = spec.find(';');
+        const std::string_view item = spec.substr(0, semi);
+        spec = (semi == std::string_view::npos) ? std::string_view{} : spec.substr(semi + 1U);
+        const std::size_t eq = item.find('=');
+        if (eq == std::string_view::npos) continue;
+        const std::string_view key = item.substr(0, eq);
+        const std::string_view val = item.substr(eq + 1U);
+        if (key == "swap_sticks") {
+            out.swap_sticks = (val == "1");
+        } else if (key == "invert_look_y") {
+            out.invert_look_y = (val == "1");
+        } else {
+            for (std::size_t i = 0; i < kPadActionCount; ++i) {
+                if (kPadActionNames[i] == key) {
+                    out.button[i] = pad_button_from_name(val);
+                    break;
+                }
+            }
+        }
+    }
+    return out;
+}
+
 enum class OverlayActionKind : std::uint8_t {
     none = 0,
     key_hold,           // Hold `dik_code` (+ optional Ctrl/Shift)
@@ -1147,7 +1266,16 @@ public:
                 (state.buttons != 0U || state.left_trigger > 24U || state.right_trigger > 24U ||
                  std::abs(state.thumb_lx) > dz_raw || std::abs(state.thumb_ly) > dz_raw ||
                  std::abs(state.thumb_rx) > dz_raw || std::abs(state.thumb_ry) > dz_raw);
-            if (pad_active) {
+            // A controller that connects (or is there when the game starts) takes over at once, so
+            // the touch buttons hide until the screen is touched again.
+            const bool just_connected = state.connected && !prev.connected;
+            if ((pad_active || just_connected) && cfg_.gamepad_enabled && user_index == 0U) {
+                if (input_mode_ != ActiveInputMode::gamepad && cursor_x_ < 0) {
+                    // The cursor was parked off-screen after a tap: bring it back to the middle.
+                    cursor_x_ = screen_w_ / 2;
+                    cursor_y_ = screen_h_ / 2;
+                    queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+                }
                 input_mode_ = ActiveInputMode::gamepad;
             }
 
@@ -1502,8 +1630,12 @@ public:
         if (!pads_[user_index].connected) {
             return false;
         }
-        if (!xinput_enabled_) {
+        if (!xinput_enabled_ || cfg_.gamepad_enabled) {
             // Per XInput 1.3 spec, XInputEnable(FALSE) returns ERROR_SUCCESS with neutral state.
+            // While this hub turns the controller into the game's keys and mouse, the game sees a
+            // connected pad at rest too: its own controller keys (Y use, B drop weapon, Back leave,
+            // D-pad up quests...) would otherwise fire next to ours, one press doing two things.
+            // Connected, so vibration (XInputSetState) still reaches the controller.
             out = XInputPadState{};
             out.connected = true;
             out.packet_number = pads_[user_index].packet_number;
@@ -1529,6 +1661,13 @@ public:
         xinput_enabled_ = enabled;
     }
 
+    // Controller editor bindings for the running module (see parse_pad_bindings).
+    void set_gamepad_bindings(const PadBindings& b) {
+        const std::lock_guard<std::mutex> lock(m_);
+        release_gamepad_state_locked();
+        pad_bind_ = b;
+    }
+
     // ---- Full-Resolution Procedural Touch Overlay Builder (Zero Per-Frame Allocations) ----
     // Fills `out_frame` (reusing its capacity) with iron-and-gold touch controls and simplistic
     // vector icons for the active scene. Returns false when touch overlay is hidden (e.g. gamepad
@@ -1546,6 +1685,9 @@ public:
         }
 
         const std::lock_guard<std::mutex> lock(m_);
+        if (input_mode_ == ActiveInputMode::gamepad) {
+            return build_gamepad_overlay_locked(out_frame, viewport_w, viewport_h);
+        }
         if (!cfg_.show_touch_controls || input_mode_ != ActiveInputMode::touch) {
             return false;
         }
@@ -2090,34 +2232,7 @@ private:
                         radial_open_ = true;
                     }
                     if (radial_open_) {
-                        const float dead_r = std::max(26.0F, short_side * 0.036F);
-                        const float exit_dead_r = (radial_selected_ >= 0) ? (dead_r * 0.80F) : dead_r;
-                        if (dist < exit_dead_r) {
-                            radial_selected_ = -1;
-                        } else {
-                            // Angle from -pi/2 (straight up), clockwise in [0, 2*pi), with 12% hysteresis.
-                            constexpr float kPi = 3.14159265358979323846F;
-                            constexpr float kTwoPi = 6.28318530717958647692F;
-                            const int wedges = (radial_mode_ == RadialMode::orders) ? 6 : 4;
-                            const float step = kTwoPi / static_cast<float>(wedges);
-                            const float raw_angle = std::atan2(total_dy, total_dx);
-                            float a = raw_angle + (kPi * 0.5F) + (step * 0.5F);
-                            while (a < 0.0F) a += kTwoPi;
-                            while (a >= kTwoPi) a -= kTwoPi;
-                            const int cand = std::clamp(static_cast<int>(a / step), 0, wedges - 1);
-                            if (radial_selected_ < 0 || radial_selected_ == cand) {
-                                radial_selected_ = cand;
-                            } else {
-                                // Only switch wedge when clearly past boundary (0.56 * step from current center).
-                                const float cur_center = -kPi * 0.5F + static_cast<float>(radial_selected_) * step;
-                                float diff = raw_angle - cur_center;
-                                while (diff > kPi) diff -= kTwoPi;
-                                while (diff < -kPi) diff += kTwoPi;
-                                if (std::fabs(diff) > step * 0.56F) {
-                                    radial_selected_ = cand;
-                                }
-                            }
-                        }
+                        select_radial_wedge_locked(total_dx, total_dy, dist, std::max(26.0F, short_side * 0.036F));
                     }
                 }
                 return;
@@ -2739,8 +2854,9 @@ private:
         const int wedges = is_orders ? 6 : 4;
         const float r_out = short_side * (is_orders ? 0.195F : 0.160F);
         const float r_in = r_out * 0.34F;
-        const float cx = std::clamp(radial_anchor_x_, r_out + 12.0F, w - r_out - 12.0F);
-        const float cy = std::clamp(radial_anchor_y_, r_out + 12.0F, h - r_out - 12.0F);
+        const bool pad_wheel = (radial_pointer_ == kPadRadialPointer);  // controller: screen middle
+        const float cx = std::clamp(pad_wheel ? w * 0.5F : radial_anchor_x_, r_out + 12.0F, w - r_out - 12.0F);
+        const float cy = std::clamp(pad_wheel ? h * 0.5F : radial_anchor_y_, r_out + 12.0F, h - r_out - 12.0F);
         const float step = kTwoPi / static_cast<float>(wedges);
         const float gap = 0.035F;
 
@@ -2822,6 +2938,110 @@ private:
     void enqueue_key_macro_locked(std::uint8_t k1, std::uint8_t k2 = 0U) {
         if (k1 != 0U) macro_keys_.push_back(k1);
         if (k2 != 0U) macro_keys_.push_back(k2);
+    }
+
+    // Picks the wheel wedge under the direction (dx, dy) (screen axes, +y down); within `dead_r`
+    // of the middle nothing is picked (cancel).
+    void select_radial_wedge_locked(float dx, float dy, float dist, float dead_r) {
+        const float exit_dead_r = (radial_selected_ >= 0) ? (dead_r * 0.80F) : dead_r;
+        if (dist < exit_dead_r) {
+            radial_selected_ = -1;
+            return;
+        }
+        // Angle from -pi/2 (straight up), clockwise in [0, 2*pi), with 12% hysteresis.
+        constexpr float kPi = 3.14159265358979323846F;
+        constexpr float kTwoPi = 6.28318530717958647692F;
+        const int wedges = (radial_mode_ == RadialMode::orders) ? 6 : 4;
+        const float step = kTwoPi / static_cast<float>(wedges);
+        const float raw_angle = std::atan2(dy, dx);
+        float a = raw_angle + (kPi * 0.5F) + (step * 0.5F);
+        while (a < 0.0F) a += kTwoPi;
+        while (a >= kTwoPi) a -= kTwoPi;
+        const int cand = std::clamp(static_cast<int>(a / step), 0, wedges - 1);
+        if (radial_selected_ < 0 || radial_selected_ == cand) {
+            radial_selected_ = cand;
+        } else {
+            // Only switch wedge when clearly past boundary (0.56 * step from current center).
+            const float cur_center = -kPi * 0.5F + static_cast<float>(radial_selected_) * step;
+            float diff = raw_angle - cur_center;
+            while (diff > kPi) diff -= kTwoPi;
+            while (diff < -kPi) diff += kTwoPi;
+            if (std::fabs(diff) > step * 0.56F) {
+                radial_selected_ = cand;
+            }
+        }
+    }
+
+    // Controller mode draws no touch buttons, only what the controller needs to be seen: the
+    // orders wheel while it is held, and the mouse cursor on screens that have one. Warband shows
+    // its cursor through the D3D9 hardware cursor (IDirect3DDevice9::ShowCursor), which Android
+    // never draws; a mouse gets Android's own pointer, a controller nothing, hence this arrow.
+    bool build_gamepad_overlay_locked(wse::platform::GeometryFrame& out_frame,
+                                      std::uint32_t viewport_w, std::uint32_t viewport_h) const {
+        const float w = static_cast<float>(viewport_w);
+        const float h = static_cast<float>(viewport_h);
+        const float short_side = std::min(w, h);
+        const std::size_t base_vtx = out_frame.vertices.size();
+        const std::size_t base_idx = out_frame.indices.size();
+        if (radial_pointer_ == kPadRadialPointer && radial_open_ && scene_ == TouchScene::battle) {
+            emit_radial_overlay_locked(out_frame, base_vtx, w, h, short_side);
+        }
+        const bool cursor_scene = scene_ != TouchScene::battle && scene_ != TouchScene::orders;
+        if (cursor_scene && cursor_visible_ && cursor_x_ >= 0 && cursor_y_ >= 0) {
+            // Backbuffer position to viewport, through the menu pinch zoom (inverse of the touch
+            // mapping: screen = (game - pan) * zoom + 0.5).
+            const float z = std::max(1.0F, menu_zoom_.zoom);
+            const float gu = static_cast<float>(cursor_x_) / static_cast<float>(std::max(1, screen_w_));
+            const float gv = static_cast<float>(cursor_y_) / static_cast<float>(std::max(1, screen_h_));
+            const float px = ((gu - menu_zoom_.pan_x) * z + 0.5F) * w;
+            const float py = ((gv - menu_zoom_.pan_y) * z + 0.5F) * h;
+            const float s = std::max(14.0F, short_side * 0.034F);
+            const float o = std::max(1.5F, s * 0.09F);  // dark outline width
+            // Classic arrow: tip at (px, py), shaft down the left edge.
+            auto arrow = [&](float grow, float r, float g, float b, float a) {
+                const float tx = px - grow * 0.6F;
+                const float ty = py - grow;
+                emit_tri(out_frame, base_vtx, tx, ty, tx, py + s + grow, px + s * 0.72F + grow, py + s * 0.72F + grow * 0.4F,
+                         r, g, b, a);
+                emit_tri(out_frame, base_vtx, px + s * 0.18F, py + s * 0.62F, px + s * 0.36F - grow, py + s * 1.15F + grow,
+                         px + s * 0.52F + grow, py + s * 1.05F + grow, r, g, b, a);
+            };
+            arrow(o, 0.05F, 0.04F, 0.03F, 0.92F);
+            arrow(0.0F, 0.98F, 0.90F, 0.66F, 1.0F);
+        }
+        if (out_frame.indices.size() > base_idx) {
+            wse::platform::GeometryBatch batch{};
+            batch.texture = 0U;
+            batch.blend = wse::platform::BlendMode::alpha;
+            batch.first_vertex = static_cast<std::uint32_t>(base_vtx);
+            batch.vertex_count = static_cast<std::uint32_t>(out_frame.vertices.size() - base_vtx);
+            batch.first_index = static_cast<std::uint32_t>(base_idx);
+            batch.index_count = static_cast<std::uint32_t>(out_frame.indices.size() - base_idx);
+            out_frame.batches.push_back(batch);
+            return true;
+        }
+        return false;
+    }
+
+    static void emit_tri(wse::platform::GeometryFrame& f, std::size_t base_vtx,
+                         float x0, float y0, float x1, float y1, float x2, float y2,
+                         float r, float g, float b, float a) {
+        const auto first = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
+        const float xs[3] = {x0, x1, x2};
+        const float ys[3] = {y0, y1, y2};
+        for (int i = 0; i < 3; ++i) {
+            wse::platform::GeometryVertex v{};
+            v.x = xs[i];
+            v.y = ys[i];
+            v.r = r;
+            v.g = g;
+            v.b = b;
+            v.a = a;
+            f.vertices.push_back(v);
+        }
+        f.indices.push_back(first);
+        f.indices.push_back(first + 1);
+        f.indices.push_back(first + 2);
     }
 
     void finish_radial_release_locked() {
@@ -2907,25 +3127,21 @@ private:
     }
 
     void release_gamepad_state_locked() {
-        const std::uint8_t pad_diks[] = {
-            dik::kW, dik::kA, dik::kS, dik::kD,
-            dik::kSpace, dik::kF, dik::kE, dik::kX, dik::kR, dik::kTab,
-            dik::kEscape, dik::kReturn, dik::kHome,
-            dik::kF1, dik::kF2, dik::kF3, dik::k0,
-        };
         bool mod_dirty = false;
-        if (pad_any_held_) {
-            for (const std::uint8_t k : pad_diks) {
-                set_key_locked(k, false);
+        for (std::size_t k = 0; k < pad_keys_.size(); ++k) {
+            if (pad_keys_[k]) {
+                set_key_locked(static_cast<std::uint8_t>(k), false);
+                pad_keys_[k] = false;
             }
-            if (pad_lmb_) { set_mouse_button_locked(0, false); pad_lmb_ = false; }
-            if (pad_rmb_) { set_mouse_button_locked(1, false); pad_rmb_ = false; }
-            if (pad_zoom_) { zoom_active_ = false; pad_zoom_ = false; mod_dirty = true; }
-            pad_any_held_ = false;
-        } else if (pad_zoom_) {
-            zoom_active_ = false;
-            pad_zoom_ = false;
-            mod_dirty = true;
+        }
+        if (pad_lmb_) { set_mouse_button_locked(0, false); pad_lmb_ = false; }
+        if (pad_rmb_ || pad_rs_rmb_) { set_mouse_button_locked(1, false); pad_rmb_ = false; pad_rs_rmb_ = false; }
+        if (pad_zoom_) { zoom_active_ = false; pad_zoom_ = false; mod_dirty = true; }
+        if (radial_pointer_ == kPadRadialPointer) {
+            radial_mode_ = RadialMode::none;
+            radial_pointer_ = -1;
+            radial_open_ = false;
+            radial_selected_ = -1;
         }
         if (pad_ctrl_ || pad_shift_ || mod_dirty) {
             pad_ctrl_ = false;
@@ -2937,126 +3153,133 @@ private:
         pad_scroll_accum_ = 0.0F;
     }
 
+    // Buttons held in `s` as pad_btn bits, the triggers as kLt / kRt.
+    [[nodiscard]] static std::uint16_t pad_bits(const XInputPadState& s) noexcept {
+        auto bits = static_cast<std::uint16_t>(s.buttons & ~(pad_btn::kLt | pad_btn::kRt));
+        if (s.left_trigger > 64U) bits |= pad_btn::kLt;
+        if (s.right_trigger > 64U) bits |= pad_btn::kRt;
+        return bits;
+    }
+
+    [[nodiscard]] bool pad_held_locked(PadAction a, std::uint16_t bits) const noexcept {
+        const std::uint16_t b = pad_bind_.button[static_cast<std::size_t>(a)];
+        return b != 0U && (bits & b) != 0U;
+    }
+
+    [[nodiscard]] static bool is_pad_move_key(std::size_t k) noexcept {
+        return k == dik::kW || k == dik::kA || k == dik::kS || k == dik::kD;  // owned by the stick (tick)
+    }
+
+    void set_pad_key_locked(std::uint8_t k, bool down) {
+        if (pad_keys_[k] == down) return;
+        pad_keys_[k] = down;
+        set_key_locked(k, down);
+    }
+
+    // Button changes to the game's keys and mouse, through the controller editor's bindings.
+    // Start is Esc (pause / game menu) everywhere; Back opens the app's quick menu.
     void translate_gamepad_buttons_locked(
         const XInputPadState& prev,
         const XInputPadState& cur,
         std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>& queued_msgs,
         std::string& out_ui_action) {
-        constexpr std::uint16_t kDpadUp = 0x0001U, kDpadDown = 0x0002U, kDpadLeft = 0x0004U, kDpadRight = 0x0008U;
-        constexpr std::uint16_t kStart = 0x0010U, kBack = 0x0020U, kL3 = 0x0040U, kR3 = 0x0080U;
-        constexpr std::uint16_t kLb = 0x0100U, kRb = 0x0200U;
-        constexpr std::uint16_t kA = 0x1000U, kB = 0x2000U, kX = 0x4000U, kY = 0x8000U;
+        using A = PadAction;
+        const std::uint16_t now_bits = pad_bits(cur);
+        const std::uint16_t was_bits = pad_bits(prev);
+        auto held = [&](A a) noexcept { return pad_held_locked(a, now_bits); };
+        auto pressed = [&](A a) noexcept { return pad_held_locked(a, now_bits) && !pad_held_locked(a, was_bits); };
 
-        auto btn = [&](std::uint16_t m) noexcept { return (cur.buttons & m) != 0U; };
-        auto prev_btn = [&](std::uint16_t m) noexcept { return (prev.buttons & m) != 0U; };
-        auto edge_down = [&](std::uint16_t m) noexcept { return btn(m) && !prev_btn(m); };
-        auto sync_key = [&](std::uint16_t m, std::uint8_t k) {
-            if (btn(m) != prev_btn(m)) {
-                set_key_locked(k, btn(m));
-                if (btn(m)) pad_any_held_ = true;
-            }
-        };
-
-        // Back / View button opens Launcher Quick Options from any scene.
-        if (edge_down(kBack)) {
+        if ((now_bits & pad_btn::kBack) != 0U && (was_bits & pad_btn::kBack) == 0U) {
             out_ui_action = "pause_drawer";
         }
-        // Start button pauses / opens Warband Game Menu (Esc) in every scene.
-        sync_key(kStart, dik::kEscape);
 
+        std::array<bool, 256> want{};
+        want[dik::kEscape] = (now_bits & pad_btn::kStart) != 0U;
+        bool want_lmb = false;
+        bool want_rmb = false;
         bool want_ctrl = false;
         bool want_shift = false;
-        bool zoom_changed = false;
+        bool want_zoom = false;
+        const bool battle = (scene_ == TouchScene::battle || scene_ == TouchScene::orders);
 
-        if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
-            const bool rt_now = cur.right_trigger > 64U;
-            const bool rt_prev = prev.right_trigger > 64U;
-            if (rt_now != rt_prev) {
-                set_mouse_button_locked(0, rt_now);
-                pad_lmb_ = rt_now;
-                if (rt_now) pad_any_held_ = true;
-            }
-            const bool lt_now = cur.left_trigger > 64U;
-            const bool lt_prev = prev.left_trigger > 64U;
-            if (lt_now != lt_prev) {
-                set_mouse_button_locked(1, lt_now);
-                pad_rmb_ = lt_now;
-                if (lt_now) pad_any_held_ = true;
-            }
-            if (edge_down(kRb)) {
+        if (battle) {
+            want_lmb = held(A::attack);
+            want_rmb = held(A::block);
+            want_zoom = held(A::zoom);
+            want[dik::kSpace] = want[dik::kSpace] || held(A::jump);
+            want[dik::kF] = want[dik::kF] || held(A::use);
+            want[dik::kE] = want[dik::kE] || held(A::kick);
+            want[dik::kX] = want[dik::kX] || held(A::weapon_mode);
+            want[dik::kR] = want[dik::kR] || held(A::camera);
+            want[dik::kTab] = want[dik::kTab] || held(A::leave);
+            want[dik::kF1] = want[dik::kF1] || held(A::orders_move);
+            want[dik::kF2] = want[dik::kF2] || held(A::orders_formation);
+            want[dik::kF3] = want[dik::kF3] || held(A::orders_fire);
+            want[dik::k0] = want[dik::k0] || held(A::select_all);
+            if (pressed(A::next_weapon)) {
                 mouse_dz_ += 120;
                 push_mouse_event_locked(8U, 120U);
             }
-            const bool lb_now = btn(kLb);
-            if (lb_now != pad_zoom_) {
-                pad_zoom_ = lb_now;
-                zoom_active_ = lb_now;
-                zoom_changed = true;
-                if (lb_now) pad_any_held_ = true;
+            if (pressed(A::prev_weapon)) {
+                mouse_dz_ -= 120;
+                push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
             }
-            sync_key(kA, dik::kSpace);     // Jump
-            sync_key(kX, dik::kF);         // Use / Mount / Dismount
-            sync_key(kB, dik::kE);         // Kick
-            sync_key(kY, dik::kX);         // Toggle Weapon Mode
-            sync_key(kL3, dik::kR);        // 1st/3rd Person Camera
-            sync_key(kR3, dik::kTab);      // Battle Map / Leave
-            sync_key(kDpadUp, dik::kF1);   // Movement Orders
-            sync_key(kDpadDown, dik::kF2); // Formation Orders
-            sync_key(kDpadLeft, dik::kF3); // Firing Orders
-            sync_key(kDpadRight, dik::k0); // Select Everyone
+            // Orders wheel: hold, point the right stick at an order, let go to give it.
+            if (pressed(A::orders_wheel) && radial_mode_ == RadialMode::none) {
+                radial_mode_ = RadialMode::orders;
+                radial_pointer_ = kPadRadialPointer;
+                radial_open_ = true;
+                radial_selected_ = -1;
+                radial_down_ms_ = now_ms_locked();
+            } else if (!held(A::orders_wheel) && radial_pointer_ == kPadRadialPointer) {
+                finish_radial_release_locked();
+            }
+        } else if (scene_ == TouchScene::campaign_map) {
+            want_lmb = held(A::map_select);
+            want_ctrl = held(A::map_fast_wait);
+            want[dik::kEscape] = want[dik::kEscape] || held(A::map_back);
+            want[dik::kSpace] = want[dik::kSpace] || held(A::map_wait) || held(A::map_fast_wait);
+            want[dik::kHome] = want[dik::kHome] || held(A::map_center);
+            want[dik::kC] = want[dik::kC] || held(A::map_character);
+            want[dik::kI] = want[dik::kI] || held(A::map_inventory);
+            want[dik::kP] = want[dik::kP] || held(A::map_party);
+            want[dik::kQ] = want[dik::kQ] || held(A::map_quests);
         } else {
-            // Cursor scenes (Campaign Map, Inventory/Trade, Party, Dialog, Menus, Screens).
-            const bool a_now = btn(kA);
-            const bool a_prev = prev_btn(kA);
-            if (a_now != a_prev) {
-                set_mouse_button_locked(0, a_now);
-                pad_lmb_ = a_now;
-                if (a_now) pad_any_held_ = true;
-                queued_msgs.push_back({a_now ? 0x0201U : 0x0202U, {a_now ? 1U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
-            }
-            const bool x_now = btn(kX);
-            const bool x_prev = prev_btn(kX);
-            if (x_now != x_prev) {
-                set_mouse_button_locked(1, x_now);
-                pad_rmb_ = x_now;
-                if (x_now) pad_any_held_ = true;
-                queued_msgs.push_back({x_now ? 0x0204U : 0x0205U, {x_now ? 2U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
-            }
-            sync_key(kB, dik::kEscape);
-
-            if (scene_ == TouchScene::campaign_map) {
-                // LB = Fast Travel (Ctrl+Space), RB = Home (Center Party), Y = Space (Rest/Pause)
-                const bool lb_now = btn(kLb);
-                const bool lb_prev = prev_btn(kLb);
-                want_ctrl = lb_now;
-                if (lb_now != lb_prev) {
-                    set_key_locked(dik::kSpace, lb_now);
-                    if (lb_now) pad_any_held_ = true;
-                }
-                sync_key(kRb, dik::kHome);
-                if (!lb_now) sync_key(kY, dik::kSpace);
-            } else if (scene_ == TouchScene::trade) {
-                // LB = Hold Ctrl, Y = Quick-Transfer (Ctrl + Click)
-                want_ctrl = btn(kLb);
-                if (edge_down(kY)) {
-                    tap_rmb_ = false;
-                    tap_ctrl_ = true;
-                    tap_phase_ = TapPhase::hover_then_down;
-                    tap_release_queued_ = true;
-                }
-            } else if (scene_ == TouchScene::party) {
-                // LT or LB = Move Stack (Ctrl), RT or RB = Move 10 (Shift)
-                want_ctrl = (cur.left_trigger > 80U) || btn(kLb);
-                want_shift = (cur.right_trigger > 80U) || btn(kRb);
-            } else {
-                sync_key(kY, dik::kReturn);
-            }
+            want_lmb = held(A::menu_click);
+            want_rmb = held(A::menu_right_click);
+            want_ctrl = held(A::menu_stack);    // inventory: Ctrl+click moves at once; party: a whole stack
+            want_shift = held(A::menu_ten);     // party: ten at a time
+            want[dik::kEscape] = want[dik::kEscape] || held(A::menu_back);
+            want[dik::kReturn] = want[dik::kReturn] || held(A::menu_confirm);
         }
 
+        for (std::size_t k = 1; k < want.size(); ++k) {
+            if (!is_pad_move_key(k)) set_pad_key_locked(static_cast<std::uint8_t>(k), want[k]);
+        }
+        if (want_lmb != pad_lmb_) {
+            pad_lmb_ = want_lmb;
+            set_mouse_button_locked(0, want_lmb);
+            if (!battle) {
+                queued_msgs.push_back({want_lmb ? 0x0201U : 0x0202U,
+                                       {want_lmb ? 1U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
+            }
+        }
+        if (want_rmb != pad_rmb_) {
+            pad_rmb_ = want_rmb;
+            set_mouse_button_locked(1, pad_rmb_ || pad_rs_rmb_);
+            if (!battle) {
+                queued_msgs.push_back({want_rmb ? 0x0204U : 0x0205U,
+                                       {want_rmb ? 2U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
+            }
+        }
+        const bool zoom_changed = (want_zoom != pad_zoom_);
+        if (zoom_changed) {
+            pad_zoom_ = want_zoom;
+            zoom_active_ = want_zoom;
+        }
         if (want_ctrl != pad_ctrl_ || want_shift != pad_shift_ || zoom_changed) {
             pad_ctrl_ = want_ctrl;
             pad_shift_ = want_shift;
-            if (pad_ctrl_ || pad_shift_) pad_any_held_ = true;
             recompute_modifiers_locked();
         }
     }
@@ -3074,81 +3297,109 @@ private:
             return (f < 0.0F) ? -scaled : scaled;
         };
 
-        const float lx = norm_axis(pad.thumb_lx);
-        const float ly = norm_axis(pad.thumb_ly);  // XInput: +Y is UP
-        const float rx = norm_axis(pad.thumb_rx);
-        const float ry = norm_axis(pad.thumb_ry);  // XInput: +Y is UP
+        float lx = norm_axis(pad.thumb_lx);
+        float ly = norm_axis(pad.thumb_ly);  // XInput: +Y is UP
+        float rx = norm_axis(pad.thumb_rx);
+        float ry = norm_axis(pad.thumb_ry);  // XInput: +Y is UP
+        if (pad_bind_.swap_sticks) {
+            std::swap(lx, rx);
+            std::swap(ly, ry);
+        }
+        const std::uint16_t bits = pad_bits(pad);
+        const bool battle = (scene_ == TouchScene::battle || scene_ == TouchScene::orders);
 
-        if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
-            const bool w_on = ly > 0.15F;
-            const bool s_on = ly < -0.15F;
-            const bool a_on = lx < -0.15F;
-            const bool d_on = lx > 0.15F;
-            set_key_locked(dik::kW, w_on);
-            set_key_locked(dik::kS, s_on);
-            set_key_locked(dik::kA, a_on);
-            set_key_locked(dik::kD, d_on);
-            if (w_on || s_on || a_on || d_on) pad_any_held_ = true;
+        if (!battle) {
+            for (const std::uint8_t k : {dik::kW, dik::kA, dik::kS, dik::kD}) set_pad_key_locked(k, false);
+        }
+        if (scene_ != TouchScene::campaign_map && pad_rs_rmb_) {
+            pad_rs_rmb_ = false;
+            set_mouse_button_locked(1, pad_rmb_);
+        }
 
-            if (rx != 0.0F || ry != 0.0F) {
+        if (battle) {
+            set_pad_key_locked(dik::kW, ly > 0.15F);
+            set_pad_key_locked(dik::kS, ly < -0.15F);
+            set_pad_key_locked(dik::kA, lx < -0.15F);
+            set_pad_key_locked(dik::kD, lx > 0.15F);
+
+            if (radial_pointer_ == kPadRadialPointer) {
+                // The right stick points at an order while the wheel is held; the camera stays.
+                select_radial_wedge_locked(rx, -ry, std::sqrt(rx * rx + ry * ry), 0.45F);
+            } else if (rx != 0.0F || ry != 0.0F) {
                 const float r_mag = std::min(1.0F, std::sqrt(rx * rx + ry * ry));
                 const float curve = 0.35F + 0.65F * r_mag;
                 const float sens = 22.0F * cfg_.gamepad_sensitivity * dt_scale * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
-                add_mouse_delta_float_locked(rx * curve * sens, -ry * curve * sens);
+                const float inv = pad_bind_.invert_look_y ? -1.0F : 1.0F;
+                add_mouse_delta_float_locked(rx * curve * sens, -ry * curve * sens * inv);
             }
-        } else {
-            // Virtual cursor driven smoothly by Left Stick.
-            if (lx != 0.0F || ly != 0.0F) {
-                const float speed = std::max(10.0F, static_cast<float>(std::min(screen_w_, screen_h_)) * 0.018F) *
-                                    cfg_.gamepad_sensitivity * dt_scale;
-                pad_cursor_rem_x_ += lx * speed;
-                pad_cursor_rem_y_ += -ly * speed;
-                const int dx = static_cast<int>(std::trunc(pad_cursor_rem_x_));
-                const int dy = static_cast<int>(std::trunc(pad_cursor_rem_y_));
-                if (dx != 0 || dy != 0) {
-                    pad_cursor_rem_x_ -= static_cast<float>(dx);
-                    pad_cursor_rem_y_ -= static_cast<float>(dy);
-                    cursor_x_ = std::clamp(cursor_x_ + dx, 0, screen_w_ - 1);
-                    cursor_y_ = std::clamp(cursor_y_ + dy, 0, screen_h_ - 1);
-                    queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
-                }
+            return;
+        }
+
+        // Cursor screens: the left stick moves the cursor; a D-pad direction no menu action uses
+        // moves it slowly, for small buttons.
+        float mvx = lx;
+        float mvy = -ly;
+        if (scene_ != TouchScene::campaign_map) {
+            std::uint16_t menu_bound = 0U;
+            for (std::size_t a = static_cast<std::size_t>(PadAction::menu_click); a < kPadActionCount; ++a) {
+                menu_bound = static_cast<std::uint16_t>(menu_bound | pad_bind_.button[a]);
             }
-            if (scene_ == TouchScene::campaign_map) {
-                // Right stick rotates/pans map camera via RMB.
-                const bool rs_active = (rx != 0.0F || ry != 0.0F);
-                if (rs_active) {
-                    if (!pad_rmb_) {
-                        set_mouse_button_locked(1, true);
-                        pad_rmb_ = true;
-                        pad_any_held_ = true;
-                    }
-                    const float sens = 18.0F * cfg_.gamepad_sensitivity * dt_scale;
-                    add_mouse_delta_float_locked(rx * sens, -ry * sens);
-                } else if (pad_rmb_ && (pad.buttons & 0x4000U) == 0U) {
-                    set_mouse_button_locked(1, false);
-                    pad_rmb_ = false;
-                }
-                // LT/RT zoom world map out/in cleanly at ~10 steps/sec.
-                const std::uint32_t now = now_ms_locked();
-                if ((pad.right_trigger > 80U || pad.left_trigger > 80U) && (now - pad_zoom_last_ms_) >= 100U) {
-                    const int dz_step = (pad.right_trigger > 80U) ? 120 : -120;
-                    mouse_dz_ += dz_step;
-                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(dz_step));
-                    pad_zoom_last_ms_ = now;
-                }
-            } else if (ry != 0.0F) {
-                // Right stick vertical scrolls lists/dialogs/inventory smoothly.
-                pad_scroll_accum_ += ry * 14.0F * cfg_.gamepad_sensitivity * dt_scale;
-                while (pad_scroll_accum_ >= 36.0F) {
-                    mouse_dz_ += 120;
-                    push_mouse_event_locked(8U, 120U);
-                    pad_scroll_accum_ -= 36.0F;
-                }
-                while (pad_scroll_accum_ <= -36.0F) {
-                    mouse_dz_ -= 120;
-                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
-                    pad_scroll_accum_ += 36.0F;
-                }
+            const std::uint16_t dpad = static_cast<std::uint16_t>(bits & pad_btn::kDpad & ~menu_bound);
+            mvx += 0.4F * (((dpad & pad_btn::kRight) != 0U ? 1.0F : 0.0F) - ((dpad & pad_btn::kLeft) != 0U ? 1.0F : 0.0F));
+            mvy += 0.4F * (((dpad & pad_btn::kDown) != 0U ? 1.0F : 0.0F) - ((dpad & pad_btn::kUp) != 0U ? 1.0F : 0.0F));
+        }
+        if (mvx != 0.0F || mvy != 0.0F) {
+            const float speed = std::max(10.0F, static_cast<float>(std::min(screen_w_, screen_h_)) * 0.018F) *
+                                cfg_.gamepad_sensitivity * dt_scale;
+            if (cursor_x_ < 0 || cursor_y_ < 0) {
+                cursor_x_ = screen_w_ / 2;
+                cursor_y_ = screen_h_ / 2;
+            }
+            pad_cursor_rem_x_ += mvx * speed;
+            pad_cursor_rem_y_ += mvy * speed;
+            const int dx = static_cast<int>(std::trunc(pad_cursor_rem_x_));
+            const int dy = static_cast<int>(std::trunc(pad_cursor_rem_y_));
+            if (dx != 0 || dy != 0) {
+                pad_cursor_rem_x_ -= static_cast<float>(dx);
+                pad_cursor_rem_y_ -= static_cast<float>(dy);
+                cursor_x_ = std::clamp(cursor_x_ + dx, 0, screen_w_ - 1);
+                cursor_y_ = std::clamp(cursor_y_ + dy, 0, screen_h_ - 1);
+                queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+            }
+        }
+        if (scene_ == TouchScene::campaign_map) {
+            // Right stick turns the map camera (a right-button drag).
+            const bool rs_active = (rx != 0.0F || ry != 0.0F);
+            if (rs_active != pad_rs_rmb_) {
+                pad_rs_rmb_ = rs_active;
+                set_mouse_button_locked(1, pad_rmb_ || pad_rs_rmb_);
+            }
+            if (rs_active) {
+                const float sens = 18.0F * cfg_.gamepad_sensitivity * dt_scale;
+                add_mouse_delta_float_locked(rx * sens, -ry * sens);
+            }
+            // Map zoom in / out, about ten steps a second while held.
+            const bool zin = pad_held_locked(PadAction::map_zoom_in, bits);
+            const bool zout = pad_held_locked(PadAction::map_zoom_out, bits);
+            const std::uint32_t now = now_ms_locked();
+            if (zin != zout && (now - pad_zoom_last_ms_) >= 100U) {
+                const int dz_step = zin ? 120 : -120;
+                mouse_dz_ += dz_step;
+                push_mouse_event_locked(8U, static_cast<std::uint32_t>(dz_step));
+                pad_zoom_last_ms_ = now;
+            }
+        } else if (ry != 0.0F) {
+            // Right stick vertical scrolls lists/dialogs/inventory smoothly.
+            pad_scroll_accum_ += ry * 14.0F * cfg_.gamepad_sensitivity * dt_scale;
+            while (pad_scroll_accum_ >= 36.0F) {
+                mouse_dz_ += 120;
+                push_mouse_event_locked(8U, 120U);
+                pad_scroll_accum_ -= 36.0F;
+            }
+            while (pad_scroll_accum_ <= -36.0F) {
+                mouse_dz_ -= 120;
+                push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
+                pad_scroll_accum_ += 36.0F;
             }
         }
     }
@@ -3297,7 +3548,10 @@ private:
     bool phys_alt_ = false;
     bool pad_ctrl_ = false;
     bool pad_shift_ = false;
-    bool pad_any_held_ = false;
+    std::array<bool, 256> pad_keys_{};  // keys the controller holds down
+    bool pad_rs_rmb_ = false;            // right button held by the right stick (map camera)
+    PadBindings pad_bind_ = default_pad_bindings();
+    static constexpr int kPadRadialPointer = -2;  // radial_pointer_ while the controller holds the wheel
     bool pad_lmb_ = false;
     bool pad_rmb_ = false;
     bool pad_zoom_ = false;

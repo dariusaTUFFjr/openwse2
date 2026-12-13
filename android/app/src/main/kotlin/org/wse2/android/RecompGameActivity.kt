@@ -53,6 +53,7 @@ import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ComposeView
 import org.wse2.android.launcher.ControlsEditorScreen
+import org.wse2.android.launcher.GamepadBindings
 import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
 import org.wse2.android.launcher.ModuleProfileStore
@@ -111,7 +112,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var showButtonLabels = false
     private var reduceMapButtonsToGestures = false
     private var tradeCtrlMode = 0
-    private var gamepadEnabled = true
     private var gamepadDeadzone = 0.18f
     private var gamepadSensitivity = 1.0f
     private var soundVolume = 1.0f
@@ -763,6 +763,13 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 }
                 return true
             }
+            // Controller A presses the selected row (the D-pad moves between rows).
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+                return super.dispatchKeyEvent(
+                    KeyEvent(event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER,
+                        event.repeatCount, event.metaState, event.deviceId, event.scanCode, event.flags, event.source)
+                )
+            }
             return super.dispatchKeyEvent(event)
         }
         // Physical keyboard shortcut for Launcher Quick Options: Shift+Esc or F11 (plain Esc goes to Warband!).
@@ -777,8 +784,12 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
             return true
         }
+        // Many controllers send their D-pad as plain D-pad keys (source DPAD, not GAMEPAD): they
+        // are still controller buttons, never the keyboard's arrow keys.
         val fromGamepad = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            KeyEvent.isGamepadButton(event.keyCode) ||
+            (isDpadKey(event.keyCode) && isGamepadDevice(event.device))
         if (fromGamepad) {
             // Digital L2/R2 trigger fallback for controllers that report key events instead of analog axes.
             if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
@@ -827,6 +838,35 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun isDpadKey(keyCode: Int): Boolean = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+        keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+        keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+
+    private fun isGamepadDevice(d: InputDevice?): Boolean = d != null && !d.isVirtual &&
+        ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+
+    // Controller sticks go to the game whichever view has focus (the drawer or the FPS badge can
+    // take it); with the quick menu open they are left to Android, which turns them into D-pad moves.
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val src = event.source
+        val joystick = (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        if (joystick && quickOptionsOverlay?.isShowing != true && keyboardOverlay?.isShowing != true &&
+            handleGenericMotionEvent(event)
+        ) {
+            return true
+        }
+        if (joystick && started.get() && R4Native.loadError == null &&
+            (padLx or padLy or padRx or padRy or padLt or padRt) != 0
+        ) {
+            // A menu of the app is open: the game's character must not keep walking.
+            padLx = 0; padLy = 0; padRx = 0; padRy = 0; padLt = 0; padRt = 0
+            pushGamepadState()
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     private fun pushGamepadState() {
@@ -1079,9 +1119,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 override var tradeCtrlMode: Int
                     get() = this@RecompGameActivity.tradeCtrlMode
                     set(value) { this@RecompGameActivity.tradeCtrlMode = value }
-                override var gamepadEnabled: Boolean
-                    get() = this@RecompGameActivity.gamepadEnabled
-                    set(value) { this@RecompGameActivity.gamepadEnabled = value }
                 override var gamepadSensitivity: Float
                     get() = this@RecompGameActivity.gamepadSensitivity
                     set(value) { this@RecompGameActivity.gamepadSensitivity = value }
@@ -1353,7 +1390,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         showButtonLabels = c.showButtonLabels
         reduceMapButtonsToGestures = c.reduceMapButtonsToGestures
         tradeCtrlMode = c.tradeCtrlMode
-        gamepadEnabled = c.gamepadEnabled
         gamepadDeadzone = c.gamepadDeadzone
         gamepadSensitivity = c.gamepadSensitivity
         fpsPillCompact = c.fpsPillCompact
@@ -1409,7 +1445,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 showButtonLabels = showButtonLabels,
                 reduceMapButtonsToGestures = reduceMapButtonsToGestures,
                 tradeCtrlMode = tradeCtrlMode,
-                gamepadEnabled = gamepadEnabled,
                 gamepadDeadzone = gamepadDeadzone,
                 gamepadSensitivity = gamepadSensitivity,
                 fpsPillCompact = fpsPillCompact,
@@ -1470,8 +1505,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         R4Native.nativeSetTouchConfigEx(
             touchOpacity, buttonScale, lookSensitivity, aimHold, gyroEnabled, showTouchControls,
             showButtonLabels, reduceMapButtonsToGestures, tradeCtrlMode,
-            gamepadEnabled, gamepadDeadzone, gamepadSensitivity
+            true, gamepadDeadzone, gamepadSensitivity  // a connected controller is always used
         )
+        R4Native.nativeSetGamepadBindings(GamepadBindings.load(filesDir, activeModule).toNativeSpec())
         R4Native.nativeSetAudioConfig(
             soundVolume, hapticsEnabled, hapticWhenHit, hapticWhenDealing, hapticStrength
         )

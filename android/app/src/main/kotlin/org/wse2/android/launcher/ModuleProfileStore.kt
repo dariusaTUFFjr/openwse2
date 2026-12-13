@@ -23,7 +23,6 @@ data class ModuleControlsPrefs(
     val reduceMapButtonsToGestures: Boolean = false,
     // Inventory/Trade Ctrl quick-transfer: 0 = Toggle button, 1 = Hold button, 2 = None (double-tap item)
     val tradeCtrlMode: Int = 0,
-    val gamepadEnabled: Boolean = true,
     val gamepadDeadzone: Float = 0.18f,
     val gamepadSensitivity: Float = 1.0f,
     val fpsPillCompact: Boolean = false,
@@ -100,7 +99,6 @@ object ModuleProfileStore {
                 showButtonLabels = obj.optBoolean("showButtonLabels", fallback.showButtonLabels),
                 reduceMapButtonsToGestures = obj.optBoolean("reduceMapButtonsToGestures", fallback.reduceMapButtonsToGestures),
                 tradeCtrlMode = obj.optInt("tradeCtrlMode", fallback.tradeCtrlMode).coerceIn(0, 2),
-                gamepadEnabled = obj.optBoolean("gamepadEnabled", fallback.gamepadEnabled),
                 gamepadDeadzone = obj.optDouble("gamepadDeadzone", fallback.gamepadDeadzone.toDouble()).toFloat().coerceIn(0.05f, 0.45f),
                 gamepadSensitivity = obj.optDouble("gamepadSensitivity", fallback.gamepadSensitivity.toDouble()).toFloat().coerceIn(0.25f, 2.5f),
                 fpsPillCompact = obj.optBoolean("fpsPillCompact", fallback.fpsPillCompact),
@@ -129,7 +127,6 @@ object ModuleProfileStore {
             .put("showButtonLabels", prefs.showButtonLabels)
             .put("reduceMapButtonsToGestures", prefs.reduceMapButtonsToGestures)
             .put("tradeCtrlMode", prefs.tradeCtrlMode.coerceIn(0, 2))
-            .put("gamepadEnabled", prefs.gamepadEnabled)
             .put("gamepadDeadzone", prefs.gamepadDeadzone.toDouble())
             .put("gamepadSensitivity", prefs.gamepadSensitivity.toDouble())
             .put("fpsPillCompact", prefs.fpsPillCompact)
@@ -256,7 +253,7 @@ object ModuleProfileStore {
         return writeAtomicText(File(dir, PICTURE_PREFS_FILE), obj.toString(2))
     }
 
-    private fun writeAtomicText(target: File, text: String): Boolean {
+    internal fun writeAtomicText(target: File, text: String): Boolean {
         return try {
             target.parentFile?.mkdirs()
             val tmp = File(target.parentFile, "${target.name}.tmp")

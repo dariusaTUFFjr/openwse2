@@ -1,5 +1,6 @@
 package org.wse2.android.launcher
 
+import org.wse2.android.launcher.ui.wseFocusRing
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -1017,6 +1018,7 @@ internal fun ProgressiveDisclosureCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .wseFocusRing()
                 .clickable { expanded = !expanded }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,

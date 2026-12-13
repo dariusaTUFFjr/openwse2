@@ -140,6 +140,7 @@ fun WseBannerCard(
                 alpha = if (enabled) 1f else 0.45f
             }
             .semantics { this.selected = selected }
+            .wseFocusRing()
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

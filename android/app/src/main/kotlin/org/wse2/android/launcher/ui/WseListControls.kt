@@ -223,7 +223,7 @@ fun WseListRow(
     }
 
     val clickModifier = if (onClick != null) {
-        Modifier.clickable(
+        Modifier.wseFocusRing().clickable(
             interactionSource = interactionSource,
             indication = null,
             enabled = enabled,

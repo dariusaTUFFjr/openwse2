@@ -1,5 +1,11 @@
 package org.wse2.android.launcher.ui
 
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -108,7 +114,7 @@ fun WseSwitch(
         label = "wse-switch-thumb-color"
     )
     val toggleModifier = if (onCheckedChange != null) {
-        Modifier.toggleable(
+        Modifier.wseFocusRing().toggleable(
             value = checked,
             enabled = enabled,
             role = Role.Switch,
@@ -240,10 +246,28 @@ private fun WseSliderTrack(
         return start + (clamped * intervals).roundToInt() / intervals.toFloat() * span
     }
 
+    // Controller / keyboard: D-pad left and right move one step (one twentieth without steps).
+    val keyStep = if (steps > 0) 1f / (steps + 1) else 0.05f
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(34.dp)
+            .wseFocusRing()
+            .onKeyEvent { e ->
+                if (!enabled) return@onKeyEvent false
+                val dir = when (e.key) {
+                    Key.DirectionLeft -> -1f
+                    Key.DirectionRight -> 1f
+                    else -> return@onKeyEvent false
+                }
+                if (e.type == KeyEventType.KeyDown) {
+                    currentOnChange(snap(fraction + dir * keyStep))
+                } else if (e.type == KeyEventType.KeyUp) {
+                    currentOnFinished?.invoke()
+                }
+                true
+            }
+            .focusable(enabled)
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange, steps)
                 if (enabled) {
@@ -404,6 +428,7 @@ fun WseSegmented(
                                     role = Role.RadioButton
                                     selected = isSelected
                                 }
+                                .wseFocusRing()
                                 .clickable(
                                     enabled = enabled,
                                     onClick = { onSelected(index) }
@@ -507,6 +532,7 @@ fun WseTileGrid(
                             .clip(WseShapes.small)
                             .background(tileBg)
                             .border(width = 1.dp, color = tileBorder, shape = WseShapes.small)
+                            .wseFocusRing()
                             .selectable(
                                 selected = isSelected,
                                 enabled = enabled,
@@ -596,6 +622,7 @@ fun WseCategoryStrip(
                     Column(
                         modifier = Modifier
                             .width(IntrinsicSize.Max)
+                            .wseFocusRing()
                             .selectable(
                                 selected = isSelected,
                                 interactionSource = interactionSource,

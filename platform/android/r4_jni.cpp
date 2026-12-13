@@ -2553,6 +2553,13 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_wse2_android_launcher_R4Native_na
     return wse::recomp::shim::RecompInputHub::shared().import_layout_json(json) ? JNI_TRUE : JNI_FALSE;
 }
 
+// Controller editor bindings for the running module: "attack=RT;jump=A;...;swap_sticks=0".
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetGamepadBindings(
+    JNIEnv* env, jclass, jstring jspec) {
+    const std::string spec = jstring_to_utf8(env, jspec);
+    wse::recomp::shim::RecompInputHub::shared().set_gamepad_bindings(wse::recomp::shim::parse_pad_bindings(spec));
+}
+
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeAppendReportLine(
     JNIEnv* env, jclass, jstring jline) {
     const std::string line = jstring_to_utf8(env, jline);

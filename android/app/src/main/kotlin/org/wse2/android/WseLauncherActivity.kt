@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Display
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -26,11 +27,42 @@ import org.wse2.android.launcher.LauncherTab
 import org.wse2.android.launcher.LauncherViewModel
 import org.wse2.android.launcher.R4StartupRunner
 import org.wse2.android.launcher.theme.Wse2Theme
+import org.wse2.android.launcher.ui.LauncherFocusBridge
+import org.wse2.android.launcher.ui.LauncherGamepadKeys
 
 class WseLauncherActivity : ComponentActivity() {
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
+
+    // Controller in the launcher: the D-pad and left stick move between items (Android turns the
+    // stick into D-pad presses), A selects, B goes back, L1 / R1 switch tabs.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                !viewModel.controlsEditorOpen.value
+            ) {
+                val tabs = LauncherTab.entries
+                val step = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1
+                val cur = tabs.indexOf(viewModel.selectedTab.value)
+                viewModel.selectTab(tabs[(cur + step + tabs.size) % tabs.size])
+            }
+            return true
+        }
+        val translated = LauncherGamepadKeys.translate(event) ?: event
+        val handled = super.dispatchKeyEvent(translated)
+        if (!handled && translated.action == KeyEvent.ACTION_DOWN && isDirectionOrSelect(translated.keyCode)) {
+            // Nothing selected yet: the first press selects the first item.
+            return LauncherFocusBridge.enter() || handled
+        }
+        return handled
+    }
+
+    private fun isDirectionOrSelect(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER -> true
+        else -> false
     }
 
     private val viewModel: LauncherViewModel by lazy {

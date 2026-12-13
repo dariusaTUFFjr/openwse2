@@ -7574,10 +7574,12 @@ void test_r6_input_shims_and_adaptive_touch() {
     std::int16_t xlx = 0;
     std::memcpy(&xb, xstate + 4U, 2U);
     std::memcpy(&xlx, xstate + 8U, 2U);
-    expect(xb == 0x1000U && xstate[6] == 200U && xlx == 16000, "R6 XInput: buttons, trigger and thumbstick match");
+    // The hub turns the pad into keys and mouse, so the game's own controller keys see it at rest.
+    expect(xb == 0U && xstate[6] == 0U && xlx == 0, "R6 XInput: translated pad reads as connected and at rest");
 
     wse::platform::GeometryFrame ov_frame;
-    expect(!hub.build_overlay_geometry(ov_frame, 2412U, 1080U),
+    // Controller mode draws no touch buttons: at most the controller cursor (4 triangles).
+    expect(!hub.build_overlay_geometry(ov_frame, 2412U, 1080U) || ov_frame.vertices.size() <= 12U,
            "R6 Touch UX: gamepad activity auto-hides touch overlay");
 
     // 3. Touch brings overlay back + two-phase menu tap + WM_CHAR injection
@@ -8005,7 +8007,7 @@ void test_r6_input_shims_and_adaptive_touch() {
             uhub.on_show_cursor(false);
             XInputPadState gp{};
             gp.connected = true;
-            gp.buttons = 0x0100U;  // LB zoom
+            gp.buttons = 0x0080U;  // R3 zoom
             gp.right_trigger = 200U;
             gp.thumb_ly = 28000;
             gp.thumb_rx = 24000;
@@ -8016,12 +8018,73 @@ void test_r6_input_shims_and_adaptive_touch() {
             std::int32_t gmdx = 0;
             std::memcpy(&gmdx, mbuf, 4U);
             expect(tk[dik::kW] == 0x80U && tk[dik::kLShift] == 0x80U && mbuf[12] == 0x80U && gmdx > 0,
-                   "Gamepad: Battle translates LStick->W, LB->Zoom Shift, RT->LMB Attack, RStick->Camera");
-            gp.buttons = 0U;  // Release LB zoom -> Shift must release cleanly (not stick!)
+                   "Gamepad: Battle translates LStick->W, R3->Zoom Shift, RT->LMB Attack, RStick->Camera");
+            gp.buttons = 0U;  // Release R3 zoom -> Shift must release cleanly (not stick!)
             uhub.update_gamepad(0U, gp);
             uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
             expect(tk[dik::kLShift] == 0x00U,
-                   "Gamepad: releasing LB zoom clears DIK_LSHIFT cleanly");
+                   "Gamepad: releasing R3 zoom clears DIK_LSHIFT cleanly");
+            // Default battle buttons: Y use (F), B weapon mode (X), never the game's B = drop weapon (G).
+            gp = XInputPadState{};
+            gp.connected = true;
+            gp.buttons = 0x8000U | 0x2000U;  // Y + B
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kF] == 0x80U && tk[dik::kX] == 0x80U && tk[dik::kG] == 0x00U && tk[dik::kE] == 0x00U,
+                   "Gamepad: Y uses (F) and B toggles weapon mode (X)");
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kF] == 0x00U && tk[dik::kX] == 0x00U, "Gamepad: releasing Y and B releases F and X");
+            // LB holds the orders wheel: drawn in controller mode, right stick picks, release gives it.
+            wse::platform::GeometryFrame pad_frame;
+            gp.buttons = 0x0100U;
+            uhub.update_gamepad(0U, gp);
+            gp.thumb_ry = 30000;  // stick up: the top wedge (Charge)
+            uhub.update_gamepad(0U, gp);
+            uhub.tick_frame();
+            expect(uhub.build_overlay_geometry(pad_frame, 2412U, 1080U) && !pad_frame.vertices.empty(),
+                   "Gamepad: held LB draws the orders wheel in controller mode");
+            gp.buttons = 0U;
+            gp.thumb_ry = 0;
+            uhub.update_gamepad(0U, gp);
+            expect(!uhub.build_overlay_geometry(pad_frame, 2412U, 1080U),
+                   "Gamepad: letting go of LB closes the orders wheel");
+            // Remapped bindings: jump on B; unknown names are skipped.
+            const PadBindings rb = parse_pad_bindings("jump=B;weapon_mode=NONE;swap_sticks=1;bogus=A");
+            expect(rb.button[static_cast<std::size_t>(PadAction::jump)] == pad_btn::kB &&
+                       rb.button[static_cast<std::size_t>(PadAction::weapon_mode)] == 0U &&
+                       rb.button[static_cast<std::size_t>(PadAction::attack)] == pad_btn::kRt && rb.swap_sticks,
+                   "Gamepad: bindings parse over the defaults");
+            uhub.set_gamepad_bindings(rb);
+            gp.buttons = 0x2000U;  // B
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kSpace] == 0x80U && tk[dik::kX] == 0x00U, "Gamepad: remapped B jumps");
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
+            uhub.set_gamepad_bindings(default_pad_bindings());
+            // World map: D-pad down opens the inventory (I).
+            uhub.set_inferred_scene(TouchScene::campaign_map);
+            uhub.on_show_cursor(true);
+            gp.buttons = 0x0002U;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kI] == 0x80U, "Gamepad: world map D-pad down opens the inventory");
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kI] == 0x00U, "Gamepad: world map releases I");
+            // Menus: the controller cursor is drawn (Warband's cursor is a hardware cursor).
+            uhub.set_inferred_scene(TouchScene::main_menu);
+            gp.thumb_lx = 30000;
+            uhub.update_gamepad(0U, gp);
+            uhub.tick_frame();
+            expect(uhub.build_overlay_geometry(pad_frame, 2412U, 1080U) && !pad_frame.vertices.empty(),
+                   "Gamepad: menus draw the controller cursor");
+            gp.thumb_lx = 0;
+            uhub.update_gamepad(0U, gp);
+            uhub.on_show_cursor(false);
             // Switching back to touch releases held gamepad state (W & LMB) cleanly.
             uhub.on_touch_event(79, 0, 10.0F, 10.0F);
             uhub.on_touch_event(79, 1, 10.0F, 10.0F);

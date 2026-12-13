@@ -16,6 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -46,6 +50,7 @@ fun WseDialog(
             color = colors.surfaceContainerHigh,
             border = BorderStroke(1.dp, colors.hairline),
             modifier = modifier
+                .wseDialogGamepadKeys(onDismissRequest)
                 .fillMaxWidth()
                 .heightIn(max = 560.dp)
         ) {
@@ -86,10 +91,14 @@ fun WseDialog(
                             onClick = dismiss.onClick
                         )
                     }
+                    // A controller starts on the main button.
+                    val confirmFocus = remember { FocusRequester() }
                     WsePrimaryButton(
                         text = confirm.label,
-                        onClick = confirm.onClick
+                        onClick = confirm.onClick,
+                        modifier = Modifier.focusRequester(confirmFocus)
                     )
+                    LaunchedEffect(Unit) { if (isControllerConnected()) runCatching { confirmFocus.requestFocus() } }
                 }
             }
         }
@@ -113,6 +122,7 @@ fun WseContentDialog(
             color = colors.surfaceContainerHigh,
             border = BorderStroke(1.dp, colors.hairline),
             modifier = modifier
+                .wseDialogGamepadKeys(onDismissRequest)
                 .fillMaxWidth()
                 .heightIn(max = 580.dp)
         ) {
@@ -148,10 +158,14 @@ fun WseContentDialog(
                             onClick = dismiss.onClick
                         )
                     }
+                    // A controller starts on the main button.
+                    val confirmFocus = remember { FocusRequester() }
                     WsePrimaryButton(
                         text = confirm.label,
-                        onClick = confirm.onClick
+                        onClick = confirm.onClick,
+                        modifier = Modifier.focusRequester(confirmFocus)
                     )
+                    LaunchedEffect(Unit) { if (isControllerConnected()) runCatching { confirmFocus.requestFocus() } }
                 }
             }
         }

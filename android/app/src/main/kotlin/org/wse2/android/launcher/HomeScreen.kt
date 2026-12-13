@@ -2,6 +2,7 @@
 
 package org.wse2.android.launcher
 
+import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -652,6 +653,7 @@ private fun HomeModuleSectionTitle(
             color = colors.primary,
             modifier = Modifier
                 .clip(WseShapes.small)
+                .wseFocusRing()
                 .clickable(role = Role.Button, onClick = onViewAll)
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         )
@@ -753,6 +755,7 @@ private fun HomeModuleCard(
                 color = if (selected) colors.accent else colors.hairline,
                 shape = WseShapes.medium
             )
+            .wseFocusRing()
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

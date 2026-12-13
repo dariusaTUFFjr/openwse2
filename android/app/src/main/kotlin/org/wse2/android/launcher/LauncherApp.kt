@@ -41,7 +41,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -55,6 +57,7 @@ import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.wseBackdrop
 import org.wse2.android.launcher.ui.WseDialog
 import org.wse2.android.launcher.ui.WseDialogAction
+import org.wse2.android.launcher.ui.LauncherFocusBridge
 import org.wse2.android.launcher.ui.WseNavItem
 import org.wse2.android.launcher.ui.WseNavigationBar
 import org.wse2.android.launcher.ui.WseNavigationRail
@@ -121,6 +124,13 @@ fun LauncherApp(
     // While the R4 run goes on, the screen stays on (on every tab): the launcher stays the top app,
     // which gets the big cores; it still goes on in the background (R4ForegroundService).
     val view = LocalView.current
+    val focusManager = LocalFocusManager.current
+    DisposableEffect(focusManager) {
+        LauncherFocusBridge.onEnter = {
+            focusManager.moveFocus(FocusDirection.Enter) || focusManager.moveFocus(FocusDirection.Next)
+        }
+        onDispose { LauncherFocusBridge.onEnter = null }
+    }
     DisposableEffect(r4State.running) {
         view.keepScreenOn = r4State.running
         onDispose { view.keepScreenOn = false }

@@ -116,6 +116,7 @@ fun WsePrimaryButton(
             .heightIn(min = 52.dp)
             .clip(WseShapes.button)
             .background(brush = fillBrush)
+            .wseFocusRing(WseShapes.button)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -239,6 +240,7 @@ fun WseSecondaryButton(
         contentColor = contentColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
+            .wseFocusRing(WseShapes.small)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -303,6 +305,7 @@ fun WseTextButton(
         contentColor = contentColor,
         border = null,
         modifier = modifier
+            .wseFocusRing(WseShapes.small)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale

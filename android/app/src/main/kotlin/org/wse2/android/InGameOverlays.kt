@@ -342,7 +342,6 @@ internal class QuickOptionsOverlay(
         var showButtonLabels: Boolean
         var reduceMapButtonsToGestures: Boolean
         var tradeCtrlMode: Int
-        var gamepadEnabled: Boolean
         var gamepadSensitivity: Float
         var soundVolume: Float
         var hapticsEnabled: Boolean
@@ -631,12 +630,6 @@ internal class QuickOptionsOverlay(
                 }
             )
             moreBox.addView(
-                s.switchRow(activity.getString(R.string.controls_hw_controller_support), initial = callbacks.gamepadEnabled) {
-                    callbacks.gamepadEnabled = it
-                    callbacks.onControlsChanged()
-                }
-            )
-            moreBox.addView(
                 s.sliderRow(
                     title = activity.getString(R.string.overlay_controller_sensitivity),
                     minVal = 25,
@@ -817,6 +810,30 @@ internal class QuickOptionsOverlay(
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
         rootView = scrim
+        // Controller: a gold outline shows the selected row; start on the first one.
+        val outline = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            setStroke(s.dp(2), s.gold)
+            cornerRadius = s.dp(8).toFloat()
+        }
+        val listener = ViewTreeObserver.OnGlobalFocusChangeListener { old, new ->
+            if (old != null && old.foreground === outline) old.foreground = null
+            if (new != null && new !== parent && isInside(new, scrim)) new.foreground = outline
+        }
+        focusListener = listener
+        scrim.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
+        if (org.wse2.android.launcher.ui.isControllerConnected()) card.requestFocus()
+    }
+
+    private var focusListener: ViewTreeObserver.OnGlobalFocusChangeListener? = null
+
+    private fun isInside(v: View, root: View): Boolean {
+        var p: Any? = v
+        while (p is View) {
+            if (p === root) return true
+            p = p.parent
+        }
+        return false
     }
 
     fun dismiss(notifyDismissed: Boolean = true) {
@@ -824,6 +841,9 @@ internal class QuickOptionsOverlay(
         confirmExitPending = false
         val v = rootView ?: return
         rootView = null
+        focusListener?.let { v.viewTreeObserver.removeOnGlobalFocusChangeListener(it) }
+        focusListener = null
+        v.findFocus()?.foreground = null
         parent.removeView(v)
         if (notifyDismissed) {
             callbacks.onDismissed()

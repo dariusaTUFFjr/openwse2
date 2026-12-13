@@ -123,6 +123,7 @@ fun WseNavigationBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .wseFocusRing()
                                 .selectable(
                                     selected = isSelected,
                                     enabled = itemEnabled,
@@ -233,6 +234,7 @@ fun WseNavigationRail(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(itemHeight)
+                                    .wseFocusRing()
                                     .selectable(
                                         selected = isSelected,
                                         enabled = itemEnabled,

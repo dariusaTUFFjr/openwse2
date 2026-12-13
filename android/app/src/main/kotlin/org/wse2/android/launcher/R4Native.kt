@@ -205,4 +205,8 @@ object R4Native {
 
     @JvmStatic
     external fun nativeAppendReportLine(line: String)
+
+    /** Controller editor bindings ("attack=RT;jump=A;...;swap_sticks=0"), see [GamepadBindings]. */
+    @JvmStatic
+    external fun nativeSetGamepadBindings(spec: String)
 }
