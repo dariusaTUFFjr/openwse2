@@ -89,14 +89,14 @@ inline std::uint64_t slot_at(std::uint64_t hv, std::int32_t raw) noexcept {
     return page + static_cast<std::uint64_t>(static_cast<std::uint32_t>(raw) & 0xFU) * kSlotSize;
 }
 
-// The cache lines of a slot the search reads: +0x08/+0x0C, the position +0xA8, +0x130 and +0x158,
-// +0x1A8, +0x200, +0x5268.
+// The two cache lines of a slot every party's test reads: +0x08 (the valid mark, next-slot scan)
+// and +0x1A8 (the first check, which most parties fail). The other fields are read only for the
+// few that pass; asking for them too filled the memory queue (simpleperf, 2026-12-13).
 inline void prefetch_slot(std::uint64_t hv, std::int32_t raw) noexcept {
     if (raw < 0 || raw >= ldi(hv + kCountOff)) return;
     const std::uint64_t p = slot_at(hv, raw);
-    for (const std::uint64_t off : {0x00ULL, 0x80ULL, 0x140ULL, 0x180ULL, 0x200ULL, 0x5240ULL}) {
-        __builtin_prefetch(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p + off)));
-    }
+    __builtin_prefetch(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)));
+    __builtin_prefetch(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p + 0x1A8)));
 }
 }  // namespace party_detail
 
@@ -215,12 +215,18 @@ inline void ai_collect_possible_targets(Calls& c, const game_build::Build& b, st
             }
         }
     }
+    bool first = true;
     while (id < ldi(game + 0x13DE8)) {
         if (ldi(count) >= 0x20) return;
+        if (first) {  // the first slots, before the distance-6 prefetches reach them
+            first = false;
+            const std::int32_t r0 = party_raw_index(hv, id);
+            for (std::uint32_t k = 1; k < 6; ++k) prefetch_slot(hv, static_cast<std::int32_t>(static_cast<std::uint32_t>(r0) + k));
+        }
         const std::int32_t raw = party_raw_index(hv, id);
-        prefetch_slot(hv, static_cast<std::int32_t>(static_cast<std::uint32_t>(raw) + 1U));
-        prefetch_slot(hv, static_cast<std::int32_t>(static_cast<std::uint32_t>(raw) + 2U));
+        prefetch_slot(hv, static_cast<std::int32_t>(static_cast<std::uint32_t>(raw) + 6U));
         const std::uint64_t p = slot_at(hv, raw);
+        bool ran_script = false;  // a script may change the hash vector; else `raw` still holds
         [&] {
             if (ldi(p + 0x1A8) >= 0) return;
             const std::uint64_t flags = ld64(p + 0x158);
@@ -256,6 +262,7 @@ inline void ai_collect_possible_targets(Calls& c, const game_build::Build& b, st
             if (!(range > d)) return;
             if (att < 0 && !(mul(party_detectability(b, p), range) > d)) return;
             st64(b.party_script_result, 1);
+            ran_script = true;
             c.execute_script(0x1D, self_id, id);
             if (c.stop()) return;
             const bool keep = ld64(b.party_script_result) != 0;
@@ -271,7 +278,8 @@ inline void ai_collect_possible_targets(Calls& c, const game_build::Build& b, st
         // The next valid slot after this id's.
         const std::int32_t n = ldi(hv + kCountOff);
         std::int32_t next = ldi(hv + kEndOff);
-        for (std::int32_t i = static_cast<std::int32_t>(static_cast<std::uint32_t>(party_raw_index(hv, id)) + 1U); i < n; ++i) {
+        const std::int32_t from = ran_script ? party_raw_index(hv, id) : raw;
+        for (std::int32_t i = static_cast<std::int32_t>(static_cast<std::uint32_t>(from) + 1U); i < n; ++i) {
             const std::uint64_t s = slot_at(hv, i);
             if (ldi(s + 8) == 1) {
                 next = ldi(s + 0xC);
