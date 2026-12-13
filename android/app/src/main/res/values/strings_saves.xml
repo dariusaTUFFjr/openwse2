@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">Save Manager (%1$s)</string>
+    <string name="saves_import_sav">Import .sav</string>
+    <string name="saves_mirror_title">Auto-sync SAF save mirror</string>
+    <string name="saves_mirror_unconfigured">Not configured. Pick a folder (Syncthing, Drive, SD card) to mirror saves automatically.</string>
+    <string name="saves_mirror_active">Mirroring to: %1$s</string>
+    <string name="saves_mirror_pick">Pick mirror</string>
+    <string name="saves_mirror_sync_now">Sync now</string>
+    <string name="saves_mirror_turn_off">Turn off</string>
+    <string name="saves_empty_for_module">No saved games found for %1$s yet. Saves written in-game appear here with automatic rolling backups.</string>
+    <string name="saves_slot_headline">%1$s · Day %2$d (Lv %3$d)</string>
+    <string name="saves_slot_sub_deleted">%1$s · deleted · %2$d backup(s) to restore</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d KB · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d KB · %3$s · %4$d backup(s)</string>
+    <string name="saves_restore_bak">Restore .bak%1$d</string>
+    <string name="saves_confirm_delete_title">Delete %1$s?</string>
+    <string name="saves_confirm_delete_text">The save is moved to its backups, so you can restore it here until you free up save backups in Advanced.</string>
+
+    <string name="saves_status_loading">Loading saves…</string>
+    <string name="saves_status_syncing">Syncing saves to %1$s…</string>
+    <string name="saves_status_mirror_off">Auto-sync save mirror turned off.</string>
+    <string name="saves_status_pick_mirror_first">Pick a mirror folder first.</string>
+    <string name="saves_status_mirror_sync_failed">Save mirror sync failed: %1$s</string>
+    <string name="saves_status_deleted_kept">Deleted %1$s. It is kept as a backup until you free up save backups.</string>
+    <string name="saves_status_delete_failed">Could not delete %1$s.</string>
+
+    <string name="saves_err_backup_missing">Backup file no longer exists.</string>
+    <string name="saves_err_backup_header">Backup header check failed: %1$s</string>
+    <string name="saves_err_backup_read">Could not read backup: %1$s</string>
+    <string name="saves_restored_from">Restored %1$s from %2$s.</string>
+    <string name="saves_err_write_failed">Failed to write %1$s.</string>
+    <string name="saves_err_file_missing">Save file does not exist.</string>
+    <string name="saves_err_dest_open">Could not open destination file.</string>
+    <string name="saves_exported_ok">Exported %1$s (%2$d KB).</string>
+    <string name="saves_err_export_failed">Export failed: %1$s</string>
+    <string name="saves_err_read_selected">Could not read selected file.</string>
+    <string name="saves_err_open_file">Could not open file: %1$s</string>
+    <string name="saves_err_refused_import">Refused import: %1$s</string>
+    <string name="saves_imported_ok">Imported %1$s (Day %2$d) into %3$s.</string>
+    <string name="saves_mirror_no_saves">No WSE2 saves yet.</string>
+    <string name="saves_mirror_permission_missing">Mirror folder permission missing.</string>
+    <string name="saves_mirror_mkdir_failed">Could not create WSE2_Saves folder.</string>
+    <string name="saves_mirror_synced_count">Synced %1$d save(s) to mirror.</string>
+    <string name="saves_mirror_up_to_date">Saves already up to date.</string>
+
+    <string name="zip_status_verifying">Verifying SHA-256 hashes in %1$s…</string>
+    <string name="zip_status_progress">Verified &amp; imported %1$d code parts, %2$d textures…</string>
+    <string name="zip_status_progress_parts">Verified &amp; imported %1$d parts from %2$s…</string>
+    <string name="zip_status_done">Verified &amp; imported %1$d code parts, %2$d textures.</string>
+    <string name="zip_err_open">Could not open %1$s.</string>
+</resources>

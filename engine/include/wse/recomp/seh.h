@@ -128,6 +128,21 @@ class Exceptions {
 public:
     Exceptions(Runtime& rt, const PeImage& img, const std::uint8_t* image) : rt_(rt) { add_image(img, image); }
 
+    // A host function standing in for a guest one (`script_block.h`) while it calls guest code: a
+    // frame walk that leaves those calls (`Runtime::kCallbackReturn`) continues in `caller`, the
+    // context at the stand-in's own return, as it would through the original's frame.
+    struct HostFrame {
+        explicit HostFrame(const CpuState& caller) {
+            Boundary b;
+            b.kind = Boundary::Kind::host;
+            b.next = caller;
+            boundaries().push_back(b);
+        }
+        ~HostFrame() { boundaries().pop_back(); }
+        HostFrame(const HostFrame&) = delete;
+        HostFrame& operator=(const HostFrame&) = delete;
+    };
+
     // Adds another translated image mapped at `img.image_base` (R4: a DLL). Frames are looked up in
     // the image that contains their `rip`. Call before guest code runs.
     void add_image(const PeImage& img, const std::uint8_t* image) {
@@ -234,7 +249,7 @@ private:
     //   consolidate  an unwind-consolidation callback (a C++ catch block): continue at the
     //                target frame, which the finished unwind left
     struct Boundary {
-        enum class Kind { dispatch, unwind, consolidate } kind = Kind::dispatch;
+        enum class Kind { dispatch, unwind, consolidate, host } kind = Kind::dispatch;  // host: HostFrame
         CpuState next;                  // where the walk continues
         std::uint64_t establisher = 0;  // dispatch / unwind: the frame whose handler is running
         std::uint64_t dispatcher = 0;   // unwind: its DISPATCHER_CONTEXT (ScopeIndex)

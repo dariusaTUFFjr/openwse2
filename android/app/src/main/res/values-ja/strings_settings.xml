@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_category_performance">パフォーマンス</string>
+    <string name="settings_category_graphics">グラフィック</string>
+    <string name="settings_category_battle">戦闘</string>
+    <string name="settings_category_gameplay">ゲームプレイ</string>
+    <string name="settings_category_audio_input">音声・入力</string>
+    <string name="settings_category_system">システム</string>
+
+    <string name="settings_status_saved">%1$s · 保存済み</string>
+    <string name="settings_status_defaults">%1$s · デフォルト</string>
+    <string name="settings_reset_dialog_title">%1$s の設定をリセットしますか？</string>
+    <string name="settings_reset_dialog_text">次回ゲーム起動時に、%1$s の rgl_config.ini の全設定（ゲーム内のオプションメニューで変更した項目も含む）がWSE2のデフォルトに戻ります。元のファイルは rgl_config.ini.before_reset として保存されます。</string>
+
+    <string name="settings_section_performance_presets">パフォーマンスプリセット</string>
+    <string name="settings_quality_preset">画質プリセット</string>
+    <string name="settings_quality_preset_supporting">テクスチャサイズやゲーム内の影・詳細度を設定します</string>
+    <string name="settings_quality_low">低</string>
+    <string name="settings_quality_medium">中</string>
+    <string name="settings_quality_high">高</string>
+    <string name="settings_quality_very_high">最高</string>
+    <string name="settings_quality_custom">カスタム</string>
+
+    <string name="settings_framerate_cap">フレームレート上限</string>
+    <string name="settings_framerate_max">最大</string>
+    <string name="settings_framerate_uncapped">無制限</string>
+    <string name="settings_framerate_30_battery">30 Hz（省電力）</string>
+    <string name="settings_framerate_hz">%1$d Hz</string>
+
+    <string name="settings_sharpen_title">シャープ化（FSR）</string>
+    <string name="settings_sharpen_supporting">3D映像の輪郭をくっきりさせます</string>
+    <string name="settings_fxaa_title">アンチエイリアス（FXAA）</string>
+    <string name="settings_texture_size_cap">テクスチャサイズ上限</string>
+    <string name="settings_texture_size_cap_supporting">大きすぎるDDSテクスチャを制限し、モバイルGPUメモリを節約します</string>
+    <string name="settings_texture_no_cap">上限なし</string>
+
+    <string name="settings_display_language_title">表示と言語</string>
+    <string name="settings_display_language_subtitle">UI比率（%1$s）、文字サイズ（%2$d%%）、言語（%3$s）</string>
+    <string name="settings_ui_aspect">UIアスペクト比</string>
+    <string name="settings_ui_aspect_supporting">縦長のスマホ画面でも2Dメニューが歪まないように保ちます</string>
+    <string name="settings_ui_aspect_stretch">引き伸ばし</string>
+    <string name="settings_ui_text_scale">UIテキスト倍率</string>
+    <string name="settings_game_language">ゲーム言語</string>
+    <string name="settings_game_language_supporting">インストール先の languages/ フォルダから検出されます</string>
+
+    <string name="settings_adv_presentation_title">高度な画面出力と発熱制御</string>
+    <string name="settings_adv_presentation_subtitle">出力モード、サーマルスロットリング、LODスケーリング</string>
+    <string name="settings_present_mode">画面出力モード</string>
+    <string name="settings_present_fifo">出力: FIFO（VSync）</string>
+    <string name="settings_present_mailbox">出力: メールボックス</string>
+    <string name="settings_present_immediate">出力: 即時（ティアリングあり）</string>
+    <string name="settings_present_fifo_relaxed">出力: FIFO緩和</string>
+    <string name="settings_thermal_throttling">発熱に応じた性能調整</string>
+    <string name="settings_thermal_throttling_supporting">端末の温度上昇に合わせてLODバイアスとFPSを調整します</string>
+    <string name="settings_lod_bias_scaling">発熱時のLODバイアス調整</string>
+
+    <string name="settings_section_picture">映像</string>
+    <string name="settings_shadows">影</string>
+    <string name="settings_shadows_supporting">太陽光によるシーン上の影を描画します</string>
+    <string name="settings_character_shadows">キャラクターの影</string>
+    <string name="settings_particles">パーティクル効果</string>
+    <string name="settings_particles_supporting">煙、砂埃、火花、天候などのエフェクト</string>
+    <string name="settings_water_waves">水面の波</string>
+    <string name="settings_character_detail">キャラクターの詳細度</string>
+    <string name="settings_tree_detail_distance">樹木の詳細描画距離</string>
+    <string name="settings_tree_detail_distance_supporting">この距離を超えると木や植物が簡略描画されます</string>
+    <string name="settings_meters_value">%1$d m</string>
+
+    <string name="settings_adv_rendering_title">高度な描画とフレームレート</string>
+    <string name="settings_adv_rendering_subtitle">ガンマ、必要時テクスチャ読込、インスタンシング、VSync</string>
+    <string name="settings_gamma">ガンマ</string>
+    <string name="settings_on_demand_textures">必要時にテクスチャを読み込む</string>
+    <string name="settings_on_demand_textures_supporting">メモリ消費を抑えます（読み込み直後に一時的にぼやける場合があります）</string>
+    <string name="settings_instancing">インスタンシング</string>
+    <string name="settings_instancing_supporting">同じオブジェクトや植物をまとめて描画します</string>
+    <string name="settings_game_framerate_limit">ゲーム内フレームレート制限</string>
+    <string name="settings_game_framerate_limit_supporting">パフォーマンスのフレームレート上限に従います</string>
+    <string name="settings_vsync">垂直同期（VSync）</string>
+    <string name="settings_show_game_framerate">ゲーム内のフレームレートを表示</string>
+
+    <string name="settings_section_battle_size">戦闘規模</string>
+    <string name="settings_battle_size">戦闘規模</string>
+    <string name="settings_battle_size_module_range">%1$s では %2$d〜%3$d 人の兵士を設定可能</string>
+    <string name="settings_battle_size_generic_range">同時に戦場に出現する兵士数（%1$d〜%2$d人）</string>
+    <string name="settings_soldiers_value">%1$d 人</string>
+
+    <string name="settings_section_battle_difficulty">戦闘と難易度</string>
+    <string name="settings_blood">出血表現</string>
+    <string name="settings_combat_speed">戦闘速度</string>
+    <string name="settings_combat_speed_slowest">最も遅い</string>
+    <string name="settings_combat_speed_slower">遅い</string>
+    <string name="settings_combat_speed_normal">普通</string>
+    <string name="settings_combat_speed_faster">速い</string>
+    <string name="settings_combat_speed_fastest">最も速い</string>
+    <string name="settings_damage_to_you">プレイヤーへのダメージ</string>
+    <string name="settings_damage_to_troops">味方部隊へのダメージ</string>
+    <string name="settings_damage_full">フル</string>
+    <string name="settings_battle_ai">戦闘AI</string>
+    <string name="settings_look_at_head">実際の頭の位置</string>
+    <string name="settings_look_at_head_supporting">会話では話し手の実際の頭を映し、兵士もそこを狙います（座っている相手やしゃがんでいる相手は低めに狙います）。オフ：原作と同じ挙動。</string>
+    <string name="settings_campaign_ai">キャンペーンAI</string>
+    <string name="settings_ai_good">強い</string>
+    <string name="settings_ai_average">普通</string>
+    <string name="settings_ai_poor">弱い</string>
+
+    <string name="settings_section_combat_controls">戦闘操作</string>
+    <string name="settings_attack_direction">攻撃方向</string>
+    <string name="settings_block_direction">防御方向</string>
+    <string name="settings_ctrl_automatic">自動</string>
+    <string name="settings_ctrl_mouse_movement">マウス移動</string>
+    <string name="settings_ctrl_inverse_mouse">マウス移動（反転）</string>
+    <string name="settings_ctrl_relative_enemy">敵の位置基準</string>
+    <string name="settings_ctrl_movement_keys">移動キー</string>
+    <string name="settings_lance_control">ランス操作</string>
+    <string name="settings_lance_manual_easy">手動（易）</string>
+    <string name="settings_lance_manual_hard">手動（難）</string>
+    <string name="settings_turn_camera_horse">騎乗時にカメラを馬に追従</string>
+    <string name="settings_horse_camera_never">しない</string>
+    <string name="settings_horse_camera_on_horse">騎乗中のみ</string>
+    <string name="settings_horse_camera_always">常に</string>
+
+    <string name="settings_hud_messages_title">画面HUDと戦闘ログ</string>
+    <string name="settings_hud_messages_subtitle">クロスヘア、照準、攻撃方向矢印、ダメージ・経験値表示</string>
+    <string name="settings_crosshair">クロスヘア</string>
+    <string name="settings_aiming_reticle">照準レティクル</string>
+    <string name="settings_attack_direction_arrow">攻撃方向の矢印</string>
+    <string name="settings_damage_messages">ダメージ表示</string>
+    <string name="settings_shot_difficulty_messages">射撃難易度表示</string>
+    <string name="settings_casualty_messages">戦果・死傷メッセージ</string>
+    <string name="settings_experience_messages">経験値メッセージ</string>
+
+    <string name="settings_section_audio">音声</string>
+    <string name="settings_music">BGM</string>
+    <string name="settings_music_volume">BGM音量</string>
+    <string name="settings_sound_effects">効果音</string>
+    <string name="settings_sound_effects_volume">効果音音量</string>
+    <string name="settings_same_pitch">すべての音を同じ音程にする</string>
+    <string name="settings_same_pitch_supporting">連続再生時のわずかな音程変化をオフにします</string>
+
+    <string name="settings_section_touch_sensors">タッチ・センサー・操作</string>
+    <string name="settings_open_controls_editor">操作エディタを開く（ボタン、アイコン、色、コントローラー）</string>
+    <string name="settings_gyro_aim_mission">ジャイロ照準を有効化（戦闘中）</string>
+    <string name="settings_gyro_aim_phone_supporting">端末やコントローラーを傾けて遠距離攻撃を微調整します</string>
+    <string name="settings_gyro_aim_no_phone_supporting">端末のジャイロセンサー未検出（コントローラーのジャイロのみ対応）</string>
+    <string name="settings_pinch_zoom_map">ピンチズーム（キャンペーンマップ）</string>
+    <string name="settings_gamepad_vibration">ゲームパッド振動</string>
+    <string name="settings_look_sensitivity">視点感度</string>
+    <string name="settings_up_down_look_speed">上下視点移動速度</string>
+    <string name="settings_invert_up_down_look">上下視点操作を反転</string>
+    <string name="settings_framerate_independent_camera">フレームレート非依存カメラ</string>
+
+    <string name="settings_section_cheats">チート</string>
+    <string name="settings_cheats_supporting">Warbandのチートキーとチートメニューを有効にします</string>
+
+    <string name="settings_dev_config_title">開発者ツールと設定ファイル</string>
+    <string name="settings_dev_config_subtitle_keys">エディットモード、描画統計、リセット（%1$d項目）</string>
+    <string name="settings_dev_config_subtitle_default">エディットモード、描画統計、リセット</string>
+    <string name="settings_edit_mode">エディットモード</string>
+    <string name="settings_edit_mode_supporting">シーン編集ツールを有効にします</string>
+    <string name="settings_rendering_diagnostics">描画診断</string>
+    <string name="settings_rendering_diagnostics_supporting">ゲームの描画統計を表示し、CPUスキニングされたメッシュを rgl_log.txt に記録します</string>
+    <string name="settings_metric_module_config">モジュール設定</string>
+    <string name="settings_metric_saved">保存済み</string>
+    <string name="settings_metric_first_start">初回起動時に作成</string>
+    <string name="settings_metric_settings">設定項目</string>
+    <string name="settings_metric_keys_in_file">ファイル内に %1$d 件</string>
+    <string name="settings_metric_none_yet">まだありません</string>
+    <string name="settings_reset_module_button">このモジュールの設定をリセット</string>
+</resources>

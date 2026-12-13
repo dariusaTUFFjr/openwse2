@@ -20,6 +20,7 @@
 #include <cstring>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
 
 #pragma STDC FP_CONTRACT OFF
@@ -84,8 +85,37 @@ inline std::uint64_t has_trigger(std::uint64_t self, std::int32_t want, std::uin
     return i & ~0xFFU;
 }
 
-// GuestFn for hasTrigger. Also stores rbx, rbp, rsi in their home slots, as the x86 prologue does.
+// hasTrigger as WSE2 1.1.5.8 has it (VA 0x14024CFD0 there), a leaf without a frame: x = (float)want
+// (cvtdq2ps), lo = x - 0.5f, hi = x + 0.5f; trigger k matches when its check interval v has
+// v > lo and hi >= v (comiss: a NaN never matches). rax walks the trigger array: it is the first
+// trigger's address, advanced by 0x100 per trigger tried, with al = the result; with no triggers it
+// is the incoming rax with al = 0.
+inline std::uint64_t has_trigger_range(std::uint64_t self, std::int32_t want, std::uint64_t rax_in) noexcept {
+    using misc_detail::ld;
+    const std::int64_t n = ld<std::int32_t>(self);
+    if (n <= 0) {
+        return rax_in & ~0xFFULL;
+    }
+    const float x = static_cast<float>(want);
+    const float hi = x + 0.5F;
+    const float lo = x - 0.5F;
+    std::uint64_t p = ld<std::uint64_t>(self + 8);
+    for (std::int64_t k = 0; k < n; ++k, p += 0x100) {
+        const float v = ld<float>(p);
+        if (v > lo && hi >= v) {
+            return (p & ~0xFFULL) | 1U;
+        }
+    }
+    return p & ~0xFFULL;
+}
+
+// GuestFn for hasTrigger. 1.1.5.6 also stores rbx, rbp, rsi in their home slots, as its x86 prologue
+// does; the 1.1.5.8 function has no prologue.
 inline void has_trigger_fn(CpuState* s) {
+    if (game_build::current().has_trigger_range) {
+        win64_return(*s, has_trigger_range(s->gpr[1], static_cast<std::int32_t>(s->gpr[2]), s->gpr[0]));
+        return;
+    }
     const std::uint64_t sp = s->gpr[4];
     misc_detail::st(sp + 0x08, s->gpr[3]);
     misc_detail::st(sp + 0x10, s->gpr[5]);

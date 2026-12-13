@@ -16,7 +16,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.ui.WseContentDialog
 import org.wse2.android.launcher.ui.WseDialog
@@ -42,13 +46,18 @@ fun SaveManagerDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LocalWseColors.current
-    val dateFmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+    val context = LocalContext.current
+    val dateFmt = DateFormat.getDateTimeInstance(
+        DateFormat.SHORT,
+        DateFormat.SHORT,
+        AppLanguage.currentLocale(context)
+    )
     var confirmDelete by remember { mutableStateOf<SaveSlotEntry?>(null) }
 
     WseContentDialog(
-        title = "Save Manager ($moduleName)",
-        confirm = WseDialogAction("Import .sav", onClick = onImportSave),
-        dismiss = WseDialogAction("Close", onClick = onDismiss),
+        title = stringResource(R.string.saves_dialog_title, moduleName),
+        confirm = WseDialogAction(stringResource(R.string.saves_import_sav), onClick = onImportSave),
+        dismiss = WseDialogAction(stringResource(R.string.common_close), onClick = onDismiss),
         onDismissRequest = onDismiss,
         content = {
             Column(
@@ -67,27 +76,31 @@ fun SaveManagerDialog(
                 }
 
                 Text(
-                    text = "Auto-sync SAF save mirror",
+                    text = stringResource(R.string.saves_mirror_title),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.primary
                 )
                 Text(
                     text = if (mirrorFolderLabel.isNullOrBlank()) {
-                        "Not configured. Pick a folder (Syncthing, Drive, SD card) to mirror saves automatically."
+                        stringResource(R.string.saves_mirror_unconfigured)
                     } else {
-                        "Mirroring to: $mirrorFolderLabel"
+                        stringResource(R.string.saves_mirror_active, mirrorFolderLabel)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WseTextButton(
-                        text = if (mirrorFolderLabel.isNullOrBlank()) "Pick mirror" else "Change",
+                        text = if (mirrorFolderLabel.isNullOrBlank()) {
+                            stringResource(R.string.saves_mirror_pick)
+                        } else {
+                            stringResource(R.string.common_change)
+                        },
                         onClick = onPickMirrorFolder
                     )
                     if (!mirrorFolderLabel.isNullOrBlank()) {
-                        WseTextButton(text = "Sync now", onClick = onSyncMirrorNow)
-                        WseTextButton(text = "Turn off", onClick = onClearMirrorFolder)
+                        WseTextButton(text = stringResource(R.string.saves_mirror_sync_now), onClick = onSyncMirrorNow)
+                        WseTextButton(text = stringResource(R.string.saves_mirror_turn_off), onClick = onClearMirrorFolder)
                     }
                 }
 
@@ -95,8 +108,7 @@ fun SaveManagerDialog(
 
                 if (saves.isEmpty()) {
                     Text(
-                        text = "No saved games found for $moduleName yet. Saves written in-game appear here " +
-                            "with automatic rolling backups.",
+                        text = stringResource(R.string.saves_empty_for_module, moduleName),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -105,16 +117,26 @@ fun SaveManagerDialog(
                     for (slot in saves) {
                         val headline = if (slot.header.valid) {
                             val who = slot.header.playerName.ifBlank { slot.header.saveName.ifBlank { slot.fileName } }
-                            "$who · Day ${slot.header.day} (Lv ${slot.header.playerLevel})"
+                            stringResource(R.string.saves_slot_headline, who, slot.header.day, slot.header.playerLevel)
                         } else {
                             slot.fileName
                         }
                         val sub = if (slot.deleted) {
-                            "${slot.fileName} · deleted · ${slot.backups.size} backup(s) to restore"
+                            stringResource(R.string.saves_slot_sub_deleted, slot.fileName, slot.backups.size)
                         } else {
-                            "${slot.fileName} · ${slot.sizeBytes / 1024} KB · " +
-                                dateFmt.format(Date(slot.lastModifiedMs)) +
-                                if (slot.backups.isNotEmpty()) " · ${slot.backups.size} backup(s)" else ""
+                            val kb = slot.sizeBytes / 1024
+                            val formattedDate = dateFmt.format(Date(slot.lastModifiedMs))
+                            if (slot.backups.isNotEmpty()) {
+                                stringResource(
+                                    R.string.saves_slot_sub_with_backups,
+                                    slot.fileName,
+                                    kb,
+                                    formattedDate,
+                                    slot.backups.size
+                                )
+                            } else {
+                                stringResource(R.string.saves_slot_sub_normal, slot.fileName, kb, formattedDate)
+                            }
                         }
                         WseListRow(
                             title = headline,
@@ -123,15 +145,21 @@ fun SaveManagerDialog(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (!slot.deleted) {
-                                WseTextButton(text = "Export", onClick = { onExportSave(slot) })
-                                WseTextButton(text = "Delete", onClick = { confirmDelete = slot })
+                                WseTextButton(
+                                    text = stringResource(R.string.common_export),
+                                    onClick = { onExportSave(slot) }
+                                )
+                                WseTextButton(
+                                    text = stringResource(R.string.common_delete),
+                                    onClick = { confirmDelete = slot }
+                                )
                             }
                         }
                         if (slot.backups.isNotEmpty()) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (bak in slot.backups) {
                                     WseTextButton(
-                                        text = "Restore .bak${bak.backupIndex}",
+                                        text = stringResource(R.string.saves_restore_bak, bak.backupIndex),
                                         onClick = { onRestoreBackup(slot, bak) }
                                     )
                                 }
@@ -147,14 +175,13 @@ fun SaveManagerDialog(
     // After the Save Manager so it opens on top of it.
     confirmDelete?.let { slot ->
         WseDialog(
-            title = "Delete ${slot.fileName}?",
-            text = "The save is moved to its backups, so you can restore it here until you free up " +
-                "save backups in Advanced.",
-            confirm = WseDialogAction("Delete") {
+            title = stringResource(R.string.saves_confirm_delete_title, slot.fileName),
+            text = stringResource(R.string.saves_confirm_delete_text),
+            confirm = WseDialogAction(stringResource(R.string.common_delete)) {
                 confirmDelete = null
                 onDeleteSave(slot)
             },
-            dismiss = WseDialogAction("Keep") { confirmDelete = null },
+            dismiss = WseDialogAction(stringResource(R.string.common_keep)) { confirmDelete = null },
             onDismissRequest = { confirmDelete = null }
         )
     }

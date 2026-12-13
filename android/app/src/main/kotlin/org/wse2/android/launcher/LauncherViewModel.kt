@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import org.json.JSONObject
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import org.wse2.android.WseSafBridge
 import org.wse2.android.WseVulkanProbeService
 import org.wse2.android.launcher.art.CARD_ART_MAX_SIDE
@@ -123,7 +125,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _recordPgoProfile = MutableStateFlow(false)
     val recordPgoProfile: StateFlow<Boolean> = _recordPgoProfile.asStateFlow()
 
-    private val _pgoProfileSummary = MutableStateFlow("None")
+    private val _hasPgoProfile = MutableStateFlow(false)
+    val hasPgoProfile: StateFlow<Boolean> = _hasPgoProfile.asStateFlow()
+
+    private val _pgoProfileSummary = MutableStateFlow(AppLanguage.getString(application, R.string.common_none))
     val pgoProfileSummary: StateFlow<String> = _pgoProfileSummary.asStateFlow()
 
     private val _crashReportText = MutableStateFlow<String?>(null)
@@ -158,7 +163,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val gameLaunch: StateFlow<GameLaunchState> = _gameLaunch.asStateFlow()
     private var showReportOnCleanExit = false
 
-    private val _statusLog = MutableStateFlow("Ready.")
+    private val _statusLog = MutableStateFlow(AppLanguage.getString(application, R.string.common_ready_period))
     val statusLog: StateFlow<String> = _statusLog.asStateFlow()
 
     private val _seedColorArgb = MutableStateFlow(DefaultSeedColorArgb)
@@ -196,7 +201,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val initialRates = ALL_FRAME_RATE_VALUES.filter { it == 0 || it <= maxRefreshHz + 1 }
         _settingsState.value = _settingsState.value.copy(
             frameRateValues = initialRates,
-            frameRateLabels = initialRates.map { frameRateLabel(it) },
+            frameRateLabels = initialRates.map { localizedFrameRateLabel(it) },
+            presentModeLabels = _settingsState.value.presentModeKeys.map { localizedPresentModeLabel(it) },
             hasPhoneGyro = hasPhoneGyro
         )
 
@@ -221,13 +227,69 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _seedColorArgb.value = argb
     }
 
+    /**
+     * Refreshes cached localized strings held in ViewModel state (which survives Activity.recreate()
+     * when the user switches the app language in Settings).
+     */
+    // The tag the ViewModel's cached strings were built with; null until the first activity
+    // asks (the strings built in init already use the current language).
+    private var localizedTag: String? = null
+
+    fun refreshLocalizedStrings() {
+        val tag = AppLanguage.getTag(app)
+        val previous = localizedTag
+        localizedTag = tag
+        if (previous == null || previous == tag) return
+        val currentDriver = _driverState.value
+        val modeKey = currentDriver.selectedModeKey
+        _driverState.value = currentDriver.copy(
+            options = localizedDriverOptions(),
+            statusText = computeDriverStatusText(modeKey)
+        )
+        refreshDiagnostics()
+        val currentSettings = _settingsState.value
+        _settingsState.value = currentSettings.copy(
+            frameRateLabels = currentSettings.frameRateValues.map { localizedFrameRateLabel(it) },
+            presentModeLabels = currentSettings.presentModeKeys.map { localizedPresentModeLabel(it) }
+        )
+        val currentModules = _modulesState.value
+        if (currentModules.modules.isEmpty() && !_scanState.value.inProgress) {
+            val folderUri = _installFolder.value.treeUri
+            if (folderUri == null) {
+                _modulesState.value = currentModules.copy(
+                    emptyMessage = AppLanguage.getString(app, R.string.modules_empty_default)
+                )
+            }
+        }
+    }
+
+    private fun localizedDriverOptions(): List<String> = listOf(
+        AppLanguage.getString(app, R.string.driver_option_system),
+        AppLanguage.getString(app, R.string.driver_option_turnip),
+        AppLanguage.getString(app, R.string.driver_option_panvk)
+    )
+
+    private fun localizedFrameRateLabel(hz: Int): String = when (hz) {
+        0 -> AppLanguage.getString(app, R.string.settings_framerate_uncapped)
+        30 -> AppLanguage.getString(app, R.string.settings_framerate_30_battery)
+        else -> AppLanguage.getString(app, R.string.settings_framerate_hz, hz)
+    }
+
+    private fun localizedPresentModeLabel(key: String): String = when (key) {
+        "fifo" -> AppLanguage.getString(app, R.string.settings_present_fifo)
+        "mailbox" -> AppLanguage.getString(app, R.string.settings_present_mailbox)
+        "immediate" -> AppLanguage.getString(app, R.string.settings_present_immediate)
+        "fifo_relaxed" -> AppLanguage.getString(app, R.string.settings_present_fifo_relaxed)
+        else -> key
+    }
+
     fun updateMaxDisplayRefreshHz(maxRefreshHz: Int) {
         val filtered = ALL_FRAME_RATE_VALUES.filter { it == 0 || it <= maxRefreshHz + 1 }
         val current = _settingsState.value
         if (filtered == current.frameRateValues) {
             return
         }
-        val labels = filtered.map { frameRateLabel(it) }
+        val labels = filtered.map { localizedFrameRateLabel(it) }
         val committed = lastCommittedSettings
         if (committed != null) {
             val snapped = snapToOffered(committed, filtered, current.languageOptions)
@@ -288,9 +350,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
             _scannedLanguages.value = snapshot.languages
             val emptyMsg = if (snapshot.treeUri == null) {
-                "Select a Warband folder to discover modules."
+                AppLanguage.getString(app, R.string.modules_empty_default)
             } else {
-                "No modules loaded. Tap Rescan to scan this folder."
+                AppLanguage.getString(app, R.string.modules_empty_rescan)
             }
             _modulesState.value = ModulesUiState(
                 modules = snapshot.modules,
@@ -313,7 +375,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
-        _statusLog.value = "Scan cancelled."
+        _statusLog.value = AppLanguage.getString(app, R.string.vm_status_scan_cancelled)
 
         val uri = _installFolder.value.treeUri
         val currentModules = _modulesState.value
@@ -393,7 +455,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val report = try {
                 R0Spikes.run(app, treeUri)
             } catch (t: Throwable) {
-                "The phone check failed: ${t.message ?: t.javaClass.simpleName}"
+                AppLanguage.getString(app, R.string.vm_error_phone_check_failed, t.message ?: t.javaClass.simpleName)
             }
             mainHandler.post {
                 if (!isCleared.get()) {
@@ -513,12 +575,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun refreshDiagnostics() {
         val app = getApplication<Application>()
         val pgoFile = UserStorage.pgoProfileFile(app.filesDir)
+        _hasPgoProfile.value = pgoFile.isFile
         _pgoProfileSummary.value = if (pgoFile.isFile) {
             val lines = runCatching { pgoFile.readLines() }.getOrDefault(emptyList())
             val fns = lines.count { it.isNotBlank() && !it.startsWith("#") }
-            "Active ($fns hot VAs, ${pgoFile.length() / 1024} KiB)"
+            AppLanguage.getString(app, R.string.vm_pgo_summary_active, fns, pgoFile.length() / 1024)
         } else {
-            "None"
+            AppLanguage.getString(app, R.string.common_none)
         }
         val crashFile = UserStorage.crashReportFile(app.filesDir)
         _crashReportText.value = if (crashFile.isFile) {
@@ -535,7 +598,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun acceptSafeMode() {
         markSafeModeOffered()
         setStrictTso(true)
-        _events.trySend(LauncherEvent.ShowToast("Safe mode is on. The game is prepared again on the next start."))
+        _events.trySend(LauncherEvent.ShowToast(AppLanguage.getString(app, R.string.vm_toast_safe_mode_on)))
     }
 
     fun declineSafeMode() = markSafeModeOffered()
@@ -550,14 +613,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val f = UserStorage.pgoProfileFile(getApplication<Application>().filesDir)
         if (f.exists()) f.delete()
         refreshDiagnostics()
-        _events.trySend(LauncherEvent.ShowToast("Performance profile cleared."))
+        _events.trySend(LauncherEvent.ShowToast(AppLanguage.getString(app, R.string.vm_toast_pgo_cleared)))
     }
 
     fun clearCrashReport() {
         val f = UserStorage.crashReportFile(getApplication<Application>().filesDir)
         if (f.exists()) f.delete()
         refreshDiagnostics()
-        _events.trySend(LauncherEvent.ShowToast("Crash report cleared."))
+        _events.trySend(LauncherEvent.ShowToast(AppLanguage.getString(app, R.string.vm_toast_crash_cleared)))
     }
 
     // ---- P14.3 Save Manager & Auto-Sync SAF Save Mirror ----
@@ -570,7 +633,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             moduleName = mod,
             saves = emptyList(),
             mirrorFolderLabel = mirrorLabel,
-            statusMessage = "Loading saves…"
+            statusMessage = AppLanguage.getString(app, R.string.saves_status_loading)
         )
         refreshSaveManager(statusMessage = null)
     }
@@ -605,7 +668,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     if (ok) {
                         _controlsIconRefreshVersion.value = _controlsIconRefreshVersion.value + 1
                     } else {
-                        _events.trySend(LauncherEvent.ShowToast("Could not load the selected image."))
+                        _events.trySend(
+                            LauncherEvent.ShowToast(AppLanguage.getString(app, R.string.vm_toast_image_load_failed))
+                        )
                     }
                 }
             }
@@ -674,7 +739,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .apply()
         _saveManagerState.value = _saveManagerState.value.copy(
             mirrorFolderLabel = label,
-            statusMessage = "Syncing saves to $label…"
+            statusMessage = AppLanguage.getString(app, R.string.saves_status_syncing, label)
         )
         syncSaveMirrorNow(silentIfUnset = false)
     }
@@ -685,14 +750,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .remove(KEY_SAVE_MIRROR_LABEL)
             .apply()
         SaveManager.resetMirrorSyncState(app)
-        refreshSaveManager(statusMessage = "Auto-sync save mirror turned off.")
+        refreshSaveManager(statusMessage = AppLanguage.getString(app, R.string.saves_status_mirror_off))
     }
 
     fun syncSaveMirrorNow(silentIfUnset: Boolean = false) {
         val raw = prefs().getString(KEY_SAVE_MIRROR_URI, null)
         if (raw.isNullOrBlank()) {
             if (!silentIfUnset) {
-                refreshSaveManager(statusMessage = "Pick a mirror folder first.")
+                refreshSaveManager(statusMessage = AppLanguage.getString(app, R.string.saves_status_pick_mirror_first))
             }
             return
         }
@@ -701,7 +766,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val (_, msg) = try {
                 SaveManager.syncSavesToMirror(app, app.filesDir, uri)
             } catch (t: Throwable) {
-                0 to "Save mirror sync failed: ${t.message ?: t.javaClass.simpleName}"
+                0 to AppLanguage.getString(
+                    app,
+                    R.string.saves_status_mirror_sync_failed,
+                    t.message ?: t.javaClass.simpleName
+                )
             }
             if (!silentIfUnset || _saveManagerState.value.visible) {
                 refreshSaveManager(statusMessage = msg)
@@ -711,7 +780,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun restoreSaveBackup(slot: SaveSlotEntry, backup: SaveBackupEntry) {
         executor.execute {
-            val (_, msg) = SaveManager.restoreBackup(backup.file, slot.file)
+            val (_, msg) = SaveManager.restoreBackup(backup.file, slot.file, app)
             r4Runner.refreshAllStorageSizes()
             refreshSaveManager(statusMessage = msg)
         }
@@ -724,9 +793,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             r4Runner.refreshAllStorageSizes()
             refreshSaveManager(
                 statusMessage = if (ok) {
-                    "Deleted ${slot.fileName}. It is kept as a backup until you free up save backups."
+                    AppLanguage.getString(app, R.string.saves_status_deleted_kept, slot.fileName)
                 } else {
-                    "Could not delete ${slot.fileName}."
+                    AppLanguage.getString(app, R.string.saves_status_delete_failed, slot.fileName)
                 }
             )
         }
@@ -738,7 +807,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val zip = _pendingPreparedZip.value ?: return
         val treeUri = _installFolder.value.treeUri ?: return
         _pendingPreparedZip.value = null
-        _preparedZipStatus.value = "Verifying SHA-256 hashes in ${zip.fileName}…"
+        _preparedZipStatus.value = AppLanguage.getString(app, R.string.zip_status_verifying, zip.fileName)
         r4Runner.importConfirmedPreparedZip(
             treeUri = treeUri,
             zip = zip,
@@ -755,7 +824,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 pendingLaunchAfterZip = false
                 if (res.ok) {
                     refreshDiagnostics()
-                    val summary = "Verified & imported ${res.partsImported} code parts, ${res.texturesImported} textures."
+                    val summary = AppLanguage.getString(
+                        app,
+                        R.string.zip_status_done,
+                        res.partsImported,
+                        res.texturesImported
+                    )
                     _statusLog.value = summary
                     _events.trySend(LauncherEvent.ShowToast(summary))
                     if (shouldLaunch) {
@@ -791,11 +865,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (_r4State.value.running || _r0State.value.running || _preparedZipStatus.value != null) return
         val treeUri = _installFolder.value.treeUri
         if (treeUri == null) {
-            _events.trySend(LauncherEvent.ShowWarbandFilesNotFound("No Warband folder is selected."))
+            _events.trySend(
+                LauncherEvent.ShowWarbandFilesNotFound(AppLanguage.getString(app, R.string.vm_error_no_folder_selected))
+            )
             return
         }
         R4Native.loadError?.let { err ->
-            _events.trySend(LauncherEvent.ShowToast("Part of the app failed to load. Reinstalling it usually fixes this. ($err)"))
+            _events.trySend(
+                LauncherEvent.ShowToast(AppLanguage.getString(app, R.string.vm_toast_app_load_failed, err))
+            )
             return
         }
         val driver = _driverState.value
@@ -806,9 +884,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             prefs().getString(KEY_DRIVER_PATH_PREFIX + mode, "") ?: ""
         }
         if (mode != "system" && icdPath.isEmpty()) {
+            val driverLabel = localizedDriverOptions().getOrElse(driver.selectedIndex) {
+                driver.options[driver.selectedIndex]
+            }
             _events.trySend(
                 LauncherEvent.ShowToast(
-                    "Import a ${driver.options[driver.selectedIndex]} driver package first, or switch to System Vulkan."
+                    AppLanguage.getString(app, R.string.vm_toast_import_driver_first, driverLabel)
                 )
             )
             return
@@ -851,7 +932,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 targetFps = targetFps
             )
         )
-        _statusLog.value = "Getting $moduleName ready to play…"
+        _statusLog.value = AppLanguage.getString(app, R.string.vm_status_getting_ready_play, moduleName)
         // Serialize module rgl_config.ini activation on settingsExecutor so any in-flight
         // Settings save finishes before we copy the module's config to WSE2's active slot.
         settingsExecutor.execute {
@@ -918,7 +999,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun importDriverPackage(uri: Uri) {
         val selectedMode = _driverState.value.selectedModeKey
-        _statusLog.value = "Importing GPU driver package..."
+        _statusLog.value = AppLanguage.getString(app, R.string.vm_status_importing_driver)
         executor.execute {
             val result = try {
                 stageDriverPackage(uri, selectedMode)
@@ -1028,9 +1109,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val currentMod = _modulesState.value.selectedModule
         if (treeUri == null || currentMod == null) {
             val why = if (treeUri == null) {
-                "No Warband folder is selected."
+                AppLanguage.getString(app, R.string.vm_error_no_folder_selected)
             } else {
-                "No Warband modules were found in the selected folder."
+                AppLanguage.getString(app, R.string.vm_error_no_modules_in_folder)
             }
             _events.trySend(LauncherEvent.ShowWarbandFilesNotFound(why))
             return
@@ -1261,7 +1342,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val base = rglOnDisk ?: RglConfigStore.loadForModule(filesDir, mod).first
             val updated = transform(base)
             if (updated == base) return@execute
-            writeRglConfig(filesDir, mod, updated, okToast = null, failToast = "Could not save the game settings.")
+            writeRglConfig(
+                filesDir,
+                mod,
+                updated,
+                okToast = null,
+                failToast = AppLanguage.getString(app, R.string.vm_toast_game_settings_save_failed)
+            )
         }
     }
 
@@ -1282,8 +1369,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
                 _events.trySend(
                     LauncherEvent.ShowToast(
-                        if (ok) "$mod settings go back to defaults on the next start."
-                        else "Could not reset the game settings."
+                        if (ok) AppLanguage.getString(app, R.string.vm_toast_game_settings_reset_ok, mod)
+                        else AppLanguage.getString(app, R.string.vm_toast_game_settings_reset_failed)
                     )
                 )
             }
@@ -1456,7 +1543,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     return@post
                 }
                 if (!saved) {
-                    _events.trySend(LauncherEvent.ShowToast("Could not save settings."))
+                    _events.trySend(
+                        LauncherEvent.ShowToast(AppLanguage.getString(app, R.string.vm_toast_settings_save_failed))
+                    )
                     if (seq != settingsOpSeq) {
                         restorePerformanceSettings()
                     } else if (reloaded != null) {
@@ -1642,7 +1731,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 rawErr.startsWith("ERROR:", ignoreCase = true) ->
                     rawErr.substring(6).trim().ifEmpty { rawErr }
                 rawErr.isNotEmpty() -> rawErr
-                else -> "Unknown scan failure."
+                else -> AppLanguage.getString(app, R.string.vm_error_unknown_scan)
             }
             finishScanWithError(gen, uri, displayName, reason)
             return
@@ -1719,7 +1808,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 installStatuses = installStatuses
             )
             restoreRglConfig(parsedModules[idx].folderName)
-            _statusLog.value = "Found ${parsedModules.size} module(s) in $indexMs ms."
+            _statusLog.value = AppLanguage.getString(app, R.string.vm_status_found_modules, parsedModules.size, indexMs)
             startPendingInstallChecks(uri, gen)
             scheduleArtLoads(uri, gen, parsedModules, idx)
         } else {
@@ -1727,9 +1816,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 modules = emptyList(),
                 selectedIndex = -1,
                 installStatuses = emptyMap(),
-                emptyMessage = "No Modules/*/module.ini folders found in selected tree."
+                emptyMessage = AppLanguage.getString(app, R.string.modules_empty_none_in_tree)
             )
-            _statusLog.value = "Indexed $fileCount file(s), 0 Warband modules."
+            _statusLog.value = AppLanguage.getString(app, R.string.vm_status_indexed_zero_modules, fileCount)
             scheduleArtLoads(uri, gen, emptyList(), -1)
         }
     }
@@ -1935,7 +2024,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 if (missing.isEmpty()) {
-                    missing.add("Required Warband files could not be verified.")
+                    missing.add(AppLanguage.getString(app, R.string.common_required_files_unverified))
                 }
                 ModuleInstallStatus(InstallCheckState.MISSING, missing)
             }
@@ -1951,15 +2040,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private fun computeDriverStatusText(mode: String): String {
         if (mode == "system") {
-            return "Uses the device's built-in Vulkan driver."
+            return AppLanguage.getString(app, R.string.driver_status_system)
         }
         val prefs = prefs()
         val path = prefs.getString(KEY_DRIVER_PATH_PREFIX + mode, "") ?: ""
         val name = prefs.getString(KEY_DRIVER_NAME_PREFIX + mode, "") ?: ""
         return if (path.isNotEmpty() && File(path).isFile) {
-            "Imported: $name"
+            AppLanguage.getString(app, R.string.driver_status_imported, name)
         } else {
-            "No $mode driver imported yet."
+            AppLanguage.getString(app, R.string.driver_status_none, mode)
         }
     }
 

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_language_system">跟随系统</string>
+    <string name="settings_app_language_title">应用语言</string>
+    <string name="settings_app_language_supporting">启动器和游戏内菜单使用的语言</string>
+
+    <string name="common_ok">确定</string>
+    <string name="common_cancel">取消</string>
+    <string name="common_close">关闭</string>
+    <string name="common_done">完成</string>
+    <string name="common_save">保存</string>
+    <string name="common_reset">重置</string>
+    <string name="common_delete">删除</string>
+    <string name="common_keep">保留</string>
+    <string name="common_skip">跳过</string>
+    <string name="common_stop">停止</string>
+    <string name="common_change">更改</string>
+    <string name="common_rescan">重新扫描</string>
+    <string name="common_open">打开</string>
+    <string name="common_view">查看</string>
+    <string name="common_clear">清除</string>
+    <string name="common_copy">复制</string>
+    <string name="common_share">分享</string>
+    <string name="common_run">运行</string>
+    <string name="common_launch">启动</string>
+    <string name="common_import">导入</string>
+    <string name="common_export">导出</string>
+    <string name="common_free_up">释放空间</string>
+    <string name="common_hide">隐藏</string>
+    <string name="common_show">显示</string>
+    <string name="common_hide_chevron">收起 ▴</string>
+    <string name="common_show_chevron">展开 ▾</string>
+    <string name="common_customize_chevron">自定义 ▾</string>
+    <string name="common_ready">就绪</string>
+    <string name="common_ready_period">已就绪。</string>
+    <string name="common_checking">检查中…</string>
+    <string name="common_working">处理中…</string>
+    <string name="common_none">无</string>
+    <string name="common_selected">已选择</string>
+    <string name="common_choose_folder">选择文件夹</string>
+    <string name="common_play">开始游戏</string>
+    <string name="common_folder_generic">文件夹</string>
+    <string name="common_this_folder">此文件夹</string>
+    <string name="common_warband_folder">Warband 文件夹</string>
+    <string name="common_size_mb">%1$d MB</string>
+    <string name="common_fps_upper_value">%1$d FPS</string>
+    <string name="common_missing_file_one">缺少 1 个文件</string>
+    <string name="common_missing_files_many">缺少 %1$d 个文件</string>
+    <string name="common_missing_files_generic">缺少文件</string>
+    <string name="common_required_files_unverified">无法验证所需的 Warband 文件。</string>
+</resources>

@@ -1568,17 +1568,17 @@ public:
             const float sr = short_side * 0.135F * cfg_.button_scale;
             const bool active = (stick_pointer_ >= 0);
             const float a = active ? press_a : idle_a;
-            emit_disc(out_frame, base_vtx, sx, sy, sr, th.fill_r, th.fill_g, th.fill_b, a * 0.55F, 24);
+            emit_disc(out_frame, base_vtx, sx, sy, sr, th.fill_r, th.fill_g, th.fill_b, a * 0.55F);
             emit_ring(out_frame, base_vtx, sx, sy, sr, 2.4F,
                       active ? th.active_rim_r : th.rim_r,
                       active ? th.active_rim_g : th.rim_g,
-                      active ? th.active_rim_b : th.rim_b, a * 0.90F, 24);
+                      active ? th.active_rim_b : th.rim_b, a * 0.90F);
             const float kx = sx + stick_dx_ * sr * 0.72F;
             const float ky = sy + stick_dy_ * sr * 0.72F;
             emit_disc(out_frame, base_vtx, kx, ky, sr * 0.36F,
                       active ? th.active_rim_r : th.icon_r,
                       active ? th.active_rim_g : th.icon_g,
-                      active ? th.active_rim_b : th.icon_b, a * 0.88F, 18);
+                      active ? th.active_rim_b : th.icon_b, a * 0.88F);
         }
 
         // 2. Scene-filtered & context-gated touch buttons + vector icons & optional crisp names.
@@ -1606,15 +1606,15 @@ public:
                 rim_r = btn.custom_rim_r; rim_g = btn.custom_rim_g; rim_b = btn.custom_rim_b;
             }
 
-            emit_disc(out_frame, base_vtx, bx, by, br, fill_r, fill_g, fill_b, alpha * 0.70F, 20);
-            emit_ring(out_frame, base_vtx, bx, by, br, hi ? 2.8F : 2.0F, rim_r, rim_g, rim_b, alpha * 0.95F, 20);
+            emit_disc(out_frame, base_vtx, bx, by, br, fill_r, fill_g, fill_b, alpha * 0.70F);
+            emit_ring(out_frame, base_vtx, bx, by, br, hi ? 2.8F : 2.0F, rim_r, rim_g, rim_b, alpha * 0.95F);
 
             // Slide-to-attack visual swing direction indicator arc on the Attack button.
             if (btn.action == OverlayActionKind::slide_attack && attack_slide_active_) {
                 const float ax = bx + std::cos(attack_slide_angle_) * (br * 1.18F);
                 const float ay = by + std::sin(attack_slide_angle_) * (br * 1.18F);
                 emit_disc(out_frame, base_vtx, ax, ay, br * 0.22F,
-                          th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F, 12);
+                          th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F);
             }
 
             const float icon_a = btn.enabled ? std::min(1.0F, alpha + 0.25F) : alpha;
@@ -1628,7 +1628,7 @@ public:
                                                ic_r, ic_g, ic_b, icon_a);
             }
             if (cfg_.show_button_labels && !btn.label.empty()) {
-                const float ch = std::clamp(short_side * 0.022F, 9.0F, 13.0F);
+                const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
                 const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
                                                                    : (by - br - ch * 0.72F);
                 wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, ly, ch,
@@ -2707,113 +2707,26 @@ private:
         pinch_prev_mid_y_ = mid_y;
     }
 
+    // Feathered (anti-aliased) circle shapes; segment counts follow the on-screen radius.
     static void emit_disc(wse::platform::GeometryFrame& f, std::size_t base_vtx,
                           float cx, float cy, float r,
-                          float cr, float cg, float cb, float ca, int segs) {
-        constexpr float kTwoPi = 6.28318530717958647692F;
-        auto push = [&](float x, float y) -> std::int32_t {
-            wse::platform::GeometryVertex gv{};
-            gv.x = x;
-            gv.y = y;
-            gv.r = cr;
-            gv.g = cg;
-            gv.b = cb;
-            gv.a = ca;
-            const auto idx = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
-            f.vertices.push_back(gv);
-            return idx;
-        };
-        const std::int32_t c = push(cx, cy);
-        const std::int32_t first = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
-        for (int i = 0; i < segs; ++i) {
-            const float a = (kTwoPi * static_cast<float>(i)) / static_cast<float>(segs);
-            (void)push(cx + std::cos(a) * r, cy + std::sin(a) * r);
-        }
-        for (int i = 0; i < segs; ++i) {
-            f.indices.push_back(c);
-            f.indices.push_back(first + i);
-            f.indices.push_back(first + ((i + 1) % segs));
-        }
+                          float cr, float cg, float cb, float ca) {
+        wse::platform::FeatherPen{f, base_vtx, cr, cg, cb, ca}.disc(cx, cy, r);
     }
 
     static void emit_ring(wse::platform::GeometryFrame& f, std::size_t base_vtx,
                           float cx, float cy, float r, float thickness,
-                          float cr, float cg, float cb, float ca, int segs) {
-        constexpr float kTwoPi = 6.28318530717958647692F;
+                          float cr, float cg, float cb, float ca) {
         const float r_in = std::max(1.0F, r - thickness * 0.5F);
-        const float r_out = r + thickness * 0.5F;
-        auto push = [&](float x, float y) -> std::int32_t {
-            wse::platform::GeometryVertex gv{};
-            gv.x = x;
-            gv.y = y;
-            gv.r = cr;
-            gv.g = cg;
-            gv.b = cb;
-            gv.a = ca;
-            const auto idx = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
-            f.vertices.push_back(gv);
-            return idx;
-        };
-        const std::int32_t first = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
-        for (int i = 0; i < segs; ++i) {
-            const float a = (kTwoPi * static_cast<float>(i)) / static_cast<float>(segs);
-            const float ca_v = std::cos(a);
-            const float sa_v = std::sin(a);
-            (void)push(cx + ca_v * r_in, cy + sa_v * r_in);
-            (void)push(cx + ca_v * r_out, cy + sa_v * r_out);
-        }
-        for (int i = 0; i < segs; ++i) {
-            const int n = (i + 1) % segs;
-            const std::int32_t i0 = first + i * 2;
-            const std::int32_t o0 = i0 + 1;
-            const std::int32_t i1 = first + n * 2;
-            const std::int32_t o1 = i1 + 1;
-            f.indices.push_back(i0);
-            f.indices.push_back(o0);
-            f.indices.push_back(o1);
-            f.indices.push_back(i0);
-            f.indices.push_back(o1);
-            f.indices.push_back(i1);
-        }
+        wse::platform::FeatherPen{f, base_vtx, cr, cg, cb, ca}.band(
+            cx, cy, r_in, r + thickness * 0.5F, 0.0F, 2.0F * wse::platform::kTouchPi, true);
     }
 
     static void emit_radial_wedge(wse::platform::GeometryFrame& f, std::size_t base_vtx,
                                   float cx, float cy, float r_in, float r_out,
                                   float a0, float a1,
-                                  float cr, float cg, float cb, float ca, int segs = 10) {
-        auto push = [&](float x, float y) -> std::int32_t {
-            wse::platform::GeometryVertex gv{};
-            gv.x = x;
-            gv.y = y;
-            gv.r = cr;
-            gv.g = cg;
-            gv.b = cb;
-            gv.a = ca;
-            const auto idx = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
-            f.vertices.push_back(gv);
-            return idx;
-        };
-        const std::int32_t first = static_cast<std::int32_t>(f.vertices.size() - base_vtx);
-        for (int i = 0; i <= segs; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(segs);
-            const float a = a0 + (a1 - a0) * t;
-            const float ca_v = std::cos(a);
-            const float sa_v = std::sin(a);
-            (void)push(cx + ca_v * r_in, cy + sa_v * r_in);
-            (void)push(cx + ca_v * r_out, cy + sa_v * r_out);
-        }
-        for (int i = 0; i < segs; ++i) {
-            const std::int32_t i0 = first + i * 2;
-            const std::int32_t o0 = i0 + 1;
-            const std::int32_t i1 = i0 + 2;
-            const std::int32_t o1 = i0 + 3;
-            f.indices.push_back(i0);
-            f.indices.push_back(o0);
-            f.indices.push_back(o1);
-            f.indices.push_back(i0);
-            f.indices.push_back(o1);
-            f.indices.push_back(i1);
-        }
+                                  float cr, float cg, float cb, float ca) {
+        wse::platform::FeatherPen{f, base_vtx, cr, cg, cb, ca}.band(cx, cy, r_in, r_out, a0, a1, false);
     }
 
     void emit_radial_overlay_locked(wse::platform::GeometryFrame& out_frame, std::size_t base_vtx,
@@ -2853,7 +2766,7 @@ private:
         };
 
         const float ring_thick = r_out - r_in;
-        const float label_h = std::clamp(ring_thick * 0.155F, 7.5F, 12.0F);
+        const float label_h = std::clamp(ring_thick * 0.155F, 10.0F, 14.0F);
 
         for (int i = 0; i < wedges; ++i) {
             const float center_a = -kPi * 0.5F + static_cast<float>(i) * step;
@@ -2864,7 +2777,7 @@ private:
                               sel ? th.wheel_active_r : th.wheel_fill_r,
                               sel ? th.wheel_active_g : th.wheel_fill_g,
                               sel ? th.wheel_active_b : th.wheel_fill_b,
-                              sel ? 0.90F : 0.74F, 10);
+                              sel ? 0.90F : 0.74F);
             const float mid_r = 0.5F * (r_in + r_out);
             const float ix = cx + std::cos(center_a) * mid_r;
             const float iy = cy + std::sin(center_a) * mid_r;
@@ -2879,21 +2792,21 @@ private:
             wse::platform::emit_touch_label(out_frame, base_vtx, lbl, ix, iy + ring_thick * 0.22F,
                                             label_h, fg_r, fg_g, fg_b, fg_a);
         }
-        emit_ring(out_frame, base_vtx, cx, cy, r_out, 2.2F, th.wheel_rim_r, th.wheel_rim_g, th.wheel_rim_b, 0.82F, 36);
+        emit_ring(out_frame, base_vtx, cx, cy, r_out, 2.2F, th.wheel_rim_r, th.wheel_rim_g, th.wheel_rim_b, 0.82F);
         const bool center_sel = (radial_selected_ == -1);
         emit_disc(out_frame, base_vtx, cx, cy, r_in * 0.92F,
                   center_sel ? th.active_fill_r : th.fill_r,
                   center_sel ? th.active_fill_g : th.fill_g,
                   center_sel ? th.active_fill_b : th.fill_b,
-                  0.86F, 20);
+                  0.86F);
         emit_ring(out_frame, base_vtx, cx, cy, r_in * 0.92F, 2.0F,
-                  th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.90F, 20);
+                  th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.90F);
         wse::platform::emit_touch_icon(out_frame, base_vtx,
                                        is_orders ? Icon::banner_orders : Icon::switch_weapon,
                                        cx, cy - label_h * 0.55F, r_in * 0.34F,
                                        th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.95F);
         wse::platform::emit_touch_label(out_frame, base_vtx, is_orders ? "CANCEL" : "NEXT",
-                                        cx, cy + r_in * 0.42F, std::max(7.0F, label_h * 0.85F),
+                                        cx, cy + r_in * 0.42F, std::max(9.0F, label_h * 0.85F),
                                         th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.92F);
 
         // Live thumb indicator dot inside the wheel showing exact flick direction from start.
@@ -2903,7 +2816,7 @@ private:
         const float px = cx + radial_cursor_dx_ * scale;
         const float py = cy + radial_cursor_dy_ * scale;
         emit_disc(out_frame, base_vtx, px, py, std::max(5.0F, short_side * 0.008F),
-                  th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F, 12);
+                  th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F);
     }
 
     void enqueue_key_macro_locked(std::uint8_t k1, std::uint8_t k2 = 0U) {

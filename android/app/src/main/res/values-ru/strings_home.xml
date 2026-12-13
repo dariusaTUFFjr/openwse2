@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_play_starting">Запуск…</string>
+    <string name="home_play_game_open">Игра запущена</string>
+    <string name="home_subtitle_scanning">Поиск модулей в папке…</string>
+    <string name="home_subtitle_no_modules">Модули Warband не найдены в %1$s</string>
+    <string name="home_subtitle_pick_folder">Выберите папку Mount &amp; Blade: Warband</string>
+
+    <string name="home_status_starting_reason">Запуск игры. Это займёт несколько секунд.</string>
+    <string name="home_status_game_open_reason">Игра уже запущена. Закройте её, чтобы запустить снова.</string>
+    <string name="home_status_scanning_reason">Поиск модулей Warband в %1$s…</string>
+    <string name="home_status_no_folder">Папка не выбрана</string>
+    <string name="home_status_no_folder_reason">Выберите папку Warband, содержащую Modules/ и CommonRes/.</string>
+    <string name="home_status_no_module">Нет модуля</string>
+    <string name="home_status_no_module_reason">Модуль Warband не выбран.</string>
+    <string name="home_status_checking_files">Проверка обязательных файлов Warband…</string>
+    <string name="home_status_ready">Готово к запуску</string>
+    <string name="home_status_missing_files_reason">Отсутствуют обязательные файлы Warband (%1$d).</string>
+
+    <string name="home_controls_editor">Редактор управления</string>
+    <string name="home_view_details">Подробнее</string>
+    <string name="home_choose_warband_folder">Выбрать папку Warband</string>
+    <string name="home_saves">Сохранения</string>
+    <string name="home_change_folder">Сменить папку</string>
+    <string name="home_modules_section">МОДУЛИ</string>
+    <string name="home_all_modules">Все модули</string>
+
+    <string name="dialog_safe_mode_title">Игра неожиданно закрылась</string>
+    <string name="dialog_safe_mode_text">На некоторых телефонах Warband работает стабильнее в безопасном режиме. Он немного медленнее, и при следующем запуске игра заново подготовит код на этом устройстве, что займёт некоторое время.\n\nВы сможете изменить это позже в разделе Дополнительно &gt; Строгий порядок памяти (TSO).</string>
+    <string name="dialog_safe_mode_confirm">Безопасный режим</string>
+    <string name="dialog_safe_mode_dismiss">Не сейчас</string>
+
+    <string name="dialog_prepared_zip_title">Импортировать подготовленный на PC код игры?</string>
+    <string name="dialog_prepared_zip_unknown_size">размер неизвестен</string>
+    <string name="dialog_prepared_zip_unknown_date">дата неизвестна</string>
+    <string name="dialog_prepared_zip_text">В папке Warband найден архив %1$s (%2$s, изменён %3$s).\n\nПоскольку он содержит исполняемый код, подготовленный на PC, WSE2 проверит каждый файл по SHA-256 из manifest.json перед импортом.</string>
+    <string name="dialog_prepared_zip_confirm">Проверить и импортировать</string>
+    <string name="dialog_verifying_zip_title">Проверка архива с PC…</string>
+
+    <string name="dialog_scan_error_title">Не удалось прочитать папку</string>
+    <string name="dialog_scan_error_confirm">Выбрать другую папку</string>
+
+    <string name="dialog_missing_files_title">Отсутствующие файлы (%1$s)</string>
+    <string name="dialog_missing_files_header">Не найдены следующие файлы Warband:</string>
+    <string name="dialog_missing_files_footer">Выберите папку, содержащую Modules/ и CommonRes/.</string>
+
+    <string name="dialog_warband_not_found_title">Файлы Warband не найдены</string>
+    <string name="dialog_warband_not_found_text">%1$s\n\nНажмите «Выбрать папку» и укажите саму папку Mount &amp; Blade: Warband (ту, в которой находятся Modules/, Data/ и CommonRes/).</string>
+</resources>

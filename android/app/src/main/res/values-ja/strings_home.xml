@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_play_starting">起動中…</string>
+    <string name="home_play_game_open">ゲーム起動中</string>
+    <string name="home_subtitle_scanning">モジュールをスキャン中…</string>
+    <string name="home_subtitle_no_modules">%1$s 内にWarbandのモジュールが見つかりません</string>
+    <string name="home_subtitle_pick_folder">Mount &amp; Blade: Warbandのフォルダを選択してください</string>
+
+    <string name="home_status_starting_reason">ゲームを起動しています。数秒かかります。</string>
+    <string name="home_status_game_open_reason">ゲームはすでに起動しています。再起動するには一度閉じてください。</string>
+    <string name="home_status_scanning_reason">%1$s 内のWarbandモジュールをスキャン中…</string>
+    <string name="home_status_no_folder">フォルダ未選択</string>
+    <string name="home_status_no_folder_reason">Modules/ と CommonRes/ を含むWarbandフォルダを選択してください。</string>
+    <string name="home_status_no_module">モジュールなし</string>
+    <string name="home_status_no_module_reason">Warbandのモジュールが選択されていません。</string>
+    <string name="home_status_checking_files">必要なWarbandファイルを確認中…</string>
+    <string name="home_status_ready">起動可能</string>
+    <string name="home_status_missing_files_reason">必要なWarbandファイルが%1$d件不足しています。</string>
+
+    <string name="home_controls_editor">操作エディタ</string>
+    <string name="home_view_details">詳細を見る</string>
+    <string name="home_choose_warband_folder">Warbandフォルダを選択</string>
+    <string name="home_saves">セーブ</string>
+    <string name="home_change_folder">フォルダを変更</string>
+    <string name="home_modules_section">モジュール</string>
+    <string name="home_all_modules">すべてのモジュール</string>
+
+    <string name="dialog_safe_mode_title">ゲームが予期せず終了しました</string>
+    <string name="dialog_safe_mode_text">一部の端末では、セーフモードの方がWarbandを安定して動作させられます。動作は少し遅くなり、次回起動時にこの端末向けにゲームを再準備するため時間がかかります。\n\nこの設定は後から「詳細 &gt; 厳格なメモリ順序」で変更できます。</string>
+    <string name="dialog_safe_mode_confirm">セーフモードを使う</string>
+    <string name="dialog_safe_mode_dismiss">後で</string>
+
+    <string name="dialog_prepared_zip_title">PCで準備したゲームコードをインポートしますか？</string>
+    <string name="dialog_prepared_zip_unknown_size">サイズ不明</string>
+    <string name="dialog_prepared_zip_unknown_date">日時不明</string>
+    <string name="dialog_prepared_zip_text">Warbandフォルダ内に %1$s（%2$s、更新日時: %3$s）が見つかりました。\n\nこのアーカイブにはPCで準備された実行可能コードが含まれているため、WSE2はインポート前にすべてのファイルを SHA-256 の manifest.json と照合して検証します。</string>
+    <string name="dialog_prepared_zip_confirm">検証してインポート</string>
+    <string name="dialog_verifying_zip_title">PCアーカイブを検証中…</string>
+
+    <string name="dialog_scan_error_title">このフォルダを読み込めませんでした</string>
+    <string name="dialog_scan_error_confirm">別のフォルダを選択</string>
+
+    <string name="dialog_missing_files_title">不足ファイル（%1$s）</string>
+    <string name="dialog_missing_files_header">以下のWarbandファイルが見つかりませんでした：</string>
+    <string name="dialog_missing_files_footer">Modules/ と CommonRes/ を含むフォルダを選択してください。</string>
+
+    <string name="dialog_warband_not_found_title">Warbandファイルが見つかりません</string>
+    <string name="dialog_warband_not_found_text">%1$s\n\n「フォルダを選択」をタップし、Mount &amp; Blade: Warbandのフォルダ自体（Modules/、Data/、CommonRes/ が入っているフォルダ）を選択してください。</string>
+</resources>

@@ -1775,9 +1775,13 @@ struct VulkanD3d9Backend::Impl {
         bool wrote = false;
     };
 
-    // R6 full-resolution procedural touch overlay & menu pinch-to-zoom pass.
-    static constexpr VkDeviceSize kOverlayVbBytes = 256ULL * 1024ULL;
-    static constexpr VkDeviceSize kOverlayIbBytes = 128ULL * 1024ULL;
+    // R6 full-resolution procedural touch overlay & menu pinch-to-zoom pass. One ring per frame in
+    // flight; whatever does not fit is cut off. With feathered (anti-aliased) shapes the worst
+    // battle overlay (all 37 battle buttons at the largest size and button scale, labels on, the
+    // orders wheel open) is about 34k vertices / 146k indices with the stock labels and 73k / 294k
+    // with 14-character labels of the heaviest glyph on every button, which still fits here.
+    static constexpr VkDeviceSize kOverlayVbBytes = 2048ULL * 1024ULL;  // 87381 vertices of 24 B
+    static constexpr VkDeviceSize kOverlayIbBytes = 1536ULL * 1024ULL;  // 393216 indices
     struct OverlayVertex {
         float x, y, r, g, b, a;
     };

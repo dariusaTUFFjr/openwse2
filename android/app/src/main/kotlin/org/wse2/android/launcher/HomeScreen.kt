@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +65,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.wse2.android.R
 import org.wse2.android.launcher.art.ModuleArt
 import org.wse2.android.launcher.art.ModuleArtGraphic
 import org.wse2.android.launcher.theme.CinzelFontFamily
@@ -115,9 +117,9 @@ fun HomeScreen(
         installStatus?.state == InstallCheckState.MISSING
 
     val playLabel = when (state.gameLaunch) {
-        GameLaunchState.STARTING -> "Starting…"
-        GameLaunchState.GAME_OPEN -> "Game is open"
-        GameLaunchState.IDLE -> "Play"
+        GameLaunchState.STARTING -> stringResource(R.string.home_play_starting)
+        GameLaunchState.GAME_OPEN -> stringResource(R.string.home_play_game_open)
+        GameLaunchState.IDLE -> stringResource(R.string.common_play)
     }
 
     val statusInfo = resolveHomeStatus(
@@ -128,14 +130,17 @@ fun HomeScreen(
     )
 
     val heroTitle = selectedModule?.let { it.displayName.ifBlank { it.folderName } }
-        ?: "WSE2 Android"
+        ?: stringResource(R.string.app_name)
     val folderDisplay = state.installFolder.displayName?.takeIf { it.isNotBlank() }
     val heroSubtitle = when {
         selectedModule != null && folderDisplay != null -> folderDisplay
         selectedModule != null -> selectedModule.modulePath
-        hasFolder && state.scanState.inProgress -> "Scanning folder for modules…"
-        hasFolder -> "No Warband modules found in ${folderDisplay ?: "this folder"}"
-        else -> "Pick your Mount & Blade: Warband folder"
+        hasFolder && state.scanState.inProgress -> stringResource(R.string.home_subtitle_scanning)
+        hasFolder -> stringResource(
+            R.string.home_subtitle_no_modules,
+            folderDisplay ?: stringResource(R.string.common_this_folder)
+        )
+        else -> stringResource(R.string.home_subtitle_pick_folder)
     }
 
     val artSharedModifier = if (
@@ -301,6 +306,7 @@ private data class HomeStatusInfo(
     val disabledReason: String?
 )
 
+@Composable
 private fun resolveHomeStatus(
     state: HomeUiState,
     hasFolder: Boolean,
@@ -309,56 +315,56 @@ private fun resolveHomeStatus(
 ): HomeStatusInfo {
     return when {
         state.gameLaunch == GameLaunchState.STARTING -> HomeStatusInfo(
-            chipLabel = "Starting…",
+            chipLabel = stringResource(R.string.home_play_starting),
             tone = HomeChipTone.PENDING,
-            disabledReason = "Starting the game. This takes a few seconds."
+            disabledReason = stringResource(R.string.home_status_starting_reason)
         )
         state.gameLaunch == GameLaunchState.GAME_OPEN -> HomeStatusInfo(
-            chipLabel = "Game is open",
+            chipLabel = stringResource(R.string.home_play_game_open),
             tone = HomeChipTone.PENDING,
-            disabledReason = "The game is already open. Close it to start it again."
+            disabledReason = stringResource(R.string.home_status_game_open_reason)
         )
         state.scanState.inProgress -> {
             val label = state.scanState.folderLabel?.takeIf { it.isNotBlank() }
                 ?: state.installFolder.displayName?.takeIf { it.isNotBlank() }
-                ?: "folder"
+                ?: stringResource(R.string.common_folder_generic)
             HomeStatusInfo(
-                chipLabel = "Checking…",
+                chipLabel = stringResource(R.string.common_checking),
                 tone = HomeChipTone.PENDING,
-                disabledReason = "Scanning $label for Warband modules…"
+                disabledReason = stringResource(R.string.home_status_scanning_reason, label)
             )
         }
         !hasFolder -> HomeStatusInfo(
-            chipLabel = "No folder selected",
+            chipLabel = stringResource(R.string.home_status_no_folder),
             tone = HomeChipTone.PENDING,
-            disabledReason = "Choose the Warband folder that contains Modules/ and CommonRes/."
+            disabledReason = stringResource(R.string.home_status_no_folder_reason)
         )
         selectedModule == null -> HomeStatusInfo(
-            chipLabel = "No module",
+            chipLabel = stringResource(R.string.home_status_no_module),
             tone = HomeChipTone.PENDING,
-            disabledReason = "No Warband module selected."
+            disabledReason = stringResource(R.string.home_status_no_module_reason)
         )
         installStatus == null || installStatus.state == InstallCheckState.CHECKING -> HomeStatusInfo(
-            chipLabel = "Checking…",
+            chipLabel = stringResource(R.string.common_checking),
             tone = HomeChipTone.PENDING,
-            disabledReason = "Checking required Warband files…"
+            disabledReason = stringResource(R.string.home_status_checking_files)
         )
         installStatus.state == InstallCheckState.READY -> HomeStatusInfo(
-            chipLabel = "Ready to launch",
+            chipLabel = stringResource(R.string.home_status_ready),
             tone = HomeChipTone.READY,
             disabledReason = null
         )
         else -> {
             val count = installStatus.missingFiles.size
             val chipText = when {
-                count == 1 -> "1 file missing"
-                count > 1 -> "$count files missing"
-                else -> "Files missing"
+                count == 1 -> stringResource(R.string.common_missing_file_one)
+                count > 1 -> stringResource(R.string.common_missing_files_many, count)
+                else -> stringResource(R.string.common_missing_files_generic)
             }
             val reasonText = if (count > 0) {
-                "$count required Warband file(s) missing."
+                stringResource(R.string.home_status_missing_files_reason, count)
             } else {
-                "Required Warband files could not be verified."
+                stringResource(R.string.common_required_files_unverified)
             }
             HomeStatusInfo(
                 chipLabel = chipText,
@@ -538,7 +544,7 @@ private fun HomeActionsPanel(
 
         if (onOpenControlsEditor != null) {
             WseSecondaryButton(
-                text = "Controls Editor",
+                text = stringResource(R.string.home_controls_editor),
                 onClick = onOpenControlsEditor,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -561,7 +567,7 @@ private fun HomeActionsPanel(
                     onClick = { onShowMissingFiles(selectedModule, installStatus.missingFiles) }
                 )
                 WseTextButton(
-                    text = "View details",
+                    text = stringResource(R.string.home_view_details),
                     onClick = { onShowMissingFiles(selectedModule, installStatus.missingFiles) }
                 )
             }
@@ -572,7 +578,7 @@ private fun HomeActionsPanel(
             )
             if (!hasFolder) {
                 WseSecondaryButton(
-                    text = "Choose Warband folder",
+                    text = stringResource(R.string.home_choose_warband_folder),
                     onClick = onChooseFolder,
                     enabled = !scanInProgress,
                     modifier = Modifier.fillMaxWidth()
@@ -597,7 +603,7 @@ private fun HomeActionsPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = folderDisplay ?: "Warband folder",
+                text = folderDisplay ?: stringResource(R.string.common_warband_folder),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
@@ -606,12 +612,12 @@ private fun HomeActionsPanel(
             )
             if (onOpenSaveManager != null) {
                 WseTextButton(
-                    text = "Saves",
+                    text = stringResource(R.string.home_saves),
                     onClick = onOpenSaveManager
                 )
             }
             WseTextButton(
-                text = "Change folder",
+                text = stringResource(R.string.home_change_folder),
                 onClick = onChooseFolder,
                 enabled = !scanInProgress
             )
@@ -630,7 +636,7 @@ private fun HomeModuleSectionTitle(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
-            text = "MODULES",
+            text = stringResource(R.string.home_modules_section),
             style = MaterialTheme.typography.labelMedium.copy(
                 letterSpacing = 1.1.sp,
                 fontWeight = FontWeight.SemiBold
@@ -638,7 +644,7 @@ private fun HomeModuleSectionTitle(
             color = colors.onSurfaceVariant
         )
         Text(
-            text = "All modules",
+            text = stringResource(R.string.home_all_modules),
             style = MaterialTheme.typography.labelMedium.copy(
                 letterSpacing = 0.2.sp,
                 fontWeight = FontWeight.SemiBold

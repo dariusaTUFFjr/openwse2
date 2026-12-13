@@ -69,6 +69,10 @@ import kotlin.math.roundToInt
 class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListener,
     InputManager.InputDeviceListener {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
+
     private lateinit var rootContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private var customIconsView: CustomButtonIconsView? = null
@@ -248,7 +252,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         // - Tap to toggle compact minimal FPS badge vs full telemetry
         // - Long-press to open Launcher Quick Options
         hudPill = TextView(this).apply {
-            text = "Starting the game…"
+            text = getString(R.string.ingame_hud_starting)
             setTextColor(Color.WHITE)
             typeface = Typeface.MONOSPACE
             background = pillDrawable(0xB314161A.toInt())
@@ -332,7 +336,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
         // P14.1 Branded iron-and-gold pre-warm loading overlay (fades out on first rendered frame).
         loadingStatusText = TextView(this).apply {
-            text = "Preparing translated code & Vulkan shaders…"
+            text = getString(R.string.ingame_loading_status)
             setTextColor(0xFFBDB3A3.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
@@ -343,7 +347,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             setBackgroundColor(0xF0111215.toInt())
             setPadding(dp(28), dp(24), dp(28), dp(24))
             addView(TextView(this@RecompGameActivity).apply {
-                text = "MOUNT & BLADE: WARBAND"
+                text = getString(R.string.ingame_loading_title)
                 setTextColor(0xFFC8A45D.toInt())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -381,14 +385,14 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             setPadding(dp(14), dp(8), dp(10), dp(8))
             background = uiStyle.rounded(uiStyle.bgCard, 18, uiStyle.gold)
             visibility = View.GONE
-            addView(uiStyle.label("Drag buttons to move", 12.5f, uiStyle.goldText, uiStyle.manropeBold).apply {
+            addView(uiStyle.label(getString(R.string.ingame_edit_layout_hint), 12.5f, uiStyle.goldText, uiStyle.manropeBold).apply {
                 setPadding(0, 0, dp(12), 0)
             })
-            addView(uiStyle.pillButton("Save", primary = true, sp = 12f, padH = 14, padV = 6) {
+            addView(uiStyle.pillButton(getString(R.string.common_save), primary = true, sp = 12f, padH = 14, padV = 6) {
                 finishLayoutEdit(save = true)
             })
             addView(
-                uiStyle.pillButton("Reset", sp = 12f, padH = 12, padV = 6) {
+                uiStyle.pillButton(getString(R.string.common_reset), sp = 12f, padH = 12, padV = 6) {
                     if (R4Native.loadError == null) {
                         R4Native.nativeResetTouchLayout()
                     }
@@ -399,7 +403,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 ).apply { marginStart = dp(6) }
             )
             addView(
-                uiStyle.pillButton("Cancel", sp = 12f, padH = 12, padV = 6) {
+                uiStyle.pillButton(getString(R.string.common_cancel), sp = 12f, padH = 12, padV = 6) {
                     finishLayoutEdit(save = false)
                 },
                 LinearLayout.LayoutParams(
@@ -1275,7 +1279,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             startActivityForResult(intent, REQUEST_PICK_BUTTON_ICON)
         } catch (_: Throwable) {
             pendingIconButtonId = null
-            Toast.makeText(this, "Could not open the image picker.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.ingame_toast_picker_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1294,7 +1298,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 if (ok) {
                     controlsIconRefresh.intValue += 1
                 } else {
-                    Toast.makeText(this, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, getString(R.string.ingame_toast_image_failed), Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
@@ -1476,7 +1480,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun startGameThread(initialSurface: Surface) {
         val loadErr = R4Native.loadError
         if (loadErr != null) {
-            updateHud("Could not start the game engine.")
+            updateHud(getString(R.string.ingame_err_start_engine))
             exitAndFinish()
             return
         }
@@ -1590,11 +1594,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     hudListener
                 )
             } catch (t: Throwable) {
-                updateHud("The game stopped with an error: ${t.message ?: t.javaClass.simpleName}")
+                updateHud(getString(R.string.ingame_err_stopped_with, t.message ?: t.javaClass.simpleName))
                 1
             }
             runOnUiThread {
-                updateHud(if (rc == 0) "Game closed." else "The game stopped unexpectedly.")
+                updateHud(
+                    getString(
+                        if (rc == 0) R.string.ingame_game_closed else R.string.ingame_game_stopped_unexpectedly
+                    )
+                )
                 exitAndFinish()
             }
         }, "wse-r5a-vulkan", R4Native.GAME_STACK_BYTES).start()
@@ -1648,7 +1656,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val fpsIdx = full.indexOf(" FPS")
         if (fpsIdx > 0) {
             val num = full.substring(0, fpsIdx).trim().toDoubleOrNull()
-            if (num != null) return "${num.roundToInt()} FPS"
+            if (num != null) return getString(R.string.common_fps_upper_value, num.roundToInt())
             return full.substring(0, fpsIdx + 4)
         }
         return full.take(16)
@@ -1658,7 +1666,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         hudPill.text = if (fpsPillCompact && firstFrameShown.get()) {
             formatCompactHud(lastHudText)
         } else {
-            lastHudText.ifEmpty { "Starting the game…" }
+            lastHudText.ifEmpty { getString(R.string.ingame_hud_starting) }
         }
     }
 

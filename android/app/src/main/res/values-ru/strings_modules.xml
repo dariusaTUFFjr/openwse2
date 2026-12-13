@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">Установлено: %1$d</string>
+    <string name="modules_install_folder">Папка установки</string>
+    <string name="modules_no_folder_selected">Папка Warband не выбрана</string>
+    <string name="modules_scanning_short">Сканирование %1$s…</string>
+    <string name="modules_scanning_detail">Поиск Modules/*/module.ini в %1$s…</string>
+    <string name="modules_empty_title_with_folder">Модули не найдены</string>
+    <string name="modules_empty_title_no_folder">Выберите папку Warband</string>
+    <string name="modules_empty_default">Выберите папку Warband для поиска модулей.</string>
+    <string name="modules_empty_rescan">Модули не загружены. Нажмите «Обновить», чтобы просканировать эту папку.</string>
+    <string name="modules_empty_none_in_tree">В выбранном каталоге не найдены папки Modules/*/module.ini.</string>
+
+    <string name="modules_scripts_present">Есть</string>
+    <string name="modules_scripts_missing">Нет</string>
+    <string name="modules_install_files_missing">Нет файлов: %1$d</string>
+    <string name="modules_install_check_failed">Ошибка проверки</string>
+    <string name="modules_selected_section">Выбранный модуль</string>
+    <string name="modules_metric_path">Путь</string>
+    <string name="modules_metric_install_check">Проверка файлов</string>
+    <string name="modules_metric_brf_resources">BRF-ресурсы</string>
+    <string name="modules_brf_resources_value">%1$d общих + %2$d мода</string>
+    <string name="modules_view_missing_files">Показать недостающие файлы</string>
+    <string name="modules_play_module">Играть: %1$s</string>
+</resources>

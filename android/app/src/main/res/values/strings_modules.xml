@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">%1$d installed</string>
+    <string name="modules_install_folder">Install folder</string>
+    <string name="modules_no_folder_selected">No Warband folder selected</string>
+    <string name="modules_scanning_short">Scanning %1$s…</string>
+    <string name="modules_scanning_detail">Scanning %1$s for Modules/*/module.ini…</string>
+    <string name="modules_empty_title_with_folder">No modules found</string>
+    <string name="modules_empty_title_no_folder">Choose your Warband folder</string>
+    <string name="modules_empty_default">Select a Warband folder to discover modules.</string>
+    <string name="modules_empty_rescan">No modules loaded. Tap Rescan to scan this folder.</string>
+    <string name="modules_empty_none_in_tree">No Modules/*/module.ini folders found in selected tree.</string>
+
+    <string name="modules_scripts_present">Present</string>
+    <string name="modules_scripts_missing">Missing</string>
+    <string name="modules_install_files_missing">%1$d file(s) missing</string>
+    <string name="modules_install_check_failed">Check failed</string>
+    <string name="modules_selected_section">Selected module</string>
+    <string name="modules_metric_path">Path</string>
+    <string name="modules_metric_install_check">Install check</string>
+    <string name="modules_metric_brf_resources">BRF resources</string>
+    <string name="modules_brf_resources_value">%1$d common + %2$d mod</string>
+    <string name="modules_view_missing_files">View missing files</string>
+    <string name="modules_play_module">Play %1$s</string>
+</resources>

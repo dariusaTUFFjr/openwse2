@@ -6,12 +6,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * WSE2's `rgl_config.ini` as its lines, kept verbatim. WSE2 v1.1.5.6 reads
+ * WSE2's `rgl_config.ini` as its lines, kept verbatim. WSE2 v1.1.5.6 and v1.1.5.8 read
  * `Documents/Mount&Blade Warband WSE2/rgl_config.ini` (`[Section]` headers, `key=value` lines,
  * `b`/`i`/`f`/`s`/`u`/`v` type prefixes) and never the old Warband `rgl_config.txt`.
  *
  * The file holds some 700 keys; the launcher edits a few dozen of them ([RglConfigState]) and
- * leaves every other line, its order and its line endings as WSE2 wrote them.
+ * leaves every other line, its order and its line endings as WSE2 wrote them. Desktop-only
+ * 1.1.5.8 window keys (`[Graphics] bBorderlessFullscreen`, `[Graphics] bFlipPresent`) are never
+ * shown in the UI and stay verbatim in [RglIni].
  */
 data class RglIni(val lines: List<String> = emptyList(), val lineEnding: String = "\r\n") {
 
@@ -128,15 +130,19 @@ data class RglIni(val lines: List<String> = emptyList(), val lineEnding: String 
 
 /**
  * The `rgl_config.ini` settings the launcher shows. Each field is one WSE2 key ([RglConfigCodec]).
- * The defaults (the values in a WSE2 v1.1.5.6 file on a Windows PC) are shown only until WSE2 has
- * written the file, and are never written for a key the player did not change. [ini] is the file
- * as read, so a save changes only the keys the player changed.
+ * The defaults (the values in a WSE2 v1.1.5.6 and v1.1.5.8 file on a Windows PC, except
+ * `[Graphics] iRenderBackend` which defaults to `0` on Android so WSE2 never runs its Windows
+ * DXVK auto-probe) are shown only until WSE2 has written the file, and are never written for a
+ * key the player did not change. [ini] is the file as read, so a save changes only the keys the
+ * player changed.
  */
 data class RglConfigState(
     // Graphics
+    val renderBackend: Int = RglConfigOptions.RENDER_BACKEND_VULKAN,
     val shadows: Boolean = false,
     val characterShadows: Boolean = false,
     val particles: Boolean = false,
+    val waterWaves: Boolean = true,
     val characterDetail: Float = 0.5f,
     val floraDegradeDistance: Float = 75f,
     val useOnDemandTextures: Boolean = true,
@@ -155,6 +161,7 @@ data class RglConfigState(
     val damageToPlayer: Float = 0.5f,
     val damageToFriends: Float = 1.0f,
     val reduceCombatAi: Int = 2,
+    val lookAtHead: Boolean = true,
     val reduceCampaignAi: Int = 2,
     val attackDirectionControl: Int = 2,
     val defendDirectionControl: Int = 0,
@@ -176,16 +183,21 @@ data class RglConfigState(
     val disableFrequencyVariation: Boolean = false,
     val mouseSensitivity: Float = 0.5f,
     val invertMouseY: Boolean = false,
+    val frameRateIndependentCamera: Boolean = true,
     val mouseYScale: Float = 1.5f,
     val enableGamepadVibration: Boolean = true,
 
-    // System
+    // System & Threads
     val cheatMode: Boolean = false,
     val enableEditMode: Boolean = false,
     // [General] bShowRenderStats: the game's render statistics, and a "CPU SKINNING mesh=..."
     // line in rgl_log.txt for each mesh the game animates on the CPU (the exe logs those only
     // with this on), for finding which meshes those are.
     val showRenderStats: Boolean = false,
+    // [Threads] iNumPhysicsThreads (1.1.5.8, clamped 0..64 in rglConfig::load; 0 = automatic).
+    // Parsed here so existing files round-trip cleanly; no screen shows it on purpose because the
+    // engine decides the thread count itself.
+    val numPhysicsThreads: Int = 0,
 
     // A chosen preset's other keys (`Section.key` to the file's text), written with the next save.
     val presetWrites: List<Pair<String, String>> = emptyList(),
@@ -227,10 +239,10 @@ data class RglConfigState(
 
     /**
      * WSE2's own graphics preset (Options > Graphics in the game): the same keys and values as
-     * `mbOptionsWindowHelper::applyPreset` (0x14016A000, v1.1.5.6), so choosing Medium here gives
-     * the file the game writes when Medium is chosen there. Two differences: `[General]
-     * iMaxFrameRate` stays with the launcher's frame-rate setting, and battle settings are never
-     * touched (a picture preset never changes the size of the armies).
+     * `mbOptionsWindowHelper::applyPreset` (0x14016A000 in v1.1.5.6, 0x14016FCC0 in v1.1.5.8), so
+     * choosing Medium here gives the file the game writes when Medium is chosen there. Two
+     * differences: `[General] iMaxFrameRate` stays with the launcher's frame-rate setting, and
+     * battle settings are never touched (a picture preset never changes the size of the armies).
      */
     fun withQualityPreset(presetKey: String): RglConfigState {
         val level = RglConfigOptions.WSE2_PRESET_KEYS.indexOf(presetKey)
@@ -266,6 +278,15 @@ data class RglConfigState(
 }
 
 object RglConfigOptions {
+    // WSE2 1.1.5.8 `[Graphics] iRenderBackend`: always 0 (built-in d3d9.dll -> our Vulkan layer)
+    // on the phone because the Mali-G68 lacks the Vulkan features DXVK 2.7.1 needs (BC textures,
+    // fillModeNonSolid and others). Every value, including 2, normalizes to 0.
+    const val RENDER_BACKEND_VULKAN = 0
+    const val PHYSICS_THREADS_MAX = 64
+
+    fun normalizeRenderBackend(@Suppress("UNUSED_PARAMETER") value: Int): Int =
+        RENDER_BACKEND_VULKAN
+
     val COMBAT_SPEED_LABELS = listOf("Slowest", "Slower", "Normal", "Faster", "Fastest")
     val DAMAGE_VALUES = listOf(0.25f, 0.5f, 1.0f)
     val DAMAGE_LABELS = listOf("1/4", "1/2", "Full")
@@ -290,9 +311,9 @@ object RglConfigOptions {
     // WSE2's presets in `[Graphics] iPreset` order (1 to 4); "custom" is the launcher's own.
     val WSE2_PRESET_KEYS = listOf("low", "medium", "high", "very_high")
 
-    // `mbOptionsWindowHelper::applyPreset` (v1.1.5.6): each key's text for Low, Medium, High,
-    // Very high; null where that preset leaves the key alone, "HDR" for the high HDR quality. The
-    // five keys the Settings screen shows (bShadowMap, bFakeCharacterShadows, bParticleSystems,
+    // `mbOptionsWindowHelper::applyPreset` (v1.1.5.6 and v1.1.5.8): each key's text for Low, Medium,
+    // High, Very high; null where that preset leaves the key alone, "HDR" for the high HDR quality.
+    // The five keys the Settings screen shows (bShadowMap, bFakeCharacterShadows, bParticleSystems,
     // fCharacterDetail, fFloraDegradeDistance) are set through their fields.
     val WSE2_PRESET_VALUES: List<Pair<String, List<String?>>> = listOf(
         "Battle.iBloodStains" to listOf("0", "1", "2", "2"),
@@ -396,11 +417,28 @@ object RglConfigCodec {
         set: (RglConfigState, Float) -> RglConfigState
     ) = Key(section, key, { parseFloat(it, get(D), min, max) }, get, set, ::f)
 
+    private fun parseRenderBackend(raw: String?): Int {
+        val v = raw?.trim()?.toIntOrNull() ?: return RglConfigOptions.RENDER_BACKEND_VULKAN
+        return RglConfigOptions.normalizeRenderBackend(v)
+    }
+
+    private fun formatRenderBackend(v: Int): String =
+        RglConfigOptions.normalizeRenderBackend(v).toString()
+
     // One entry per edited key. `bMusic` / `bSound` are "on" switches in the file.
     private val KEYS: List<Key<*>> = listOf(
+        Key(
+            "Graphics",
+            "iRenderBackend",
+            ::parseRenderBackend,
+            { it.renderBackend },
+            { s, v -> s.copy(renderBackend = v) },
+            ::formatRenderBackend
+        ),
         bool("ShadowMap", "bShadowMap", { it.shadows }) { s, v -> s.copy(shadows = v) },
         bool("FakeCharacterShadows", "bFakeCharacterShadows", { it.characterShadows }) { s, v -> s.copy(characterShadows = v) },
         bool("ParticleSystems", "bParticleSystems", { it.particles }) { s, v -> s.copy(particles = v) },
+        bool("Graphics", "bWaterWaves", { it.waterWaves }) { s, v -> s.copy(waterWaves = v) },
         float("Scene", "fCharacterDetail", 0f, 1f, { it.characterDetail }) { s, v -> s.copy(characterDetail = v) },
         float("Flora", "fFloraDegradeDistance", 20f, 300f, { it.floraDegradeDistance }) { s, v -> s.copy(floraDegradeDistance = v) },
         bool("Graphics", "bOnDemandTextures", { it.useOnDemandTextures }) { s, v -> s.copy(useOnDemandTextures = v) },
@@ -418,6 +456,7 @@ object RglConfigCodec {
         float("Battle", "fDamageToSelf", 0f, 1f, { it.damageToPlayer }) { s, v -> s.copy(damageToPlayer = v) },
         float("Battle", "fDamageToFriends", 0f, 1f, { it.damageToFriends }) { s, v -> s.copy(damageToFriends = v) },
         int("BattleAi", "iReduceBattleAi", 0, 2, { it.reduceCombatAi }) { s, v -> s.copy(reduceCombatAi = v) },
+        bool("BattleAi", "bLookAtHead", { it.lookAtHead }) { s, v -> s.copy(lookAtHead = v) },
         int("CampaignAi", "iReduceCampaignAi", 0, 2, { it.reduceCampaignAi }) { s, v -> s.copy(reduceCampaignAi = v) },
         int("Battle", "iAttackControl", 0, 3, { it.attackDirectionControl }) { s, v -> s.copy(attackDirectionControl = v) },
         int("Battle", "iDefendControl", 0, 3, { it.defendDirectionControl }) { s, v -> s.copy(defendDirectionControl = v) },
@@ -438,12 +477,14 @@ object RglConfigCodec {
         bool("Sound", "bDisableFrequencyVariation", { it.disableFrequencyVariation }) { s, v -> s.copy(disableFrequencyVariation = v) },
         float("Input", "fMouseSensitivity", 0.05f, 3f, { it.mouseSensitivity }) { s, v -> s.copy(mouseSensitivity = v) },
         bool("Input", "bInvertMouseY", { it.invertMouseY }) { s, v -> s.copy(invertMouseY = v) },
+        bool("Input", "bFrameRateIndependentCamera", { it.frameRateIndependentCamera }) { s, v -> s.copy(frameRateIndependentCamera = v) },
         float("Input", "fMouseYScale", 0.25f, 4f, { it.mouseYScale }) { s, v -> s.copy(mouseYScale = v) },
         bool("Input", "bEnableGamepadVibration", { it.enableGamepadVibration }) { s, v -> s.copy(enableGamepadVibration = v) },
 
         bool("General", "bCheatMode", { it.cheatMode }) { s, v -> s.copy(cheatMode = v) },
         bool("General", "bEditMode", { it.enableEditMode }) { s, v -> s.copy(enableEditMode = v) },
-        bool("General", "bShowRenderStats", { it.showRenderStats }) { s, v -> s.copy(showRenderStats = v) }
+        bool("General", "bShowRenderStats", { it.showRenderStats }) { s, v -> s.copy(showRenderStats = v) },
+        int("Threads", "iNumPhysicsThreads", 0, RglConfigOptions.PHYSICS_THREADS_MAX, { it.numPhysicsThreads }) { s, v -> s.copy(numPhysicsThreads = v) }
     )
 
     /** `Section.key` of every key the launcher edits, in the file's own spelling. */
@@ -456,11 +497,21 @@ object RglConfigCodec {
 
     // The file as read, with only the settings that differ from it rewritten. A key the file
     // does not have yet is added only when the player changed it, so WSE2 keeps choosing the rest.
+    // Exception: if `[Graphics] iRenderBackend` is already present with a value other than 0
+    // (such as WSE2 1.1.5.8's Windows default 1, DXVK 2 = 2, or DXVK 3 = 3), rewrite it to 0 so
+    // the game never attempts DXVK on the phone.
     fun toIni(state: RglConfigState): RglIni {
         val before = fromIni(state.ini)
         var ini = state.ini
         for (key in KEYS) {
             if (key.changed(state, before)) ini = key.write(ini, state)
+        }
+        val rawBackend = ini.get("Graphics", "iRenderBackend")
+        if (rawBackend != null) {
+            val formatted = formatRenderBackend(state.renderBackend)
+            if (rawBackend.trim() != formatted) {
+                ini = ini.with("Graphics", "iRenderBackend", formatted)
+            }
         }
         for ((sectionKey, value) in state.presetWrites) {
             val dot = sectionKey.indexOf('.')
@@ -556,8 +607,34 @@ internal object RglConfigStore {
             activeFile.exists() && !anyModuleConfigExists(filesDir) -> copyAtomic(activeFile, modFile)
             else -> !activeFile.exists() || activeFile.delete()
         }
+        if (ok && activeFile.isFile && !enforceRenderBackendZero(activeFile)) return false
         if (ok) setActiveOwner(filesDir, moduleName)
         return ok
+    }
+
+    // Rewrite `[Graphics] iRenderBackend` to 0 when the active file carries a non-zero value
+    // (e.g. a Windows copy with 1/2/3), leaving every other byte and line ending untouched.
+    // When there is no file or no `iRenderBackend` key, leave it alone: WSE2 falls back to the
+    // built-in d3d9.dll when the DXVK dll does not load.
+    private fun enforceRenderBackendZero(file: File): Boolean {
+        return try {
+            if (!file.isFile) return true
+            val text = file.readText(Charsets.UTF_8)
+            val ini = RglIni.parse(text)
+            val raw = ini.get("Graphics", "iRenderBackend") ?: return true
+            val zero = RglConfigOptions.RENDER_BACKEND_VULKAN.toString()
+            if (raw.trim() == zero) return true
+            val updated = ini.with("Graphics", "iRenderBackend", zero).serialize()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(updated, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     // Which module the active `rgl_config.ini` belongs to (`profiles/.active_rgl_owner`).

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">Главная</string>
+    <string name="tab_modules">Модули</string>
+    <string name="tab_settings">Настройки</string>
+    <string name="tab_advanced">Дополнительно</string>
+</resources>

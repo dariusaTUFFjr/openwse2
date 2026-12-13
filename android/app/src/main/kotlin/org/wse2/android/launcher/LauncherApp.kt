@@ -44,9 +44,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import org.wse2.android.launcher.art.ModuleArt
 import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.wseBackdrop
@@ -97,6 +100,7 @@ fun LauncherApp(
     val customDriverSharedBuffers by viewModel.customDriverSharedBuffers.collectAsStateWithLifecycle()
     val strictTso by viewModel.strictTso.collectAsStateWithLifecycle()
     val recordPgoProfile by viewModel.recordPgoProfile.collectAsStateWithLifecycle()
+    val hasPgoProfile by viewModel.hasPgoProfile.collectAsStateWithLifecycle()
     val pgoProfileSummary by viewModel.pgoProfileSummary.collectAsStateWithLifecycle()
     val crashReportText by viewModel.crashReportText.collectAsStateWithLifecycle()
     val saveManagerState by viewModel.saveManagerState.collectAsStateWithLifecycle()
@@ -218,6 +222,7 @@ fun LauncherApp(
         onStrictTsoChange = viewModel::setStrictTso,
         recordPgoProfile = recordPgoProfile,
         onRecordPgoProfileChange = viewModel::setRecordPgoProfile,
+        hasPgoProfile = hasPgoProfile,
         pgoProfileSummary = pgoProfileSummary,
         onClearPgoProfile = viewModel::clearPgoProfile,
         crashReportText = crashReportText,
@@ -258,39 +263,45 @@ fun LauncherApp(
 
     if (safeModeOffer && pendingPreparedZip == null) {
         WseDialog(
-            title = "The game closed unexpectedly",
-            text = "Some phones run Warband more reliably in safe mode. It is a little slower, and the " +
-                "game is prepared again on this phone the next time you start it, which takes a while.\n\n" +
-                "You can change this later under Advanced > Strict memory ordering.",
-            confirm = WseDialogAction("Use safe mode") { viewModel.acceptSafeMode() },
-            dismiss = WseDialogAction("Not now") { viewModel.declineSafeMode() },
+            title = stringResource(R.string.dialog_safe_mode_title),
+            text = stringResource(R.string.dialog_safe_mode_text),
+            confirm = WseDialogAction(stringResource(R.string.dialog_safe_mode_confirm)) { viewModel.acceptSafeMode() },
+            dismiss = WseDialogAction(stringResource(R.string.dialog_safe_mode_dismiss)) { viewModel.declineSafeMode() },
             onDismissRequest = { viewModel.declineSafeMode() }
         )
     }
 
     pendingPreparedZip?.let { zip ->
-        val sizeMb = if (zip.sizeBytes > 0) "${zip.sizeBytes / (1024L * 1024L)} MB" else "unknown size"
-        val modified = if (zip.lastModifiedMs > 0) {
-            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(zip.lastModifiedMs))
+        val sizeMb = if (zip.sizeBytes > 0) {
+            stringResource(R.string.common_size_mb, zip.sizeBytes / (1024L * 1024L))
         } else {
-            "unknown date"
+            stringResource(R.string.dialog_prepared_zip_unknown_size)
+        }
+        val modified = if (zip.lastModifiedMs > 0) {
+            DateFormat.getDateTimeInstance(
+                DateFormat.MEDIUM,
+                DateFormat.SHORT,
+                AppLanguage.currentLocale(context)
+            ).format(Date(zip.lastModifiedMs))
+        } else {
+            stringResource(R.string.dialog_prepared_zip_unknown_date)
         }
         WseDialog(
-            title = "Import PC-prepared game code?",
-            text = "Found ${zip.fileName} ($sizeMb, modified $modified) in your Warband folder.\n\n" +
-                "Because this archive contains executable code prepared on your PC, WSE2 will verify " +
-                "every file against its SHA-256 manifest.json before importing.",
-            confirm = WseDialogAction("Verify & Import") { viewModel.confirmPreparedZipImport() },
-            dismiss = WseDialogAction("Skip") { viewModel.declinePreparedZipImport() },
+            title = stringResource(R.string.dialog_prepared_zip_title),
+            text = stringResource(R.string.dialog_prepared_zip_text, zip.fileName, sizeMb, modified),
+            confirm = WseDialogAction(stringResource(R.string.dialog_prepared_zip_confirm)) {
+                viewModel.confirmPreparedZipImport()
+            },
+            dismiss = WseDialogAction(stringResource(R.string.common_skip)) { viewModel.declinePreparedZipImport() },
             onDismissRequest = { viewModel.declinePreparedZipImport() }
         )
     }
 
     preparedZipStatus?.let { status ->
         WseDialog(
-            title = "Verifying PC archive…",
+            title = stringResource(R.string.dialog_verifying_zip_title),
             text = status,
-            confirm = WseDialogAction("Working…") {},
+            confirm = WseDialogAction(stringResource(R.string.common_working)) {},
             onDismissRequest = {}
         )
     }
@@ -298,46 +309,47 @@ fun LauncherApp(
     when (val dialog = activeDialog) {
         is LauncherDialogState.ScanError -> {
             WseDialog(
-                title = "Could not read this folder",
+                title = stringResource(R.string.dialog_scan_error_title),
                 text = dialog.reason,
-                confirm = WseDialogAction("Choose a different folder") {
+                confirm = WseDialogAction(stringResource(R.string.dialog_scan_error_confirm)) {
                     activeDialog = null
                     onChooseFolder()
                 },
-                dismiss = WseDialogAction("OK") { activeDialog = null },
+                dismiss = WseDialogAction(stringResource(R.string.common_ok)) { activeDialog = null },
                 onDismissRequest = { activeDialog = null }
             )
         }
         is LauncherDialogState.MissingFiles -> {
             val modName = dialog.module.displayName.ifBlank { dialog.module.folderName }
             val message = if (dialog.missingFiles.isEmpty()) {
-                "Required Warband files could not be verified."
+                stringResource(R.string.common_required_files_unverified)
             } else {
+                val header = stringResource(R.string.dialog_missing_files_header)
+                val footer = stringResource(R.string.dialog_missing_files_footer)
                 buildString {
-                    append("These Warband files were not found:\n")
+                    append(header).append('\n')
                     for (path in dialog.missingFiles) {
                         append("  - ").append(path).append('\n')
                     }
-                    append("\nChoose the folder that contains Modules/ and CommonRes/.")
+                    append('\n').append(footer)
                 }
             }
             WseDialog(
-                title = "Missing files ($modName)",
+                title = stringResource(R.string.dialog_missing_files_title, modName),
                 text = message,
-                confirm = WseDialogAction("Choose folder") {
+                confirm = WseDialogAction(stringResource(R.string.common_choose_folder)) {
                     activeDialog = null
                     onChooseFolder()
                 },
-                dismiss = WseDialogAction("OK") { activeDialog = null },
+                dismiss = WseDialogAction(stringResource(R.string.common_ok)) { activeDialog = null },
                 onDismissRequest = { activeDialog = null }
             )
         }
         is LauncherDialogState.WarbandFilesNotFound -> {
             WseDialog(
-                title = "Warband files not found",
-                text = "${dialog.reason}\n\nTap \"Choose folder\" and pick the Mount & Blade: " +
-                    "Warband folder itself (the one that contains Modules, Data and CommonRes).",
-                confirm = WseDialogAction(context.getString(android.R.string.ok)) {
+                title = stringResource(R.string.dialog_warband_not_found_title),
+                text = stringResource(R.string.dialog_warband_not_found_text, dialog.reason),
+                confirm = WseDialogAction(stringResource(R.string.common_ok)) {
                     activeDialog = null
                 },
                 onDismissRequest = { activeDialog = null }
@@ -407,7 +419,8 @@ fun LauncherAppContent(
     onStrictTsoChange: (Boolean) -> Unit = {},
     recordPgoProfile: Boolean = false,
     onRecordPgoProfileChange: (Boolean) -> Unit = {},
-    pgoProfileSummary: String = "None",
+    hasPgoProfile: Boolean = false,
+    pgoProfileSummary: String = "",
     onClearPgoProfile: () -> Unit = {},
     crashReportText: String? = null,
     onClearCrashReport: () -> Unit = {},
@@ -454,19 +467,18 @@ fun LauncherAppContent(
         customDriverSharedBuffers = customDriverSharedBuffers,
         strictTso = strictTso,
         recordPgoProfile = recordPgoProfile,
+        hasPgoProfile = hasPgoProfile,
         pgoProfileSummary = pgoProfileSummary,
         crashReportText = crashReportText,
         statusLog = statusLog
     )
 
     val navTabs = LauncherTab.entries
-    val navItems = remember(context, navTabs) {
-        navTabs.map { tab ->
-            WseNavItem(
-                label = tab.resolvedTitle(context),
-                icon = navIconFor(tab)
-            )
-        }
+    val navItems = navTabs.map { tab ->
+        WseNavItem(
+            label = stringResource(tab.labelRes),
+            icon = navIconFor(tab)
+        )
     }
     val selectedTabIndex = navTabs.indexOf(selectedTab).coerceAtLeast(0)
 

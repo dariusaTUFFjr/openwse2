@@ -7,6 +7,7 @@ import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import org.wse2.android.R
 import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.wseBackdrop
 import org.wse2.android.launcher.ui.WseCategoryStrip
@@ -95,11 +98,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class EditorScene(val label: String) {
-    BATTLE("Battle"),
-    CAMPAIGN_MAP("World Map"),
-    TRADE("Inventory"),
-    PARTY("Party")
+enum class EditorScene(@StringRes val labelRes: Int) {
+    BATTLE(R.string.controls_scene_battle),
+    CAMPAIGN_MAP(R.string.controls_scene_world_map),
+    TRADE(R.string.controls_scene_inventory),
+    PARTY(R.string.controls_scene_party)
 }
 
 data class EditableTouchButton(
@@ -160,8 +163,8 @@ object ControlsEditorCodec {
         )
     )
 
-    val BUILTIN_ICON_CHOICES: List<Pair<String, String>> =
-        TouchIconCatalog.ALL.map { it.key to it.label }
+    val BUILTIN_ICON_CHOICES: List<Pair<String, Int>> =
+        TouchIconCatalog.ALL.map { it.key to it.labelRes }
 
     val QUICK_COLOR_SWATCHES: List<String> = listOf(
         "#1A1C21", "#101826", "#211214", "#111F18", "#2B2114", "#281C33",
@@ -385,27 +388,38 @@ internal fun detectConnectedInputDevices(): ConnectedInputDevices {
     return ConnectedInputDevices(hasController = hasPad, hasKeyboard = hasKbd, hasMouse = hasMouse)
 }
 
-private enum class WheelPreviewMode(val label: String) {
-    OFF("Off"),
-    ORDERS("Orders"),
-    WEAPON("Weapon")
+private enum class WheelPreviewMode(@StringRes val labelRes: Int) {
+    OFF(R.string.controls_wheel_mode_off),
+    ORDERS(R.string.controls_wheel_mode_orders),
+    WEAPON(R.string.controls_wheel_mode_weapon)
 }
 
-private val ORDERS_WHEEL_ITEMS: List<Pair<String, String>> = listOf(
-    "sword" to "CHARGE",
-    "right" to "FOLLOW",
-    "shield" to "HOLD",
-    "mount" to "CAV",
-    "zoom" to "ARCH",
-    "formation" to "INF"
+private val ORDERS_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
+    "sword" to R.string.controls_wheel_charge,
+    "right" to R.string.controls_wheel_follow,
+    "shield" to R.string.controls_wheel_hold,
+    "mount" to R.string.controls_wheel_cav,
+    "zoom" to R.string.controls_wheel_arch,
+    "formation" to R.string.controls_wheel_inf
 )
 
-private val WEAPON_WHEEL_ITEMS: List<Pair<String, String>> = listOf(
-    "weapon_mode" to "MODE",
-    "kick" to "KICK",
-    "drop" to "DROP",
-    "next_shield" to "SHIELD"
+private val WEAPON_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
+    "weapon_mode" to R.string.controls_wheel_mode,
+    "kick" to R.string.controls_wheel_kick,
+    "drop" to R.string.controls_wheel_drop,
+    "next_shield" to R.string.controls_wheel_shield
 )
+
+@Composable
+private fun themePresetDisplayName(name: String): String = when (name) {
+    "Iron & Gold" -> stringResource(R.string.controls_theme_iron_gold)
+    "Midnight" -> stringResource(R.string.controls_theme_midnight)
+    "Crimson" -> stringResource(R.string.controls_theme_crimson)
+    "Emerald" -> stringResource(R.string.controls_theme_emerald)
+    "Minimal" -> stringResource(R.string.controls_theme_minimal)
+    "Custom" -> stringResource(R.string.controls_theme_custom)
+    else -> name
+}
 
 @Composable
 fun ControlsEditorScreen(
@@ -476,7 +490,7 @@ fun ControlsEditorScreen(
     }
 
     val sceneList = remember { EditorScene.entries }
-    val sceneTabs = remember(sceneList) { sceneList.map { WseCategoryTab(it.label) } }
+    val sceneTabs = sceneList.map { WseCategoryTab(stringResource(it.labelRes)) }
     val visibleInScene = remember(buttons, selectedScene, prefs.reduceMapButtonsToGestures, prefs.tradeCtrlMode) {
         buttons.filter { b ->
             if (b.scene != selectedScene) return@filter false
@@ -531,13 +545,13 @@ fun ControlsEditorScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             WseScreenHeader(
-                title = "Controls Editor",
+                title = stringResource(R.string.controls_editor_title),
                 trailing = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        WseTextButton(text = "Cancel", onClick = onClose)
-                        WseTextButton(text = "Reset", onClick = { showResetDialog = true })
+                        WseTextButton(text = stringResource(R.string.common_cancel), onClick = onClose)
+                        WseTextButton(text = stringResource(R.string.common_reset), onClick = { showResetDialog = true })
                         WsePrimaryButton(
-                            text = "Save",
+                            text = stringResource(R.string.common_save),
                             onClick = {
                                 persistAll()
                                 onClose()
@@ -548,7 +562,7 @@ fun ControlsEditorScreen(
             )
 
             WseStatusDot(
-                text = "Module: $moduleName · Drag buttons to move · Tap a button to customize",
+                text = stringResource(R.string.controls_editor_subtitle, moduleName),
                 tone = WseStatusTone.Ready
             )
 
@@ -614,28 +628,32 @@ fun ControlsEditorScreen(
             }
 
             // Core controls & gesture preferences
-            LauncherSectionHeader(title = "Buttons & gestures")
+            LauncherSectionHeader(title = stringResource(R.string.controls_section_buttons_gestures))
             LauncherGroupedCard {
                 SwitchListItem(
-                    headline = "Show button names",
-                    supporting = "Draws crisp small labels below every touch button",
+                    headline = stringResource(R.string.controls_show_button_names),
+                    supporting = stringResource(R.string.controls_show_button_names_supporting),
                     checked = prefs.showButtonLabels,
                     enabled = true,
                     onCheckedChange = { v -> prefs = prefs.copy(showButtonLabels = v) }
                 )
                 LauncherSectionDivider()
                 SwitchListItem(
-                    headline = "Use map gestures (fewer map buttons)",
-                    supporting = "Hides World Map camera buttons (use 2-finger rotate/pinch & double-tap right-click). Keeps all Battle buttons.",
+                    headline = stringResource(R.string.controls_map_gestures),
+                    supporting = stringResource(R.string.controls_map_gestures_supporting),
                     checked = prefs.reduceMapButtonsToGestures,
                     enabled = true,
                     onCheckedChange = { v -> prefs = prefs.copy(reduceMapButtonsToGestures = v) }
                 )
                 LauncherSectionDivider()
-                val ctrlOptions = listOf("Toggle button", "Hold button", "None (hold item)")
+                val ctrlOptions = listOf(
+                    stringResource(R.string.controls_inventory_ctrl_toggle),
+                    stringResource(R.string.controls_inventory_ctrl_hold),
+                    stringResource(R.string.controls_inventory_ctrl_none)
+                )
                 TileGridListItem(
-                    headline = "Inventory quick-transfer (Ctrl)",
-                    supporting = "Automatically moves items into or out of inventory (in None mode, press & hold an item)",
+                    headline = stringResource(R.string.controls_inventory_ctrl_title),
+                    supporting = stringResource(R.string.controls_inventory_ctrl_supporting),
                     options = ctrlOptions,
                     selectedIndex = prefs.tradeCtrlMode.coerceIn(0, 2),
                     columns = 3,
@@ -644,7 +662,7 @@ fun ControlsEditorScreen(
                 )
                 LauncherSectionDivider()
                 FloatSliderListItem(
-                    headline = "Touch opacity",
+                    headline = stringResource(R.string.controls_touch_opacity),
                     persistedValue = prefs.touchOpacity,
                     minValue = 0.20f,
                     maxValue = 1.0f,
@@ -655,7 +673,7 @@ fun ControlsEditorScreen(
                 )
                 LauncherSectionDivider()
                 FloatSliderListItem(
-                    headline = "Overall button size",
+                    headline = stringResource(R.string.controls_overall_button_size),
                     persistedValue = prefs.buttonScale,
                     minValue = 0.70f,
                     maxValue = 1.45f,
@@ -667,16 +685,19 @@ fun ControlsEditorScreen(
             }
 
             // Which keyboard the player types with when the game asks for text (names, saves).
-            LauncherSectionHeader(title = "Typing")
+            LauncherSectionHeader(title = stringResource(R.string.controls_section_typing))
             LauncherGroupedCard {
                 TileGridListItem(
-                    headline = "Typing keyboard",
+                    headline = stringResource(R.string.controls_typing_keyboard_title),
                     supporting = if (prefs.externalKeyboard) {
-                        "Type on your connected keyboard. The on-screen keyboard stays closed (the Keyboard button in the game menu still opens it)."
+                        stringResource(R.string.controls_typing_external_supporting)
                     } else {
-                        "The on-screen keyboard opens by itself when the game asks you to type."
+                        stringResource(R.string.controls_typing_phone_supporting)
                     },
-                    options = listOf("Phone keyboard", "External keyboard"),
+                    options = listOf(
+                        stringResource(R.string.controls_typing_option_phone),
+                        stringResource(R.string.controls_typing_option_external)
+                    ),
                     selectedIndex = if (prefs.externalKeyboard) 1 else 0,
                     columns = 2,
                     enabled = true,
@@ -685,14 +706,14 @@ fun ControlsEditorScreen(
             }
 
             // Theme presets + progressive custom colors for buttons & radial scroll wheels
-            LauncherSectionHeader(title = "Theme & colors")
+            LauncherSectionHeader(title = stringResource(R.string.controls_section_theme_colors))
             LauncherGroupedCard {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Button & radial wheel style",
+                        text = stringResource(R.string.controls_theme_style_title),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.onSurface
                     )
@@ -724,7 +745,7 @@ fun ControlsEditorScreen(
                                         .border(2.dp, ControlsEditorCodec.parseHexColor(preset.activeRim), CircleShape)
                                 )
                                 Text(
-                                    text = preset.name,
+                                    text = themePresetDisplayName(preset.name),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (selected) colors.primary else colors.onSurface
                                 )
@@ -735,8 +756,8 @@ fun ControlsEditorScreen(
             }
 
             ProgressiveDisclosureCard(
-                title = "Customize button & scroll-wheel colors",
-                subtitle = "Fine-tune fill, border, active highlight, icons & radial wheel"
+                title = stringResource(R.string.controls_customize_colors_title),
+                subtitle = stringResource(R.string.controls_customize_colors_subtitle)
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -772,15 +793,15 @@ fun ControlsEditorScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "Scroll wheel preview",
+                                    text = stringResource(R.string.controls_wheel_preview_title),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.onSurface
                                 )
                                 Text(
                                     text = if (wheelPreviewMode == WheelPreviewMode.OFF) {
-                                        "Choose Orders or Weapon to preview & tap wedges"
+                                        stringResource(R.string.controls_wheel_preview_idle)
                                     } else {
-                                        "Tap any wedge to preview active highlight & colors"
+                                        stringResource(R.string.controls_wheel_preview_active)
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
@@ -801,7 +822,7 @@ fun ControlsEditorScreen(
                                             .padding(horizontal = 9.dp, vertical = 5.dp)
                                     ) {
                                         Text(
-                                            text = mode.label,
+                                            text = stringResource(mode.labelRes),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (active) colors.primary else colors.onSurface
                                         )
@@ -819,42 +840,49 @@ fun ControlsEditorScreen(
                             )
                         }
                     }
-                    ColorSwatchPickerRow("Button fill", theme.fill) { theme = theme.copy(name = "Custom", fill = it) }
-                    ColorSwatchPickerRow("Button border", theme.rim) { theme = theme.copy(name = "Custom", rim = it) }
-                    ColorSwatchPickerRow("Active / pressed highlight", theme.activeRim) {
+                    ColorSwatchPickerRow(stringResource(R.string.controls_color_button_fill), theme.fill) {
+                        theme = theme.copy(name = "Custom", fill = it)
+                    }
+                    ColorSwatchPickerRow(stringResource(R.string.controls_color_button_border), theme.rim) {
+                        theme = theme.copy(name = "Custom", rim = it)
+                    }
+                    ColorSwatchPickerRow(stringResource(R.string.controls_color_active_highlight), theme.activeRim) {
                         theme = theme.copy(name = "Custom", activeRim = it, wheelRim = it)
                     }
-                    ColorSwatchPickerRow("Icon & name color", theme.icon) { theme = theme.copy(name = "Custom", icon = it) }
-                    ColorSwatchPickerRow("Scroll wheel background", theme.wheelFill) {
+                    ColorSwatchPickerRow(stringResource(R.string.controls_color_icon_name), theme.icon) {
+                        theme = theme.copy(name = "Custom", icon = it)
+                    }
+                    ColorSwatchPickerRow(stringResource(R.string.controls_color_wheel_bg), theme.wheelFill) {
                         theme = theme.copy(name = "Custom", wheelFill = it)
                     }
-                    ColorSwatchPickerRow("Scroll wheel active wedge", theme.wheelActive) {
+                    ColorSwatchPickerRow(stringResource(R.string.controls_color_wheel_active), theme.wheelActive) {
                         theme = theme.copy(name = "Custom", wheelActive = it)
                     }
                 }
             }
 
             // Native Controller & Keyboard/Mouse status & settings (progressive disclosure)
+            val hwSubtitle = buildList {
+                if (connectedDevices.hasController) add(stringResource(R.string.controls_hw_controller_connected))
+                if (connectedDevices.hasKeyboard) add(stringResource(R.string.controls_hw_keyboard_connected))
+                if (connectedDevices.hasMouse) add(stringResource(R.string.controls_hw_mouse_connected))
+            }.let { active ->
+                if (active.isEmpty()) stringResource(R.string.controls_hw_none_connected) else active.joinToString(" · ")
+            }
             ProgressiveDisclosureCard(
-                title = "Controller, keyboard & mouse",
-                subtitle = buildString {
-                    val active = mutableListOf<String>()
-                    if (connectedDevices.hasController) active.add("Controller connected")
-                    if (connectedDevices.hasKeyboard) active.add("Keyboard connected")
-                    if (connectedDevices.hasMouse) active.add("Mouse connected")
-                    append(if (active.isEmpty()) "Native gamepad, USB/BT keyboard & mouse ready" else active.joinToString(" · "))
-                }
+                title = stringResource(R.string.controls_hw_card_title),
+                subtitle = hwSubtitle
             ) {
                 SwitchListItem(
-                    headline = "Controller support",
-                    supporting = "Translates sticks, triggers & face buttons for Battle, World Map & Menus",
+                    headline = stringResource(R.string.controls_hw_controller_support),
+                    supporting = stringResource(R.string.controls_hw_controller_support_supporting),
                     checked = prefs.gamepadEnabled,
                     enabled = true,
                     onCheckedChange = { v -> prefs = prefs.copy(gamepadEnabled = v) }
                 )
                 LauncherSectionDivider()
                 FloatSliderListItem(
-                    headline = "Controller look & cursor speed",
+                    headline = stringResource(R.string.controls_hw_controller_speed),
                     persistedValue = prefs.gamepadSensitivity,
                     minValue = 0.25f,
                     maxValue = 2.5f,
@@ -865,7 +893,7 @@ fun ControlsEditorScreen(
                 )
                 LauncherSectionDivider()
                 FloatSliderListItem(
-                    headline = "Stick deadzone",
+                    headline = stringResource(R.string.controls_hw_stick_deadzone),
                     persistedValue = prefs.gamepadDeadzone,
                     minValue = 0.05f,
                     maxValue = 0.40f,
@@ -876,10 +904,7 @@ fun ControlsEditorScreen(
                 )
                 LauncherSectionDivider()
                 Text(
-                    text = "Controller: L-Stick move/cursor · R-Stick aim/map camera · RT Attack · LT Block · " +
-                        "LB Zoom/Fast-Travel · RB Next Weapon · A Jump/Click · X Use/Right-Click · B Kick/Esc · " +
-                        "Y Mode/Transfer · D-Pad Orders · Start Esc · Back Launcher Options.\n" +
-                        "Keyboard & Mouse: Full native mouse capture in battle, 5 mouse buttons, full keyboard (Shift+Esc or F11 opens Launcher Options).",
+                    text = stringResource(R.string.controls_hw_help_text),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(14.dp)
@@ -892,9 +917,9 @@ fun ControlsEditorScreen(
 
     if (showResetDialog) {
         WseDialog(
-            title = "Reset $moduleName controls?",
-            text = "Restores default button positions, names, icons, and Iron & Gold colors for $moduleName.",
-            confirm = WseDialogAction("Reset") {
+            title = stringResource(R.string.controls_reset_dialog_title, moduleName),
+            text = stringResource(R.string.controls_reset_dialog_text, moduleName),
+            confirm = WseDialogAction(stringResource(R.string.common_reset)) {
                 showResetDialog = false
                 buttons = ControlsEditorCodec.defaultButtons()
                 theme = TouchThemeSpec()
@@ -905,7 +930,7 @@ fun ControlsEditorScreen(
                 ModuleProfileStore.clearTouchLayout(filesDir, moduleName)
                 ModuleProfileStore.saveControlsPrefs(filesDir, moduleName, prefs)
             },
-            dismiss = WseDialogAction("Cancel") { showResetDialog = false },
+            dismiss = WseDialogAction(stringResource(R.string.common_cancel)) { showResetDialog = false },
             onDismissRequest = { showResetDialog = false }
         )
     }
@@ -1032,7 +1057,7 @@ private fun InteractiveRadialWheelPreview(
                         .height(11.dp)
                 ) {
                     Text(
-                        text = items[i].second,
+                        text = stringResource(items[i].second),
                         color = if (i == activeIdx) aic else ic,
                         fontSize = 8.sp,
                         lineHeight = 9.5.sp,
@@ -1055,7 +1080,11 @@ private fun InteractiveRadialWheelPreview(
                     .height(11.dp)
             ) {
                 Text(
-                    text = if (mode == WheelPreviewMode.ORDERS) "CANCEL" else "NEXT",
+                    text = if (mode == WheelPreviewMode.ORDERS) {
+                        stringResource(R.string.controls_wheel_cancel)
+                    } else {
+                        stringResource(R.string.controls_wheel_next)
+                    },
                     color = aic,
                     fontSize = 7.5.sp,
                     lineHeight = 9.sp,
@@ -1066,7 +1095,7 @@ private fun InteractiveRadialWheelPreview(
             }
         }
         Text(
-            text = "Selected wedge: ${items[activeIdx].second}",
+            text = stringResource(R.string.controls_wheel_selected, stringResource(items[activeIdx].second)),
             style = MaterialTheme.typography.labelSmall,
             color = aic
         )
@@ -1288,23 +1317,23 @@ private fun ButtonInspectorCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Edit button: ${button.label}",
+                    text = stringResource(R.string.controls_inspector_title, button.label),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.primary
                 )
-                WseTextButton(text = "Done", onClick = onClose)
+                WseTextButton(text = stringResource(R.string.common_done), onClick = onClose)
             }
 
             OutlinedTextField(
                 value = button.label,
                 onValueChange = { txt -> onUpdate(button.copy(label = txt.take(18))) },
-                label = { Text("Button name") },
+                label = { Text(stringResource(R.string.controls_inspector_button_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
             SwitchListItem(
-                headline = "Visible in game",
+                headline = stringResource(R.string.controls_inspector_visible),
                 checked = button.visible,
                 enabled = true,
                 onCheckedChange = { v -> onUpdate(button.copy(visible = v)) }
@@ -1314,7 +1343,7 @@ private fun ButtonInspectorCard(
                 ControlsEditorCodec.defaultButtons().firstOrNull { it.id == button.id }?.sizeShort ?: 0.10f
             }
             FloatSliderListItem(
-                headline = "Individual button size",
+                headline = stringResource(R.string.controls_inspector_size),
                 persistedValue = button.sizeShort,
                 minValue = 0.06f,
                 maxValue = 0.22f,
@@ -1331,13 +1360,13 @@ private fun ButtonInspectorCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Button icon (${TouchIconCatalog.ALL.size} built-in + custom)",
+                    text = stringResource(R.string.controls_inspector_icon_header, TouchIconCatalog.ALL.size),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurfaceVariant
                 )
                 if (button.icon != button.defaultIcon || button.customIcon) {
                     WseTextButton(
-                        text = "Default icon",
+                        text = stringResource(R.string.controls_inspector_default_icon),
                         onClick = { onUpdate(button.copy(icon = button.defaultIcon, customIcon = false)) }
                     )
                 }
@@ -1347,12 +1376,19 @@ private fun ButtonInspectorCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 WseSecondaryButton(
-                    text = if (button.customIcon && hasExternalImage) "Change image…" else "Pick external image…",
+                    text = if (button.customIcon && hasExternalImage) {
+                        stringResource(R.string.controls_inspector_change_image)
+                    } else {
+                        stringResource(R.string.controls_inspector_pick_image)
+                    },
                     onClick = onPickExternalImage,
                     modifier = Modifier.weight(1f)
                 )
                 if (button.customIcon || hasExternalImage) {
-                    WseTextButton(text = "Use built-in", onClick = onClearExternalImage)
+                    WseTextButton(
+                        text = stringResource(R.string.controls_inspector_use_builtin),
+                        onClick = onClearExternalImage
+                    )
                 }
             }
             var iconCategory by rememberSaveable(button.id) { mutableStateOf(TouchIconCategory.ALL) }
@@ -1371,7 +1407,7 @@ private fun ButtonInspectorCard(
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = cat.label,
+                            text = stringResource(cat.labelRes),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (sel) colors.primary else colors.onSurfaceVariant
                         )
@@ -1409,7 +1445,7 @@ private fun ButtonInspectorCard(
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = item.label,
+                            text = stringResource(item.labelRes),
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 9.sp,
                             color = if (active) colors.primary else colors.onSurface,
@@ -1429,30 +1465,34 @@ private fun ButtonInspectorCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Custom color for this button",
+                    text = stringResource(R.string.controls_inspector_custom_color),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurface
                 )
                 Text(
-                    text = if (showCustomColor) "Hide ▴" else "Customize ▾",
+                    text = if (showCustomColor) {
+                        stringResource(R.string.common_hide_chevron)
+                    } else {
+                        stringResource(R.string.common_customize_chevron)
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.accent
                 )
             }
             if (showCustomColor) {
                 ColorSwatchPickerRow(
-                    label = "Fill color",
+                    label = stringResource(R.string.controls_inspector_fill_color),
                     selectedHex = button.customFillHex ?: "#1A1C21",
                     onPick = { hex -> onUpdate(button.copy(customFillHex = hex, customRimHex = button.customRimHex ?: "#EBBD4D")) }
                 )
                 ColorSwatchPickerRow(
-                    label = "Border color",
+                    label = stringResource(R.string.controls_inspector_border_color),
                     selectedHex = button.customRimHex ?: "#EBBD4D",
                     onPick = { hex -> onUpdate(button.copy(customFillHex = button.customFillHex ?: "#1A1C21", customRimHex = hex)) }
                 )
                 if (button.customFillHex != null || button.customRimHex != null) {
                     WseTextButton(
-                        text = "Follow global theme",
+                        text = stringResource(R.string.controls_inspector_follow_theme),
                         onClick = { onUpdate(button.copy(customFillHex = null, customRimHex = null)) }
                     )
                 }

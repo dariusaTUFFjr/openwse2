@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -115,13 +116,21 @@ fun AdvancedScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            WseScreenHeader(title = "Advanced")
+            WseScreenHeader(title = stringResource(R.string.tab_advanced))
 
-            LauncherSectionHeader(title = "GPU Driver")
+            val driverOptionLabels = state.driverState.modeKeys.map { key ->
+                when (key) {
+                    "system" -> stringResource(R.string.driver_option_system)
+                    "turnip" -> stringResource(R.string.driver_option_turnip)
+                    "panvk" -> stringResource(R.string.driver_option_panvk)
+                    else -> key
+                }
+            }
+            LauncherSectionHeader(title = stringResource(R.string.advanced_section_gpu_driver))
             LauncherGroupedCard {
                 ExposedDropdownListItem(
-                    headline = "Vulkan driver",
-                    options = state.driverState.options,
+                    headline = stringResource(R.string.advanced_vulkan_driver),
+                    options = driverOptionLabels,
                     selectedIndex = state.driverState.selectedIndex,
                     enabled = true,
                     onSelected = onSelectDriver,
@@ -130,11 +139,11 @@ fun AdvancedScreen(
                 LauncherSectionDivider()
 
                 WseListRow(
-                    title = "Import driver package",
-                    supporting = "Load a custom Adrenotools .zip package",
+                    title = stringResource(R.string.advanced_import_driver_title),
+                    supporting = stringResource(R.string.advanced_import_driver_supporting),
                     trailing = {
                         Text(
-                            text = "Import",
+                            text = stringResource(R.string.common_import),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.primary
                         )
@@ -144,8 +153,8 @@ fun AdvancedScreen(
                 )
 
                 WseListRow(
-                    title = "Probe Vulkan driver",
-                    supporting = "Inspect physical devices and extensions",
+                    title = stringResource(R.string.advanced_probe_vulkan_title),
+                    supporting = stringResource(R.string.advanced_probe_vulkan_supporting),
                     trailing = {
                         if (state.driverState.isProbeInProgress) {
                             CircularProgressIndicator(
@@ -155,7 +164,7 @@ fun AdvancedScreen(
                             )
                         } else {
                             Text(
-                                text = "Probe",
+                                text = stringResource(R.string.advanced_probe_action),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.primary
                             )
@@ -168,16 +177,16 @@ fun AdvancedScreen(
             }
 
             LauncherSectionHeader(
-                title = "Saves & Storage",
-                badge = if (totalMb > 0L) "$totalMb MB" else null
+                title = stringResource(R.string.advanced_section_saves_storage),
+                badge = if (totalMb > 0L) stringResource(R.string.common_size_mb, totalMb) else null
             )
             LauncherGroupedCard {
                 WseListRow(
-                    title = "Manage saved games",
-                    supporting = "Inspect, import/export .sav files, restore backups, and configure auto-sync mirror.",
+                    title = stringResource(R.string.advanced_manage_saves_title),
+                    supporting = stringResource(R.string.advanced_manage_saves_supporting),
                     trailing = {
                         Text(
-                            text = "Open",
+                            text = stringResource(R.string.common_open),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.primary
                         )
@@ -186,11 +195,11 @@ fun AdvancedScreen(
                     onClick = onOpenSaveManager
                 )
                 WseListRow(
-                    title = "Translated game code",
-                    supporting = "$soMb MB of prepared arm64 code batches. Freeing this requires translating again or re-importing a PC zip.",
+                    title = stringResource(R.string.advanced_translated_code_title),
+                    supporting = stringResource(R.string.advanced_translated_code_supporting, soMb),
                     trailing = {
                         Text(
-                            text = "Free up",
+                            text = stringResource(R.string.common_free_up),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (clearCacheEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f)
                         )
@@ -200,11 +209,11 @@ fun AdvancedScreen(
                     onClick = { confirmClear = ConfirmClear.TRANSLATED_CODE }
                 )
                 WseListRow(
-                    title = "Converted textures",
-                    supporting = "$texCacheMb MB. Textures converted for your phone's graphics chip. Cleared files are converted again on the next load.",
+                    title = stringResource(R.string.advanced_converted_textures_title),
+                    supporting = stringResource(R.string.advanced_converted_textures_supporting, texCacheMb),
                     trailing = {
                         Text(
-                            text = "Free up",
+                            text = stringResource(R.string.common_free_up),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (clearCacheEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f)
                         )
@@ -214,11 +223,11 @@ fun AdvancedScreen(
                     onClick = onClearTextureCache
                 )
                 WseListRow(
-                    title = "Vulkan shader cache",
-                    supporting = "$shaderMb MB of compiled graphics shaders. Rebuilds automatically if cleared.",
+                    title = stringResource(R.string.advanced_shader_cache_title),
+                    supporting = stringResource(R.string.advanced_shader_cache_supporting, shaderMb),
                     trailing = {
                         Text(
-                            text = "Free up",
+                            text = stringResource(R.string.common_free_up),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (clearCacheEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f)
                         )
@@ -228,11 +237,11 @@ fun AdvancedScreen(
                     onClick = onClearShaderCache
                 )
                 WseListRow(
-                    title = "Copied game files",
-                    supporting = "$cacheMb MB kept in the app so the game loads faster. Free this space if you need it; the game copies files again as it reads them.",
+                    title = stringResource(R.string.advanced_copied_files_title),
+                    supporting = stringResource(R.string.advanced_copied_files_supporting, cacheMb),
                     trailing = {
                         Text(
-                            text = "Free up",
+                            text = stringResource(R.string.common_free_up),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (clearCacheEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f)
                         )
@@ -242,11 +251,11 @@ fun AdvancedScreen(
                     onClick = onClearInstallCache
                 )
                 WseListRow(
-                    title = "Savegame rolling backups",
-                    supporting = "$backupsMb MB of automatic .bak1-.bak3 save backups. Live saves are untouched.",
+                    title = stringResource(R.string.advanced_save_backups_title),
+                    supporting = stringResource(R.string.advanced_save_backups_supporting, backupsMb),
                     trailing = {
                         Text(
-                            text = "Free up",
+                            text = stringResource(R.string.common_free_up),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (clearCacheEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f)
                         )
@@ -257,11 +266,11 @@ fun AdvancedScreen(
                 )
             }
 
-            LauncherSectionHeader(title = "Runtime")
+            LauncherSectionHeader(title = stringResource(R.string.advanced_section_runtime))
             LauncherGroupedCard {
                 SwitchListItem(
-                    headline = "Show FPS overlay",
-                    supporting = "Shows the frame-rate pill at the top of the screen while playing",
+                    headline = stringResource(R.string.advanced_show_fps_title),
+                    supporting = stringResource(R.string.advanced_show_fps_supporting),
                     checked = state.showFpsOverlay,
                     enabled = true,
                     onCheckedChange = onShowFpsOverlayChange
@@ -269,14 +278,15 @@ fun AdvancedScreen(
             }
 
             state.crashReportText?.let { crashText ->
-                LauncherSectionHeader(title = "Diagnostics")
+                LauncherSectionHeader(title = stringResource(R.string.advanced_section_diagnostics))
                 LauncherGroupedCard {
                     WseListRow(
-                        title = "Last crash report",
-                        supporting = crashText.lineSequence().firstOrNull { it.isNotBlank() } ?: "Crash report available",
+                        title = stringResource(R.string.advanced_last_crash_report),
+                        supporting = crashText.lineSequence().firstOrNull { it.isNotBlank() }
+                            ?: stringResource(R.string.advanced_crash_report_available),
                         trailing = {
                             Text(
-                                text = "View",
+                                text = stringResource(R.string.common_view),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.primary
                             )
@@ -285,12 +295,12 @@ fun AdvancedScreen(
                         onClick = { showCrashReportDialog = true }
                     )
                     WseListRow(
-                        title = "Clear crash report",
-                        supporting = "Removes the saved crash_report.txt diagnostic log.",
+                        title = stringResource(R.string.advanced_clear_crash_report_title),
+                        supporting = stringResource(R.string.advanced_clear_crash_report_supporting),
                         enabled = !r4State.running,
                         trailing = {
                             Text(
-                                text = "Clear",
+                                text = stringResource(R.string.common_clear),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.primary
                             )
@@ -312,7 +322,9 @@ fun AdvancedScreen(
                     val saved = text != null && runner.saveReport(uri, text)
                     Toast.makeText(
                         saveContext,
-                        if (saved) "Report saved." else "There is no report to save yet.",
+                        saveContext.getString(
+                            if (saved) R.string.advanced_toast_report_saved else R.string.advanced_toast_no_report
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -329,38 +341,47 @@ fun AdvancedScreen(
                     val saved = text != null && runnerForPrev.saveReport(uri, text)
                     Toast.makeText(
                         saveContext,
-                        if (saved) "Previous report saved." else "There is no previous report to save.",
+                        saveContext.getString(
+                            if (saved) R.string.advanced_toast_prev_report_saved else R.string.advanced_toast_no_prev_report
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
             }
-            LauncherSectionHeader(title = "Reports")
+            LauncherSectionHeader(title = stringResource(R.string.advanced_section_reports))
             LauncherGroupedCard {
                 WseListRow(
-                    title = "Save the game test report",
-                    supporting = "Saves what the game test has written so far as a text file, even " +
-                        "while it is running.",
+                    title = stringResource(R.string.advanced_save_report_title),
+                    supporting = stringResource(R.string.advanced_save_report_supporting),
                     showDivider = hasPrevCrashReport,
                     onClick = { saveReport.launch("wse2-game-test-report.txt") }
                 )
                 if (hasPrevCrashReport) {
                     WseListRow(
-                        title = "Save the previous report",
-                        supporting = "Saves the report from the run before this one as a text file.",
+                        title = stringResource(R.string.advanced_save_prev_report_title),
+                        supporting = stringResource(R.string.advanced_save_prev_report_supporting),
                         showDivider = false,
                         onClick = { savePrevReport.launch("wse2-previous-report.txt") }
                     )
                 }
             }
 
-            LauncherSectionHeader(title = "Developer tools")
+            LauncherSectionHeader(title = stringResource(R.string.advanced_section_dev_tools))
             LauncherGroupedCard {
                 WseListRow(
-                    title = if (devToolsVisible) "Hide developer tools" else "Show developer tools",
-                    supporting = "Bring-up tests, SAF info, custom driver flags, TSO/PGO, and status log",
+                    title = if (devToolsVisible) {
+                        stringResource(R.string.advanced_hide_dev_tools)
+                    } else {
+                        stringResource(R.string.advanced_show_dev_tools)
+                    },
+                    supporting = stringResource(R.string.advanced_dev_tools_supporting),
                     trailing = {
                         Text(
-                            text = if (devToolsVisible) "Hide" else "Show",
+                            text = if (devToolsVisible) {
+                                stringResource(R.string.common_hide)
+                            } else {
+                                stringResource(R.string.common_show)
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.primary
                         )
@@ -371,19 +392,19 @@ fun AdvancedScreen(
 
                 if (devToolsVisible) {
                     WseListRow(
-                        title = "Tree URI",
-                        supporting = treeUri?.toString() ?: "No Warband folder selected."
+                        title = stringResource(R.string.advanced_tree_uri),
+                        supporting = treeUri?.toString() ?: stringResource(R.string.advanced_no_folder_period)
                     )
                     WseListRow(
-                        title = "SAF tree index",
+                        title = stringResource(R.string.advanced_saf_tree_index),
                         supporting = state.scanState.indexStatsText
                     )
                     WseListRow(
-                        title = "Verify scripts.txt",
-                        supporting = "Checks module script mapping via SafVfs",
+                        title = stringResource(R.string.advanced_verify_scripts_title),
+                        supporting = stringResource(R.string.advanced_verify_scripts_supporting),
                         trailing = {
                             Text(
-                                text = "Run",
+                                text = stringResource(R.string.common_run),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (verifyEnabled) {
                                     colors.primary
@@ -397,27 +418,27 @@ fun AdvancedScreen(
                         onClick = onVerifyScripts
                     )
                     SwitchListItem(
-                        headline = "Allow mock ICD fallback",
-                        supporting = "Testing only",
+                        headline = stringResource(R.string.advanced_mock_icd_title),
+                        supporting = stringResource(R.string.advanced_mock_icd_supporting),
                         checked = state.driverState.allowMockFallback,
                         enabled = true,
                         onCheckedChange = onAllowMockFallbackChange
                     )
                     LauncherSectionDivider()
                     SwitchListItem(
-                        headline = "Custom driver zero-copy buffers",
-                        supporting = "Faster frames for custom drivers. Until you change it: on for Turnip, off for PanVK",
+                        headline = stringResource(R.string.advanced_zero_copy_title),
+                        supporting = stringResource(R.string.advanced_zero_copy_supporting),
                         checked = state.customDriverSharedBuffers,
                         enabled = true,
                         onCheckedChange = onCustomDriverSharedBuffersChange
                     )
                     LauncherSectionDivider()
                     WseListRow(
-                        title = "SDL3 self-test",
-                        supporting = "Launch native surface and input check",
+                        title = stringResource(R.string.advanced_sdl_selftest_title),
+                        supporting = stringResource(R.string.advanced_sdl_selftest_supporting),
                         trailing = {
                             Text(
-                                text = "Launch",
+                                text = stringResource(R.string.common_launch),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.primary
                             )
@@ -426,12 +447,11 @@ fun AdvancedScreen(
                         onClick = onLaunchSelfTest
                     )
                     WseListRow(
-                        title = "Phone check",
+                        title = stringResource(R.string.advanced_phone_check_title),
                         supporting = if (r0State.running) {
-                            "Checking. This can take a few minutes."
+                            stringResource(R.string.advanced_phone_check_running)
                         } else {
-                            "Checks that this phone can run game code translated from your " +
-                                "mb_warband_wse2_x64.exe. Takes a few minutes."
+                            stringResource(R.string.advanced_phone_check_idle)
                         },
                         trailing = if (r0State.running) {
                             {
@@ -449,15 +469,14 @@ fun AdvancedScreen(
                         onClick = onRunR0Spikes
                     )
                     WseListRow(
-                        title = "Game test",
+                        title = stringResource(R.string.advanced_game_test_title),
                         supporting = if (r4State.running) {
-                            r4State.status.ifEmpty { "Working…" } +
-                                "\nYou can leave the app; it keeps working in the background. To stop it, " +
-                                "use the notification."
+                            stringResource(
+                                R.string.advanced_game_test_running,
+                                r4State.status.ifEmpty { stringResource(R.string.common_working) }
+                            )
                         } else {
-                            "Prepares the game for your phone (needed only once; it takes a few hours " +
-                                "and progress is saved), then starts Native briefly to check that it " +
-                                "works. Nothing is shown on screen yet."
+                            stringResource(R.string.advanced_game_test_idle)
                         },
                         trailing = if (r4State.running) {
                             {
@@ -475,16 +494,15 @@ fun AdvancedScreen(
                         onClick = onRunR4Startup
                     )
                     val liveVulkanEnabled = !r4State.running && !r0State.running && treeUri != null
-                    val activeDriverLabel = state.driverState.options.getOrElse(state.driverState.selectedIndex) {
+                    val activeDriverLabel = driverOptionLabels.getOrElse(state.driverState.selectedIndex) {
                         "Vulkan"
                     }
                     WseListRow(
-                        title = "Play on screen (test)",
-                        supporting = "Starts the game on screen with $activeDriverLabel, using the game files " +
-                            "already prepared. Saves a report with the frame rate when you exit.",
+                        title = stringResource(R.string.advanced_play_on_screen_title),
+                        supporting = stringResource(R.string.advanced_play_on_screen_supporting, activeDriverLabel),
                         trailing = {
                             Text(
-                                text = "Launch",
+                                text = stringResource(R.string.common_launch),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (liveVulkanEnabled) {
                                     colors.primary
@@ -498,38 +516,37 @@ fun AdvancedScreen(
                         onClick = onLaunchRecompVulkan
                     )
                     SwitchListItem(
-                        headline = "Work from a copy of the game folder",
-                        supporting = "Copies the game folder (without other modules) into the app " +
-                            "first. Needs that much free space; turning this off deletes the copy.",
+                        headline = stringResource(R.string.advanced_work_from_copy_title),
+                        supporting = stringResource(R.string.advanced_work_from_copy_supporting),
                         checked = r4State.useCopy,
                         enabled = !r4State.running,
                         onCheckedChange = onR4UseCopyChange
                     )
                     LauncherSectionDivider()
                     SwitchListItem(
-                        headline = "Strict memory ordering (TSO)",
-                        supporting = "Slower safe fallback for mods with lock-free thread races (re-translates on change).",
+                        headline = stringResource(R.string.advanced_strict_tso_title),
+                        supporting = stringResource(R.string.advanced_strict_tso_supporting),
                         checked = state.strictTso,
                         enabled = !r4State.running,
                         onCheckedChange = onStrictTsoChange
                     )
                     LauncherSectionDivider()
+                    val pgoSummaryDisplay = state.pgoProfileSummary.ifBlank { stringResource(R.string.common_none) }
                     SwitchListItem(
-                        headline = "Record performance profile (PGO)",
-                        supporting = "Samples the game during battles, scenes and on the world map " +
-                            "(${state.pgoProfileSummary}), so the PC can speed those parts up.",
+                        headline = stringResource(R.string.advanced_record_pgo_title),
+                        supporting = stringResource(R.string.advanced_record_pgo_supporting, pgoSummaryDisplay),
                         checked = state.recordPgoProfile,
                         enabled = !r4State.running,
                         onCheckedChange = onRecordPgoProfileChange
                     )
-                    if (state.pgoProfileSummary != "None") {
+                    if (state.hasPgoProfile) {
                         LauncherSectionDivider()
                         WseListRow(
-                            title = "Clear performance profile",
-                            supporting = state.pgoProfileSummary,
+                            title = stringResource(R.string.advanced_clear_pgo_title),
+                            supporting = pgoSummaryDisplay,
                             trailing = {
                                 Text(
-                                    text = "Clear",
+                                    text = stringResource(R.string.common_clear),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.primary
                                 )
@@ -546,15 +563,16 @@ fun AdvancedScreen(
                                 val saved = text != null && runnerForPrev.saveReport(uri, text)
                                 Toast.makeText(
                                     saveContext,
-                                    if (saved) "Profile saved." else "There is no profile to save yet.",
+                                    saveContext.getString(
+                                        if (saved) R.string.advanced_toast_profile_saved else R.string.advanced_toast_no_profile
+                                    ),
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
                         }
                         WseListRow(
-                            title = "Save performance profile",
-                            supporting = "Saves wse_pgo.txt. Put it in Downloads on the PC before " +
-                                "preparing the game for the phone.",
+                            title = stringResource(R.string.advanced_save_pgo_title),
+                            supporting = stringResource(R.string.advanced_save_pgo_supporting),
                             showDivider = true,
                             enabled = !r4State.running,
                             onClick = { saveProfile.launch("wse_pgo.txt") }
@@ -562,7 +580,7 @@ fun AdvancedScreen(
                     }
                     LauncherSectionDivider()
                     Text(
-                        text = state.statusLog,
+                        text = state.statusLog.ifBlank { stringResource(R.string.common_ready_period) },
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = FontFamily.Monospace
                         ),
@@ -574,11 +592,11 @@ fun AdvancedScreen(
                 }
             }
 
-            LauncherSectionHeader(title = "About")
+            LauncherSectionHeader(title = stringResource(R.string.advanced_section_about))
             LauncherGroupedCard {
                 WseListRow(
-                    title = "Licences",
-                    supporting = "SIL Open Font License 1.1 (Cinzel, Manrope)",
+                    title = stringResource(R.string.advanced_licences_title),
+                    supporting = stringResource(R.string.advanced_licences_supporting),
                     showDivider = false,
                     onClick = { showLicencesDialog = true }
                 )
@@ -589,21 +607,25 @@ fun AdvancedScreen(
     r0State.report?.let { report ->
         val context = LocalContext.current
         WseDialog(
-            title = "Phone check",
+            title = stringResource(R.string.advanced_phone_check_title),
             text = report,
-            confirm = WseDialogAction("Copy") {
+            confirm = WseDialogAction(stringResource(R.string.common_copy)) {
                 val clipboard =
                     context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("WSE2 phone check", report))
+                clipboard?.setPrimaryClip(
+                    ClipData.newPlainText(context.getString(R.string.advanced_share_phone_check_subject), report)
+                )
                 onDismissR0Report()
             },
-            dismiss = WseDialogAction("Share") {
+            dismiss = WseDialogAction(stringResource(R.string.common_share)) {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "WSE2 phone check")
+                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.advanced_share_phone_check_subject))
                     putExtra(Intent.EXTRA_TEXT, report)
                 }
-                context.startActivity(Intent.createChooser(send, "Share the phone check report"))
+                context.startActivity(
+                    Intent.createChooser(send, context.getString(R.string.advanced_share_phone_check_chooser))
+                )
                 onDismissR0Report()
             },
             onDismissRequest = onDismissR0Report
@@ -613,21 +635,25 @@ fun AdvancedScreen(
     r4State.report?.let { report ->
         val context = LocalContext.current
         WseDialog(
-            title = "Game test",
+            title = stringResource(R.string.advanced_game_test_title),
             text = report,
-            confirm = WseDialogAction("Copy") {
+            confirm = WseDialogAction(stringResource(R.string.common_copy)) {
                 val clipboard =
                     context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("WSE2 game test", report))
+                clipboard?.setPrimaryClip(
+                    ClipData.newPlainText(context.getString(R.string.advanced_share_game_test_subject), report)
+                )
                 onDismissR4Report()
             },
-            dismiss = WseDialogAction("Share") {
+            dismiss = WseDialogAction(stringResource(R.string.common_share)) {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "WSE2 game test")
+                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.advanced_share_game_test_subject))
                     putExtra(Intent.EXTRA_TEXT, report)
                 }
-                context.startActivity(Intent.createChooser(send, "Share the game test report"))
+                context.startActivity(
+                    Intent.createChooser(send, context.getString(R.string.advanced_share_game_test_chooser))
+                )
                 onDismissR4Report()
             },
             onDismissRequest = onDismissR4Report
@@ -637,9 +663,9 @@ fun AdvancedScreen(
     if (showLicencesDialog) {
         val licenceText = rememberFontLicencesText()
         WseDialog(
-            title = "Licences",
+            title = stringResource(R.string.advanced_licences_title),
             text = licenceText,
-            confirm = WseDialogAction("Close") { showLicencesDialog = false },
+            confirm = WseDialogAction(stringResource(R.string.common_close)) { showLicencesDialog = false },
             onDismissRequest = { showLicencesDialog = false }
         )
     }
@@ -647,41 +673,44 @@ fun AdvancedScreen(
     if (showCrashReportDialog && state.crashReportText != null) {
         val context = LocalContext.current
         WseDialog(
-            title = "Last crash report",
+            title = stringResource(R.string.advanced_last_crash_report),
             text = state.crashReportText,
-            confirm = WseDialogAction("Copy") {
+            confirm = WseDialogAction(stringResource(R.string.common_copy)) {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("WSE2 crash report", state.crashReportText))
-                Toast.makeText(context, "Crash report copied.", Toast.LENGTH_SHORT).show()
+                cm.setPrimaryClip(
+                    ClipData.newPlainText(context.getString(R.string.advanced_crash_clip_label), state.crashReportText)
+                )
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.advanced_toast_crash_copied),
+                    Toast.LENGTH_SHORT
+                ).show()
                 showCrashReportDialog = false
             },
-            dismiss = WseDialogAction("Close") { showCrashReportDialog = false },
+            dismiss = WseDialogAction(stringResource(R.string.common_close)) { showCrashReportDialog = false },
             onDismissRequest = { showCrashReportDialog = false }
         )
     }
 
     when (confirmClear) {
         ConfirmClear.TRANSLATED_CODE -> WseDialog(
-            title = "Free up translated game code?",
-            text = "The game's code was translated for your phone, which can take a long time. " +
-                "If you free this space, it is translated again the next time you play " +
-                "(or imported again from a zip prepared on your PC).",
-            confirm = WseDialogAction("Free up") {
+            title = stringResource(R.string.advanced_confirm_free_code_title),
+            text = stringResource(R.string.advanced_confirm_free_code_text),
+            confirm = WseDialogAction(stringResource(R.string.common_free_up)) {
                 confirmClear = null
                 onClearSoCache()
             },
-            dismiss = WseDialogAction("Keep") { confirmClear = null },
+            dismiss = WseDialogAction(stringResource(R.string.common_keep)) { confirmClear = null },
             onDismissRequest = { confirmClear = null }
         )
         ConfirmClear.SAVE_BACKUPS -> WseDialog(
-            title = "Delete all save backups?",
-            text = "This permanently deletes the older copies of every save, including saves you " +
-                "deleted in the Save Manager. Your current saves stay.",
-            confirm = WseDialogAction("Delete backups") {
+            title = stringResource(R.string.advanced_confirm_delete_backups_title),
+            text = stringResource(R.string.advanced_confirm_delete_backups_text),
+            confirm = WseDialogAction(stringResource(R.string.advanced_confirm_delete_backups_button)) {
                 confirmClear = null
                 onClearSaveBackups()
             },
-            dismiss = WseDialogAction("Keep") { confirmClear = null },
+            dismiss = WseDialogAction(stringResource(R.string.common_keep)) { confirmClear = null },
             onDismissRequest = { confirmClear = null }
         )
         null -> Unit

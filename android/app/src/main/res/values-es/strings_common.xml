@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_language_system">Predeterminado del sistema</string>
+    <string name="settings_app_language_title">Idioma de la app</string>
+    <string name="settings_app_language_supporting">Idioma del lanzador y de los menús del juego</string>
+
+    <string name="common_ok">Aceptar</string>
+    <string name="common_cancel">Cancelar</string>
+    <string name="common_close">Cerrar</string>
+    <string name="common_done">Listo</string>
+    <string name="common_save">Guardar</string>
+    <string name="common_reset">Restablecer</string>
+    <string name="common_delete">Eliminar</string>
+    <string name="common_keep">Conservar</string>
+    <string name="common_skip">Omitir</string>
+    <string name="common_stop">Detener</string>
+    <string name="common_change">Cambiar</string>
+    <string name="common_rescan">Reescanear</string>
+    <string name="common_open">Abrir</string>
+    <string name="common_view">Ver</string>
+    <string name="common_clear">Borrar</string>
+    <string name="common_copy">Copiar</string>
+    <string name="common_share">Compartir</string>
+    <string name="common_run">Ejecutar</string>
+    <string name="common_launch">Iniciar</string>
+    <string name="common_import">Importar</string>
+    <string name="common_export">Exportar</string>
+    <string name="common_free_up">Liberar</string>
+    <string name="common_hide">Ocultar</string>
+    <string name="common_show">Mostrar</string>
+    <string name="common_hide_chevron">Ocultar ▴</string>
+    <string name="common_show_chevron">Mostrar ▾</string>
+    <string name="common_customize_chevron">Personalizar ▾</string>
+    <string name="common_ready">Listo</string>
+    <string name="common_ready_period">Listo.</string>
+    <string name="common_checking">Comprobando…</string>
+    <string name="common_working">Trabajando…</string>
+    <string name="common_none">Ninguno</string>
+    <string name="common_selected">Seleccionado</string>
+    <string name="common_choose_folder">Elegir carpeta</string>
+    <string name="common_play">Jugar</string>
+    <string name="common_folder_generic">carpeta</string>
+    <string name="common_this_folder">esta carpeta</string>
+    <string name="common_warband_folder">carpeta de Warband</string>
+    <string name="common_size_mb">%1$d MB</string>
+    <string name="common_fps_upper_value">%1$d FPS</string>
+    <string name="common_missing_file_one">Falta 1 archivo</string>
+    <string name="common_missing_files_many">Faltan %1$d archivos</string>
+    <string name="common_missing_files_generic">Faltan archivos</string>
+    <string name="common_required_files_unverified">No se pudieron verificar los archivos requeridos de Warband.</string>
+</resources>

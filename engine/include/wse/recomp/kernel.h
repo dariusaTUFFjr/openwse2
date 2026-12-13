@@ -328,6 +328,27 @@ public:
         std::uint32_t res = 0;
         return try_acquire(*o, tid_of(s), res);
     }
+    // ReleaseSemaphore(h, n, NULL) from host code (the 1.1.5.8 endBatch replacement); the caller's
+    // registers, rsp and rip are kept (release_semaphore ends in a Win64 return, which pops one),
+    // the guest last-error is set on failure as the API does.
+    void release_semaphore_now(CpuState& s, std::uint64_t h, std::int32_t n) {
+        const std::uint64_t rax = s.gpr[0];
+        const std::uint64_t rcx = s.gpr[1];
+        const std::uint64_t rdx = s.gpr[2];
+        const std::uint64_t rsp = s.gpr[4];
+        const std::uint64_t r8 = s.gpr[8];
+        const std::uint64_t rip = s.rip;
+        s.gpr[1] = h;
+        s.gpr[2] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(n));
+        s.gpr[8] = 0;
+        release_semaphore(s);
+        s.gpr[0] = rax;
+        s.gpr[1] = rcx;
+        s.gpr[2] = rdx;
+        s.gpr[4] = rsp;
+        s.gpr[8] = r8;
+        s.rip = rip;
+    }
     // A thread started by CreateThread (`threads.h`): found by id from now on.
     void register_thread(const std::shared_ptr<Object>& o) {
         std::lock_guard<std::mutex> lock(m_);

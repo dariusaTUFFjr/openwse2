@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_language_system">Systemstandard</string>
+    <string name="settings_app_language_title">App-Sprache</string>
+    <string name="settings_app_language_supporting">Sprache für den Launcher und die In-Game-Menüs</string>
+
+    <string name="common_ok">OK</string>
+    <string name="common_cancel">Abbrechen</string>
+    <string name="common_close">Schließen</string>
+    <string name="common_done">Fertig</string>
+    <string name="common_save">Speichern</string>
+    <string name="common_reset">Zurücksetzen</string>
+    <string name="common_delete">Löschen</string>
+    <string name="common_keep">Behalten</string>
+    <string name="common_skip">Überspringen</string>
+    <string name="common_stop">Stopp</string>
+    <string name="common_change">Ändern</string>
+    <string name="common_rescan">Neu scannen</string>
+    <string name="common_open">Öffnen</string>
+    <string name="common_view">Ansehen</string>
+    <string name="common_clear">Leeren</string>
+    <string name="common_copy">Kopieren</string>
+    <string name="common_share">Teilen</string>
+    <string name="common_run">Starten</string>
+    <string name="common_launch">Starten</string>
+    <string name="common_import">Importieren</string>
+    <string name="common_export">Exportieren</string>
+    <string name="common_free_up">Freigeben</string>
+    <string name="common_hide">Ausblenden</string>
+    <string name="common_show">Anzeigen</string>
+    <string name="common_hide_chevron">Ausblenden ▴</string>
+    <string name="common_show_chevron">Anzeigen ▾</string>
+    <string name="common_customize_chevron">Anpassen ▾</string>
+    <string name="common_ready">Bereit</string>
+    <string name="common_ready_period">Bereit.</string>
+    <string name="common_checking">Wird geprüft…</string>
+    <string name="common_working">Läuft…</string>
+    <string name="common_none">Keine</string>
+    <string name="common_selected">Ausgewählt</string>
+    <string name="common_choose_folder">Ordner wählen</string>
+    <string name="common_play">Spielen</string>
+    <string name="common_folder_generic">Ordner</string>
+    <string name="common_this_folder">diesem Ordner</string>
+    <string name="common_warband_folder">Warband-Ordner</string>
+    <string name="common_size_mb">%1$d MB</string>
+    <string name="common_fps_upper_value">%1$d FPS</string>
+    <string name="common_missing_file_one">1 Datei fehlt</string>
+    <string name="common_missing_files_many">%1$d Dateien fehlen</string>
+    <string name="common_missing_files_generic">Dateien fehlen</string>
+    <string name="common_required_files_unverified">Erforderliche Warband-Dateien konnten nicht geprüft werden.</string>
+</resources>

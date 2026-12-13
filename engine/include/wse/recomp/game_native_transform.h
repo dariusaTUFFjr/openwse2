@@ -33,6 +33,7 @@
 #include <initializer_list>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
 
 #pragma STDC FP_CONTRACT OFF
@@ -263,11 +264,11 @@ inline void transform_to_parent_fn(CpuState* s) {
     win64_return(*s, s->gpr[2]);
 }
 inline void transform_rotation_to_parent_fn(CpuState* s) {
-    transform_rotation_to_parent(s, s->gpr[2], s->gpr[1], s->gpr[8], s->gpr[4], kRglVector4ZeroVa);
+    transform_rotation_to_parent(s, s->gpr[2], s->gpr[1], s->gpr[8], s->gpr[4], game_build::current().vec4_zero);
     win64_return(*s, s->gpr[2]);
 }
 inline void get_skinning_transform_fn(CpuState* s) {
-    win64_return(*s, get_skinning_transform(s, s->gpr[1], s->gpr[4], kRglVector4ZeroVa));
+    win64_return(*s, get_skinning_transform(s, s->gpr[1], s->gpr[4], game_build::current().vec4_zero));
 }
 
 }  // namespace wse::recomp::game_native

@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_category_performance">Rendimiento</string>
+    <string name="settings_category_graphics">Gráficos</string>
+    <string name="settings_category_battle">Batalla</string>
+    <string name="settings_category_gameplay">Jugabilidad</string>
+    <string name="settings_category_audio_input">Audio y controles</string>
+    <string name="settings_category_system">Sistema</string>
+
+    <string name="settings_status_saved">%1$s · Guardado</string>
+    <string name="settings_status_defaults">%1$s · Predeterminados</string>
+    <string name="settings_reset_dialog_title">¿Restablecer los ajustes de %1$s?</string>
+    <string name="settings_reset_dialog_text">Todos los ajustes en el rgl_config.ini de %1$s volverán a los valores predeterminados de WSE2 la próxima vez que inicies el juego, incluidos los cambiados en el menú Opciones del juego. El archivo anterior se conservará como rgl_config.ini.before_reset.</string>
+
+    <string name="settings_section_performance_presets">Preajustes de rendimiento</string>
+    <string name="settings_quality_preset">Preajuste de calidad</string>
+    <string name="settings_quality_preset_supporting">Ajusta el tamaño de texturas, las sombras y el detalle del juego</string>
+    <string name="settings_quality_low">Bajo</string>
+    <string name="settings_quality_medium">Medio</string>
+    <string name="settings_quality_high">Alto</string>
+    <string name="settings_quality_very_high">Muy alto</string>
+    <string name="settings_quality_custom">Personalizado</string>
+
+    <string name="settings_framerate_cap">Límite de FPS</string>
+    <string name="settings_framerate_max">Máx.</string>
+    <string name="settings_framerate_uncapped">Sin límite</string>
+    <string name="settings_framerate_30_battery">30 Hz (ahorro de batería)</string>
+    <string name="settings_framerate_hz">%1$d Hz</string>
+
+    <string name="settings_sharpen_title">Aumentar nitidez (FSR)</string>
+    <string name="settings_sharpen_supporting">Mejora la nitidez de la imagen 3D</string>
+    <string name="settings_fxaa_title">Suavizar bordes (FXAA)</string>
+    <string name="settings_texture_size_cap">Límite de tamaño de texturas</string>
+    <string name="settings_texture_size_cap_supporting">Limita texturas DDS grandes para ahorrar memoria GPU móvil</string>
+    <string name="settings_texture_no_cap">Sin límite</string>
+
+    <string name="settings_display_language_title">Pantalla e idioma</string>
+    <string name="settings_display_language_subtitle">Aspecto de interfaz (%1$s), escala de texto (%2$d%%), idioma (%3$s)</string>
+    <string name="settings_ui_aspect">Aspecto de interfaz</string>
+    <string name="settings_ui_aspect_supporting">Evita que los menús 2D se deformen en pantallas alargadas</string>
+    <string name="settings_ui_aspect_stretch">Estirar</string>
+    <string name="settings_ui_text_scale">Escala de texto de interfaz</string>
+    <string name="settings_game_language">Idioma del juego</string>
+    <string name="settings_game_language_supporting">Detectado desde la carpeta languages/ de la instalación</string>
+
+    <string name="settings_adv_presentation_title">Presentación avanzada y térmica</string>
+    <string name="settings_adv_presentation_subtitle">Modo de presentación, control térmico y escala de LOD</string>
+    <string name="settings_present_mode">Modo de presentación</string>
+    <string name="settings_present_fifo">Presentación: FIFO (VSync)</string>
+    <string name="settings_present_mailbox">Presentación: mailbox</string>
+    <string name="settings_present_immediate">Presentación: inmediato (tearing)</string>
+    <string name="settings_present_fifo_relaxed">Presentación: FIFO relajado</string>
+    <string name="settings_thermal_throttling">Limitación térmica</string>
+    <string name="settings_thermal_throttling_supporting">Ajusta el sesgo de LOD y los FPS al calentarse el teléfono</string>
+    <string name="settings_lod_bias_scaling">Escala de sesgo LOD bajo carga térmica</string>
+
+    <string name="settings_section_picture">Imagen</string>
+    <string name="settings_shadows">Sombras</string>
+    <string name="settings_shadows_supporting">Sombras del sol sobre la escena</string>
+    <string name="settings_character_shadows">Sombras de personajes</string>
+    <string name="settings_particles">Efectos de partículas</string>
+    <string name="settings_particles_supporting">Humo, polvo, chispas y clima</string>
+    <string name="settings_water_waves">Olas en el agua</string>
+    <string name="settings_character_detail">Detalle de personajes</string>
+    <string name="settings_tree_detail_distance">Distancia de detalle de árboles</string>
+    <string name="settings_tree_detail_distance_supporting">Más allá de esto, los árboles y plantas se dibujan más simples</string>
+    <string name="settings_meters_value">%1$d m</string>
+
+    <string name="settings_adv_rendering_title">Renderizado avanzado y FPS</string>
+    <string name="settings_adv_rendering_subtitle">Gamma, texturas bajo demanda, instanciado y VSync</string>
+    <string name="settings_gamma">Gamma</string>
+    <string name="settings_on_demand_textures">Cargar texturas bajo demanda</string>
+    <string name="settings_on_demand_textures_supporting">Usa menos memoria; una textura puede verse borrosa un instante</string>
+    <string name="settings_instancing">Instanciado</string>
+    <string name="settings_instancing_supporting">Dibuja juntos objetos y plantas repetidos</string>
+    <string name="settings_game_framerate_limit">Límite de FPS del juego</string>
+    <string name="settings_game_framerate_limit_supporting">Sigue el límite de FPS en Rendimiento</string>
+    <string name="settings_vsync">Sincronización vertical</string>
+    <string name="settings_show_game_framerate">Mostrar FPS del juego</string>
+
+    <string name="settings_section_battle_size">Tamaño de batalla</string>
+    <string name="settings_battle_size">Tamaño de batalla</string>
+    <string name="settings_battle_size_module_range">%1$s permite de %2$d a %3$d soldados</string>
+    <string name="settings_battle_size_generic_range">Soldados en el campo a la vez (%1$d a %2$d)</string>
+    <string name="settings_soldiers_value">%1$d soldados</string>
+
+    <string name="settings_section_battle_difficulty">Batalla y dificultad</string>
+    <string name="settings_blood">Sangre</string>
+    <string name="settings_combat_speed">Velocidad de combate</string>
+    <string name="settings_combat_speed_slowest">Muy lenta</string>
+    <string name="settings_combat_speed_slower">Lenta</string>
+    <string name="settings_combat_speed_normal">Normal</string>
+    <string name="settings_combat_speed_faster">Rápida</string>
+    <string name="settings_combat_speed_fastest">Muy rápida</string>
+    <string name="settings_damage_to_you">Daño recibido</string>
+    <string name="settings_damage_to_troops">Daño a tus tropas</string>
+    <string name="settings_damage_full">Completo</string>
+    <string name="settings_battle_ai">IA de batalla</string>
+    <string name="settings_look_at_head">Posición real de la cabeza</string>
+    <string name="settings_look_at_head_supporting">Las conversaciones encuadran la cabeza real de quien habla y los soldados apuntan a ella, más abajo si alguien está sentado o agachado. Desactivado: como en el juego original.</string>
+    <string name="settings_campaign_ai">IA de campaña</string>
+    <string name="settings_ai_good">Buena</string>
+    <string name="settings_ai_average">Media</string>
+    <string name="settings_ai_poor">Baja</string>
+
+    <string name="settings_section_combat_controls">Controles de combate</string>
+    <string name="settings_attack_direction">Dirección de ataque</string>
+    <string name="settings_block_direction">Dirección de bloqueo</string>
+    <string name="settings_ctrl_automatic">Automática</string>
+    <string name="settings_ctrl_mouse_movement">Movimiento del ratón</string>
+    <string name="settings_ctrl_inverse_mouse">Ratón invertido</string>
+    <string name="settings_ctrl_relative_enemy">Relativa al enemigo</string>
+    <string name="settings_ctrl_movement_keys">Teclas de movimiento</string>
+    <string name="settings_lance_control">Control de lanza</string>
+    <string name="settings_lance_manual_easy">Manual (Fácil)</string>
+    <string name="settings_lance_manual_hard">Manual (Difícil)</string>
+    <string name="settings_turn_camera_horse">Girar cámara con el caballo</string>
+    <string name="settings_horse_camera_never">Nunca</string>
+    <string name="settings_horse_camera_on_horse">A caballo</string>
+    <string name="settings_horse_camera_always">Siempre</string>
+
+    <string name="settings_hud_messages_title">HUD en pantalla y mensajes de combate</string>
+    <string name="settings_hud_messages_subtitle">Mira, retícula, flecha de ataque y avisos de daño/EXP</string>
+    <string name="settings_crosshair">Mira</string>
+    <string name="settings_aiming_reticle">Retícula de apuntado</string>
+    <string name="settings_attack_direction_arrow">Flecha de dirección de ataque</string>
+    <string name="settings_damage_messages">Mensajes de daño</string>
+    <string name="settings_shot_difficulty_messages">Mensajes de dificultad de tiro</string>
+    <string name="settings_casualty_messages">Mensajes de bajas</string>
+    <string name="settings_experience_messages">Mensajes de experiencia</string>
+
+    <string name="settings_section_audio">Audio</string>
+    <string name="settings_music">Música</string>
+    <string name="settings_music_volume">Volumen de música</string>
+    <string name="settings_sound_effects">Efectos de sonido</string>
+    <string name="settings_sound_effects_volume">Volumen de efectos de sonido</string>
+    <string name="settings_same_pitch">Mismo tono para cada sonido</string>
+    <string name="settings_same_pitch_supporting">Desactiva las pequeñas variaciones de tono al repetirse</string>
+
+    <string name="settings_section_touch_sensors">Táctil, sensores y controles</string>
+    <string name="settings_open_controls_editor">Abrir editor de controles (botones, iconos, colores y mando)</string>
+    <string name="settings_gyro_aim_mission">Apuntado con giroscopio (Batalla)</string>
+    <string name="settings_gyro_aim_phone_supporting">Inclina el teléfono o mando para apuntar con precisión</string>
+    <string name="settings_gyro_aim_no_phone_supporting">No se detectó giroscopio en el teléfono; solo giroscopio de mando</string>
+    <string name="settings_pinch_zoom_map">Pellizcar para hacer zoom (Mapa)</string>
+    <string name="settings_gamepad_vibration">Vibración del mando</string>
+    <string name="settings_look_sensitivity">Sensibilidad de cámara</string>
+    <string name="settings_up_down_look_speed">Velocidad vertical de cámara</string>
+    <string name="settings_invert_up_down_look">Invertir eje vertical</string>
+    <string name="settings_framerate_independent_camera">Cámara independiente de los FPS</string>
+
+    <string name="settings_section_cheats">Trucos</string>
+    <string name="settings_cheats_supporting">Activa las teclas de trucos de Warband y el menú de trucos</string>
+
+    <string name="settings_dev_config_title">Herramientas de desarrollo y configuración</string>
+    <string name="settings_dev_config_subtitle_keys">Modo edición, estadísticas de render y restablecer (%1$d claves)</string>
+    <string name="settings_dev_config_subtitle_default">Modo edición, estadísticas de render y restablecer</string>
+    <string name="settings_edit_mode">Modo edición</string>
+    <string name="settings_edit_mode_supporting">Herramientas de edición de escenas</string>
+    <string name="settings_rendering_diagnostics">Diagnóstico de renderizado</string>
+    <string name="settings_rendering_diagnostics_supporting">Muestra estadísticas de renderizado y lista mallas con skinning por CPU en rgl_log.txt</string>
+    <string name="settings_metric_module_config">Config. del módulo</string>
+    <string name="settings_metric_saved">Guardado</string>
+    <string name="settings_metric_first_start">Creado al primer inicio</string>
+    <string name="settings_metric_settings">Ajustes</string>
+    <string name="settings_metric_keys_in_file">%1$d en el archivo</string>
+    <string name="settings_metric_none_yet">Aún ninguno</string>
+    <string name="settings_reset_module_button">Restablecer ajustes de este módulo</string>
+</resources>

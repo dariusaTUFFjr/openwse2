@@ -14,6 +14,8 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.provider.DocumentsContract
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import org.wse2.android.R4ForegroundService
 import org.wse2.android.R4StartupService
 import java.io.File
@@ -96,7 +98,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         stopRequested = true
         // While copying, the copy thread sees the flag and finishes; otherwise end the worker now
         // (or the resume waiting to bind it again).
-        if (!copying) main.post { finish(STOPPED) }
+        if (!copying) main.post { finish(AppLanguage.getString(app, R.string.r4_stopped)) }
     }
 
     // The result notification was tapped (or RecompGameActivity returned): show the last report,
@@ -283,7 +285,7 @@ class R4StartupRunner private constructor(private val app: Application) {
             val doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, zip.documentId)
             val result = try {
                 app.contentResolver.openInputStream(doc)?.use { input ->
-                    main.post { onProgress("Verifying SHA-256 hashes in ${zip.fileName}…") }
+                    main.post { onProgress(AppLanguage.getString(app, R.string.zip_status_verifying, zip.fileName)) }
                     PreparedZipVerifier.verifyAndExtract(
                         zipStream = input,
                         soDir = soDir,
@@ -291,12 +293,12 @@ class R4StartupRunner private constructor(private val app: Application) {
                         isCancelled = { stopRequested },
                         onProgress = { parts, tex ->
                             main.post {
-                                onProgress("Verified & imported $parts code parts, $tex textures…")
+                                onProgress(AppLanguage.getString(app, R.string.zip_status_progress, parts, tex))
                             }
                         },
                         pgoProfileDest = UserStorage.pgoProfileFile(app.filesDir)
                     )
-                } ?: PreparedZipImportResult(ok = false, error = "Could not open ${zip.fileName}.")
+                } ?: PreparedZipImportResult(ok = false, error = AppLanguage.getString(app, R.string.zip_err_open, zip.fileName))
             } catch (t: Throwable) {
                 PreparedZipImportResult(ok = false, error = t.message ?: t.javaClass.simpleName)
             }
@@ -448,7 +450,7 @@ class R4StartupRunner private constructor(private val app: Application) {
             null
         }
         val tail = (if (imported.isNullOrEmpty()) "" else "\n\nPC zip: $imported") +
-            (if (earlier.isNullOrBlank()) "" else "\n\nThe attempt before this one:\n$earlier")
+            (if (earlier.isNullOrBlank()) "" else "\n\n${AppLanguage.getString(app, R.string.r4_prev_attempt_header)}\n$earlier")
         state.report?.let { return it + tail }
         val file = File(r4Dir, "report.txt")
         val text = try {
@@ -458,11 +460,15 @@ class R4StartupRunner private constructor(private val app: Application) {
         }
         if (text == null) return if (tail.isEmpty()) null else tail.trimStart()
         val headline = if (state.running) {
-            "The game test is still running. " + state.status.ifEmpty { "Working…" }
+            AppLanguage.getString(
+                app,
+                R.string.r4_still_running,
+                state.status.ifEmpty { AppLanguage.getString(app, R.string.common_working) }
+            )
         } else {
             reportText(null).substringBefore("\n\n")
         }
-        return "$headline\n\nDetails for the developers:\n$text$tail"
+        return "$headline\n\n${AppLanguage.getString(app, R.string.r4_details_header)}\n$text$tail"
     }
 
     // Writes `text` to the document the player picked (ACTION_CREATE_DOCUMENT). False on failure.
@@ -522,9 +528,9 @@ class R4StartupRunner private constructor(private val app: Application) {
                 main.post {
                     if (!state.running) {
                         update(state.copy(status = if (removed) {
-                            "Removed the copied game files (${freed / (1024 * 1024)} MB freed)."
+                            AppLanguage.getString(app, R.string.r4_removed_copied_files, freed / (1024 * 1024))
                         } else {
-                            "Some copied game files could not be removed. Clearing the app's storage removes them."
+                            AppLanguage.getString(app, R.string.r4_remove_copied_failed)
                         }))
                     }
                 }
@@ -539,11 +545,11 @@ class R4StartupRunner private constructor(private val app: Application) {
     private fun start(treeUri: Uri?, resumed: Boolean) {
         if (state.running) return
         if (treeUri == null) {
-            update(state.copy(report = "Choose your Warband folder first."))
+            update(state.copy(report = AppLanguage.getString(app, R.string.r4_choose_folder_first)))
             return
         }
         R4Native.loadError?.let {
-            update(state.copy(report = "The game test is not available: part of the app did not load.\n\n(libwse_r0.so: $it)"))
+            update(state.copy(report = AppLanguage.getString(app, R.string.r4_not_available, it)))
             return
         }
         r4Dir.mkdirs()
@@ -589,15 +595,11 @@ class R4StartupRunner private constructor(private val app: Application) {
             .putInt(PREF_RESUMES, resumes).apply()
         if (resumed) prefs.edit().putInt(PREF_JOBS, jobs).apply()
         if (stalls > MAX_STALLS) {
-            finish(
-                "The phone kept running out of memory and closing the app, so the game test stopped " +
-                    "after $stalls tries in a row. Everything finished so far is saved: tap the test " +
-                    "again to continue."
-            )
+            finish(AppLanguage.getString(app, R.string.r4_oom_stopped_resumed, stalls))
             return
         }
         R4ForegroundService.clearResult(app)
-        update(state.copy(running = true, status = "Getting ready…", report = null))
+        update(state.copy(running = true, status = AppLanguage.getString(app, R.string.r4_getting_ready), report = null))
         try {
             R4ForegroundService.start(app)
         } catch (_: Throwable) {
@@ -627,12 +629,12 @@ class R4StartupRunner private constructor(private val app: Application) {
             main.post {
                 copying = false
                 if (imported > 0) {
-                    update(state.copy(status = "Imported $imported prepared parts from your PC. Starting…"))
+                    update(state.copy(status = AppLanguage.getString(app, R.string.r4_imported_pc_parts, imported)))
                 }
                 if (stopRequested) {
-                    finish(STOPPED)
+                    finish(AppLanguage.getString(app, R.string.r4_stopped))
                 } else if (error != null) {
-                    finish("Could not copy the game folder: $error")
+                    finish(AppLanguage.getString(app, R.string.r4_copy_failed, error))
                 } else {
                     bind(treeUri, if (useCopy) copyDir.absolutePath else "")
                 }
@@ -649,7 +651,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         }
         val soDir = File(r4Dir, "so").apply { mkdirs() }
         val texDir = File(r4Dir, "texcache").apply { mkdirs() }
-        update(state.copy(status = "Verifying SHA-256 hashes in ${pending.fileName}…"))
+        update(state.copy(status = AppLanguage.getString(app, R.string.zip_status_verifying, pending.fileName)))
         val doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, pending.documentId)
         val res = app.contentResolver.openInputStream(doc)?.use { input ->
             PreparedZipVerifier.verifyAndExtract(
@@ -658,11 +660,22 @@ class R4StartupRunner private constructor(private val app: Application) {
                 texDir = texDir,
                 isCancelled = { stopRequested },
                 onProgress = { parts, _ ->
-                    if (parts > 0) update(state.copy(status = "Verified & imported $parts parts from ${pending.fileName}…"))
+                    if (parts > 0) {
+                        update(
+                            state.copy(
+                                status = AppLanguage.getString(
+                                    app,
+                                    R.string.zip_status_progress_parts,
+                                    parts,
+                                    pending.fileName
+                                )
+                            )
+                        )
+                    }
                 },
                 pgoProfileDest = UserStorage.pgoProfileFile(app.filesDir)
             )
-        } ?: PreparedZipImportResult(ok = false, error = "${pending.fileName} could not be opened.")
+        } ?: PreparedZipImportResult(ok = false, error = AppLanguage.getString(app, R.string.zip_err_open, pending.fileName))
         if (!res.ok) {
             importNote("Refused ${pending.fileName}: ${res.error}")
             return 0
@@ -691,7 +704,7 @@ class R4StartupRunner private constructor(private val app: Application) {
             override fun handleMessage(msg: Message) {
                 if (msg.what == R4StartupService.MSG_RESULT) {
                     val code = msg.data.getInt(R4StartupService.KEY_RESULT)
-                    finish("The game test could not start (error code $code).")
+                    finish(AppLanguage.getString(app, R.string.r4_start_error_code, code))
                 } else {
                     super.handleMessage(msg)
                 }
@@ -706,7 +719,7 @@ class R4StartupRunner private constructor(private val app: Application) {
                 try {
                     Messenger(service).send(request)
                 } catch (_: RemoteException) {
-                    finish("The game test could not start: its background process closed right away.")
+                    finish(AppLanguage.getString(app, R.string.r4_start_process_closed))
                 }
             }
 
@@ -720,7 +733,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         // it is on screen, foreground service otherwise) and is the last of the two to be killed.
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT or Context.BIND_ABOVE_CLIENT
         if (!app.bindService(Intent(app, R4StartupService::class.java), conn, flags)) {
-            finish("The game test could not start its background process.")
+            finish(AppLanguage.getString(app, R.string.r4_start_service_failed))
             return
         }
         main.post(poll)
@@ -738,10 +751,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         val cached = cachedBatches()
         stalls = if (cached > soAtBind) 0 else stalls + 1
         if (stalls > MAX_STALLS) {
-            finish(
-                "The phone kept running out of memory, so the game test stopped after $stalls tries " +
-                    "in a row. Everything finished so far is saved: tap the test again to continue."
-            )
+            finish(AppLanguage.getString(app, R.string.r4_oom_stopped_worker, stalls))
             return
         }
         val floor = if (stalls > 0) 1 else 2
@@ -750,8 +760,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         prefs.edit().putInt(PREF_JOBS, jobs).putInt(PREF_STALLS, stalls).putInt(PREF_RESUMES, resumes).apply()
         unbindQuietly()
         main.removeCallbacks(poll)
-        val status = "The phone ran low on memory and paused the work. Continuing in a moment with " +
-            "fewer processor cores; nothing finished is lost."
+        val status = AppLanguage.getString(app, R.string.r4_oom_paused)
         update(state.copy(status = status))
         R4ForegroundService.showProgress(app, status)
         main.postDelayed({ if (!finished && !stopRequested) bind(tree, runCopy) }, RESUME_DELAY_MS)
@@ -816,34 +825,40 @@ class R4StartupRunner private constructor(private val app: Application) {
         val lower = text.lowercase()
         val headline = when {
             error != null -> error
-            result == null -> "The game ended unexpectedly (Android may have closed it for memory). " +
-                "Everything translated so far is saved."
-            result.startsWith("pass-r5a") -> "Game session finished cleanly ($result)."
-            result.startsWith("exit-process 0") -> "You quit the game from its menu. The session ended normally."
-            result.startsWith("exit-process") ->
-                "The game closed itself with error code ${result.removePrefix("exit-process").trim()}."
-            result.startsWith("stopped-r5a") -> "Game closed before the first frame appeared."
-            result.startsWith("vulkan-error") -> "Your phone's Vulkan graphics driver could not start. " +
-                "Try switching back to System Vulkan under Advanced -> GPU Driver."
+            result == null -> AppLanguage.getString(app, R.string.r4_headline_ended_unexpectedly)
+            result.startsWith("pass-r5a") -> AppLanguage.getString(app, R.string.r4_headline_finished_cleanly, result)
+            result.startsWith("exit-process 0") -> AppLanguage.getString(app, R.string.r4_headline_quit_menu)
+            result.startsWith("exit-process") -> AppLanguage.getString(
+                app,
+                R.string.r4_headline_exit_code,
+                result.removePrefix("exit-process").trim()
+            )
+            result.startsWith("stopped-r5a") -> AppLanguage.getString(app, R.string.r4_headline_stopped_early)
+            result.startsWith("vulkan-error") -> AppLanguage.getString(app, R.string.r4_headline_vulkan_error)
             result.startsWith("setup") && lower.contains("pdb") &&
                 (lower.contains("missing") || lower.contains("mismatch") || lower.contains("must be in")) ->
-                "Missing or mismatched mb_warband_wse2_x64.pdb. Copy the matching .pdb file from your " +
-                    "WSE2 PC installation into the Warband folder and try again."
+                AppLanguage.getString(app, R.string.r4_headline_pdb_missing)
             lower.contains("missing_import") -> {
                 val impLine = text.lineSequence().firstOrNull { it.contains("missing_import", ignoreCase = true) }?.trim()
-                "This version of WSE2 called a Windows function that is not yet supported" +
-                    (if (impLine != null) " ($impLine)." else ".") + " Please share this report."
+                if (impLine != null) {
+                    AppLanguage.getString(app, R.string.r4_headline_missing_import_detail, impLine)
+                } else {
+                    AppLanguage.getString(app, R.string.r4_headline_missing_import)
+                }
             }
-            result.startsWith("pass") -> "The game test passed."
+            result.startsWith("pass") -> AppLanguage.getString(app, R.string.r4_headline_test_passed)
             else -> {
                 val faultLine = text.lineSequence().firstOrNull {
                     it.contains("FAULT", ignoreCase = true) || it.contains("SIGSEGV", ignoreCase = true)
                 }?.trim()
-                "The game stopped with an error" +
-                    (if (faultLine != null) " ($faultLine)." else ".") + " Please share this report."
+                if (faultLine != null) {
+                    AppLanguage.getString(app, R.string.r4_headline_error_detail, faultLine)
+                } else {
+                    AppLanguage.getString(app, R.string.r4_headline_error)
+                }
             }
         }
-        return "$headline\n\nDetails for the developers:\napp: ${org.wse2.android.BuildConfig.GIT_COMMIT}\n$text"
+        return "$headline\n\n${AppLanguage.getString(app, R.string.r4_details_header)}\napp: ${org.wse2.android.BuildConfig.GIT_COMMIT}\n$text"
     }
 
     private fun statusLine(): String {
@@ -867,18 +882,20 @@ class R4StartupRunner private constructor(private val app: Application) {
             }
             val total = summary?.let { BATCHES.find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: todo
             val kept = (total - todo).coerceAtLeast(0)
-            val what = if (progress[0] == "exe") "the game" else "the game's script engine"
-            "Preparing $what for your phone: ${kept + done} of $total parts done. This is needed " +
-                "only once; finished parts are saved."
+            val what = AppLanguage.getString(
+                app,
+                if (progress[0] == "exe") R.string.r4_what_game else R.string.r4_what_script_engine
+            )
+            AppLanguage.getString(app, R.string.r4_status_preparing, what, kept + done, total)
         } else if (progress.size == 3) {
-            "Starting a short test of the game (nothing is shown on screen)…"
+            AppLanguage.getString(app, R.string.r4_status_starting_test)
         } else {
-            "Getting ready…"
+            AppLanguage.getString(app, R.string.r4_getting_ready)
         }
         val again = when (resumes) {
             0 -> ""
-            1 -> "\nRestarted once after the phone ran low on memory."
-            else -> "\nRestarted $resumes times after the phone ran low on memory."
+            1 -> AppLanguage.getString(app, R.string.r4_status_restarted_once)
+            else -> AppLanguage.getString(app, R.string.r4_status_restarted_many, resumes)
         }
         return translating + again
     }
@@ -932,9 +949,7 @@ class R4StartupRunner private constructor(private val app: Application) {
                 // Stop before the storage runs full (the phone needs room for itself and for the
                 // translated game too) rather than fail halfway with a cryptic error.
                 if (size > 0 && copyDir.usableSpace - size < COPY_RESERVE_BYTES) {
-                    throw IllegalStateException(
-                        "there is not enough free space on the phone. Free up some space, or turn off \"Work from a copy of the game folder\""
-                    )
+                    throw IllegalStateException(AppLanguage.getString(app, R.string.r4_copy_no_space))
                 }
                 val doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
                 app.contentResolver.openInputStream(doc)?.use { input ->
@@ -942,19 +957,17 @@ class R4StartupRunner private constructor(private val app: Application) {
                 } ?: throw IllegalStateException("cannot open $name")
                 ++files
                 if (files % 50 == 0) {
-                    update(state.copy(status = "Copying the game folder: $files files, ${bytes / (1024 * 1024)} MB"))
+                    update(state.copy(status = AppLanguage.getString(app, R.string.r4_copy_progress, files, bytes / (1024 * 1024))))
                 }
             }
         }
         walk(DocumentsContract.getTreeDocumentId(treeUri), copyDir, 0)
-        update(state.copy(status = "Copied the game folder ($files files, ${bytes / (1024 * 1024)} MB). Starting…"))
+        update(state.copy(status = AppLanguage.getString(app, R.string.r4_copy_done, files, bytes / (1024 * 1024))))
     }
 
     companion object {
         const val MODULE = "Native"
         const val FRAME_LIMIT = 1000L
-        private const val STOPPED = "You stopped the game test. Everything finished so far is saved, and the next " +
-            "run continues from there."
         private const val PREFS = "r4_startup"
         private const val PREF_WANTED = "running"
         private const val PREF_TREE = "tree_uri"

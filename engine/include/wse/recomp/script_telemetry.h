@@ -40,6 +40,7 @@
 #endif
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/r0_inputs.h"
 #include "wse/recomp/runtime.h"
@@ -600,15 +601,26 @@ inline std::int32_t atomic_load_acquire_i32(const std::int32_t* p) noexcept {
 //      `nice 0` `AsyncTaskThread` workers on big cores.
 //   3. Clears `in_batch = 0` and resets both task vectors (`fns._Mylast = fns._Myfirst`,
 //      `args._Mylast = args._Myfirst`), then returns to the guest caller (`win64_return`).
+//   1.1.5.8 (`m_tasksUnreleased` at +0x7C, the later fields 4 further on): addTask wakes the
+//   workers eight tasks at a time, so endBatch first releases the semaphore for the tasks still
+//   unreleased (ReleaseSemaphore(sem, n, NULL), then n = 0), as its own first instructions do.
 inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kernel& kern, std::uint64_t pool_va) {
-    if (!is_valid_guest_ptr(pool_va, script_layout::kTaskPoolSpan)) {
+    const game_build::Build& b = game_build::current();
+    if (!is_valid_guest_ptr(pool_va, b.pool_span)) {
         win64_return(s, 0);
         return;
     }
     std::uint64_t sem = 0;
     std::memcpy(&sem, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolSemHandleOff)), 8);
-    auto* next_idx_ptr = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolNextIdxOff));
-    auto* completed_ptr = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolCompletedOff));
+    if (b.pool_unreleased_off != 0) {
+        auto* unreleased = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(pool_va + b.pool_unreleased_off));
+        if (*unreleased != 0) {
+            kern.release_semaphore_now(s, sem, *unreleased);
+            *unreleased = 0;
+        }
+    }
+    auto* next_idx_ptr = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(pool_va + b.pool_started_off));
+    auto* completed_ptr = reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(pool_va + b.pool_completed_off));
     const auto* total_ptr = reinterpret_cast<const std::int32_t*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolTotalOff));
 
     while (sem != 0 && kern.try_acquire_now(s, sem)) {
@@ -662,7 +674,7 @@ inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kern
     }
 
     const std::uint8_t zero = 0;
-    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolInBatchOff)), &zero, 1);
+    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pool_va + b.pool_in_batch_off)), &zero, 1);
     std::uint64_t fns_begin = 0;
     std::uint64_t args_begin = 0;
     std::memcpy(&fns_begin, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolFnsBeginOff)), 8);

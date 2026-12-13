@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.wse2.android.R
 import org.wse2.android.launcher.art.moduleFallbackBrush
 import org.wse2.android.launcher.theme.CinzelFontFamily
 import org.wse2.android.launcher.theme.LocalWseColors
@@ -196,7 +198,7 @@ fun WseBannerCard(
                     ) {
                         Icon(
                             imageVector = CheckmarkIcon,
-                            contentDescription = "Selected",
+                            contentDescription = stringResource(R.string.common_selected),
                             tint = colors.onPrimary,
                             modifier = Modifier.size(13.dp)
                         )

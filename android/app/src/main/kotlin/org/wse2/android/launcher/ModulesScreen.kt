@@ -28,11 +28,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.wse2.android.R
 import org.wse2.android.launcher.art.ModuleArt
 import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.Wse2Theme
@@ -100,11 +102,11 @@ fun ModulesScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 WseScreenHeader(
-                    title = "Modules",
+                    title = stringResource(R.string.tab_modules),
                     trailing = if (state.modules.isNotEmpty()) {
                         {
                             Text(
-                                text = "${state.modules.size} installed",
+                                text = stringResource(R.string.modules_installed_count, state.modules.size),
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontWeight = FontWeight.SemiBold
                                 ),
@@ -133,12 +135,12 @@ fun ModulesScreen(
                                 verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
                                 Text(
-                                    text = "Install folder",
+                                    text = stringResource(R.string.modules_install_folder),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
                                 )
                                 Text(
-                                    text = folderLabel ?: "No Warband folder selected",
+                                    text = folderLabel ?: stringResource(R.string.modules_no_folder_selected),
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
@@ -148,19 +150,20 @@ fun ModulesScreen(
                                 )
                             }
                             WseTextButton(
-                                text = "Change",
+                                text = stringResource(R.string.common_change),
                                 onClick = onChooseFolder,
                                 enabled = !scanState.inProgress
                             )
                             WseSecondaryButton(
-                                text = "Rescan",
+                                text = stringResource(R.string.common_rescan),
                                 onClick = onRescan,
                                 enabled = hasFolder && !scanState.inProgress
                             )
                         }
 
                         if (scanState.inProgress) {
-                            val label = scanState.folderLabel?.takeIf { it.isNotBlank() } ?: "folder"
+                            val label = scanState.folderLabel?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.common_folder_generic)
                             LinearProgressIndicator(
                                 color = colors.accent,
                                 trackColor = colors.surfaceContainerHigh,
@@ -178,13 +181,13 @@ fun ModulesScreen(
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = "Scanning $label…",
+                                    text = stringResource(R.string.modules_scanning_short, label),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
                                 )
                                 WseTextButton(
-                                    text = "Cancel",
+                                    text = stringResource(R.string.common_cancel),
                                     onClick = onCancelScan
                                 )
                             }
@@ -196,7 +199,8 @@ fun ModulesScreen(
 
         if (scanState.inProgress) {
             item(key = "modules-scanning", span = { GridItemSpan(maxLineSpan) }) {
-                val label = scanState.folderLabel?.takeIf { it.isNotBlank() } ?: "folder"
+                val label = scanState.folderLabel?.takeIf { it.isNotBlank() }
+                    ?: stringResource(R.string.common_folder_generic)
                 LauncherGroupedCard(
                     modifier = Modifier.wseStaggeredEntrance(
                         key = "modules-scanning",
@@ -206,7 +210,7 @@ fun ModulesScreen(
                     )
                 ) {
                     Text(
-                        text = "Scanning $label for Modules/*/module.ini…",
+                        text = stringResource(R.string.modules_scanning_detail, label),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -230,17 +234,21 @@ fun ModulesScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = if (hasFolder) "No modules found" else "Choose your Warband folder",
+                            text = if (hasFolder) {
+                                stringResource(R.string.modules_empty_title_with_folder)
+                            } else {
+                                stringResource(R.string.modules_empty_title_no_folder)
+                            },
                             style = MaterialTheme.typography.headlineSmall,
                             color = colors.onSurface
                         )
                         Text(
-                            text = state.emptyMessage,
+                            text = state.emptyMessage.ifBlank { stringResource(R.string.modules_empty_default) },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant
                         )
                         WsePrimaryButton(
-                            text = "Choose folder",
+                            text = stringResource(R.string.common_choose_folder),
                             onClick = onChooseFolder
                         )
                     }
@@ -291,16 +299,21 @@ fun ModulesScreen(
             val selectedMod = state.selectedModule
             if (selectedMod != null) {
                 item(key = "modules-details", span = { GridItemSpan(maxLineSpan) }) {
-                    val scriptsLabel = if (selectedMod.hasScriptsTxt) "Present" else "Missing"
-                    val installLabel = when (val st = state.installStatuses[selectedMod.modulePath]) {
-                        null -> "Checking…"
+                    val scriptsLabel = if (selectedMod.hasScriptsTxt) {
+                        stringResource(R.string.modules_scripts_present)
+                    } else {
+                        stringResource(R.string.modules_scripts_missing)
+                    }
+                    val st = state.installStatuses[selectedMod.modulePath]
+                    val installLabel = when (st) {
+                        null -> stringResource(R.string.common_checking)
                         else -> when (st.state) {
-                            InstallCheckState.CHECKING -> "Checking…"
-                            InstallCheckState.READY -> "Ready"
+                            InstallCheckState.CHECKING -> stringResource(R.string.common_checking)
+                            InstallCheckState.READY -> stringResource(R.string.common_ready)
                             InstallCheckState.MISSING -> if (st.missingFiles.isNotEmpty()) {
-                                "${st.missingFiles.size} file(s) missing"
+                                stringResource(R.string.modules_install_files_missing, st.missingFiles.size)
                             } else {
-                                "Check failed"
+                                stringResource(R.string.modules_install_check_failed)
                             }
                         }
                     }
@@ -314,7 +327,7 @@ fun ModulesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LauncherSectionHeader(
-                            title = "Selected module",
+                            title = stringResource(R.string.modules_selected_section),
                             badge = selectedMod.displayName.ifBlank { selectedMod.folderName }
                         )
                         LauncherGroupedCard {
@@ -326,30 +339,36 @@ fun ModulesScreen(
                             ) {
                                 WseKeyValueGrid(
                                     items = listOf(
-                                        WseMetricItem("Path", selectedMod.modulePath),
+                                        WseMetricItem(stringResource(R.string.modules_metric_path), selectedMod.modulePath),
                                         WseMetricItem(
-                                            "Install check",
+                                            stringResource(R.string.modules_metric_install_check),
                                             installLabel,
-                                            accentValue = installLabel == "Ready"
+                                            accentValue = st?.state == InstallCheckState.READY
                                         ),
                                         WseMetricItem("scripts.txt", scriptsLabel),
                                         WseMetricItem(
-                                            "BRF resources",
-                                            "${selectedMod.loadResourceCount} common + ${selectedMod.loadModResourceCount} mod"
+                                            stringResource(R.string.modules_metric_brf_resources),
+                                            stringResource(
+                                                R.string.modules_brf_resources_value,
+                                                selectedMod.loadResourceCount,
+                                                selectedMod.loadModResourceCount
+                                            )
                                         )
                                     ),
                                     columns = 2
                                 )
-                                val st = state.installStatuses[selectedMod.modulePath]
                                 if (st?.state == InstallCheckState.MISSING) {
                                     WseSecondaryButton(
-                                        text = "View missing files",
+                                        text = stringResource(R.string.modules_view_missing_files),
                                         onClick = { onShowMissingFiles(selectedMod, st.missingFiles) },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 } else {
                                     WsePrimaryButton(
-                                        text = "Play ${selectedMod.displayName.ifBlank { selectedMod.folderName }}",
+                                        text = stringResource(
+                                            R.string.modules_play_module,
+                                            selectedMod.displayName.ifBlank { selectedMod.folderName }
+                                        ),
                                         onClick = onPlay,
                                         enabled = st?.state == InstallCheckState.READY,
                                         modifier = Modifier.fillMaxWidth()
@@ -380,9 +399,9 @@ private fun ModuleGridCard(
     val missingLabel = if (isMissing) {
         val count = status?.missingFiles?.size ?: 0
         when {
-            count == 1 -> "1 file missing"
-            count > 1 -> "$count files missing"
-            else -> "Files missing"
+            count == 1 -> stringResource(R.string.common_missing_file_one)
+            count > 1 -> stringResource(R.string.common_missing_files_many, count)
+            else -> stringResource(R.string.common_missing_files_generic)
         }
     } else {
         null
@@ -402,12 +421,12 @@ private fun ModuleGridCard(
                 )
             } else if (status?.state == InstallCheckState.READY) {
                 WseStatusDot(
-                    text = "Ready",
+                    text = stringResource(R.string.common_ready),
                     tone = WseStatusTone.Ready
                 )
             } else {
                 WseStatusDot(
-                    text = "Checking…",
+                    text = stringResource(R.string.common_checking),
                     tone = WseStatusTone.Neutral
                 )
             }

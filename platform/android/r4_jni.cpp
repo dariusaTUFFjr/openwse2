@@ -1334,6 +1334,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         } else if (fs::exists(work / "script_shadow.enable", fec)) {
             o.script_fast = 2;
         }
+        // `<work>/script_block.off` turns off only the host statement-block executor (`script_block.h`).
+        if (fs::exists(work / "script_block.off", fec)) o.script_block = 0;
     }
     if (hud) hud->update("Reading the game…");
     if (!game_install->read_file("mb_warband_wse2_x64.exe", o.exe) ||

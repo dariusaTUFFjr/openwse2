@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">Gestor de guardados (%1$s)</string>
+    <string name="saves_import_sav">Importar .sav</string>
+    <string name="saves_mirror_title">Espejo SAF de sincronización automática</string>
+    <string name="saves_mirror_unconfigured">Sin configurar. Elige una carpeta (Syncthing, Drive, tarjeta SD) para replicar tus partidas automáticamente.</string>
+    <string name="saves_mirror_active">Replicando en: %1$s</string>
+    <string name="saves_mirror_pick">Elegir espejo</string>
+    <string name="saves_mirror_sync_now">Sincronizar</string>
+    <string name="saves_mirror_turn_off">Desactivar</string>
+    <string name="saves_empty_for_module">Aún no hay partidas guardadas para %1$s. Las partidas guardadas en el juego aparecerán aquí con copias rotativas automáticas.</string>
+    <string name="saves_slot_headline">%1$s · Día %2$d (Nv. %3$d)</string>
+    <string name="saves_slot_sub_deleted">%1$s · eliminada · %2$d copia(s) restaurable(s)</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d KB · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d KB · %3$s · %4$d copia(s)</string>
+    <string name="saves_restore_bak">Restaurar .bak%1$d</string>
+    <string name="saves_confirm_delete_title">¿Eliminar %1$s?</string>
+    <string name="saves_confirm_delete_text">La partida se moverá a sus copias de seguridad, así que podrás restaurarla aquí hasta que liberes las copias en Avanzado.</string>
+
+    <string name="saves_status_loading">Cargando partidas…</string>
+    <string name="saves_status_syncing">Sincronizando partidas con %1$s…</string>
+    <string name="saves_status_mirror_off">Espejo de sincronización automática desactivado.</string>
+    <string name="saves_status_pick_mirror_first">Elige primero una carpeta espejo.</string>
+    <string name="saves_status_mirror_sync_failed">Error al sincronizar el espejo: %1$s</string>
+    <string name="saves_status_deleted_kept">Se eliminó %1$s. Se conserva como copia hasta que liberes las copias de seguridad.</string>
+    <string name="saves_status_delete_failed">No se pudo eliminar %1$s.</string>
+
+    <string name="saves_err_backup_missing">El archivo de copia ya no existe.</string>
+    <string name="saves_err_backup_header">Error en la cabecera de la copia: %1$s</string>
+    <string name="saves_err_backup_read">No se pudo leer la copia: %1$s</string>
+    <string name="saves_restored_from">Se restauró %1$s desde %2$s.</string>
+    <string name="saves_err_write_failed">No se pudo escribir %1$s.</string>
+    <string name="saves_err_file_missing">El archivo de partida no existe.</string>
+    <string name="saves_err_dest_open">No se pudo abrir el archivo de destino.</string>
+    <string name="saves_exported_ok">Se exportó %1$s (%2$d KB).</string>
+    <string name="saves_err_export_failed">Error al exportar: %1$s</string>
+    <string name="saves_err_read_selected">No se pudo leer el archivo seleccionado.</string>
+    <string name="saves_err_open_file">No se pudo abrir el archivo: %1$s</string>
+    <string name="saves_err_refused_import">Importación rechazada: %1$s</string>
+    <string name="saves_imported_ok">Se importó %1$s (Día %2$d) en %3$s.</string>
+    <string name="saves_mirror_no_saves">Aún no hay partidas de WSE2.</string>
+    <string name="saves_mirror_permission_missing">Falta permiso para la carpeta espejo.</string>
+    <string name="saves_mirror_mkdir_failed">No se pudo crear la carpeta WSE2_Saves.</string>
+    <string name="saves_mirror_synced_count">Se sincronizaron %1$d partida(s) al espejo.</string>
+    <string name="saves_mirror_up_to_date">Las partidas ya están al día.</string>
+
+    <string name="zip_status_verifying">Verificando hashes SHA-256 en %1$s…</string>
+    <string name="zip_status_progress">Verificados e importados: %1$d partes de código, %2$d texturas…</string>
+    <string name="zip_status_progress_parts">Verificadas e importadas %1$d partes de %2$s…</string>
+    <string name="zip_status_done">Verificados e importados: %1$d partes de código, %2$d texturas.</string>
+    <string name="zip_err_open">No se pudo abrir %1$s.</string>
+</resources>

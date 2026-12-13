@@ -47,8 +47,10 @@
 #include "wse/recomp/game_native_perlin.h"
 #include "wse/recomp/game_native_quad.h"
 #include "wse/recomp/game_native_collide.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/game_native_misc.h"
 #include "wse/recomp/game_native_transform.h"
+#include "wse/recomp/script_block.h"
 #include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/kernel.h"
 #include "wse/recomp/pdb_reader.h"
@@ -1063,6 +1065,8 @@ void hook_block_execute(CpuState* s) { g_script_telemetry.on_block_execute(s); }
 void hook_stmt_execute(CpuState* s) { g_script_telemetry.on_statement_execute(s); }
 script_fast::ScriptFastPath g_script_fast;
 void fast_stmt_execute(CpuState* s) { g_script_fast.execute(s); }
+script_block::StatementBlocks g_script_block;
+void native_block_execute(CpuState* s) { g_script_block.execute(s); }
 void hook_end_batch(CpuState* s) {
     // Only the global pool the replacement knows (`g_taskPool`); any other pool (rcx = this) runs
     // the game's own endBatch.
@@ -1416,6 +1420,11 @@ int run_startup(StartupOptions& o) {
     out("exe at 0x%llx (%u bytes), lua5164 at 0x%llx, PDB matches (%zu publics)\n",
         static_cast<unsigned long long>(exe.img.image_base), exe.img.size_of_image,
         static_cast<unsigned long long>(lua.img.image_base), publics.size());
+    // The WSE2 build (game_build.h): the host versions of game functions and the endBatch
+    // replacement read build-specific addresses, so an unknown build runs them all translated.
+    const game_build::Build* build = game_build::find_in_image(o.exe.data(), o.exe.size());
+    game_build::set_current(build);
+    out("game build: WSE2 %s\n", build != nullptr ? build->name : "unknown (host game functions off)");
 
     // Kept until the process ends: translated code and every shim object outlive the run.
     static Loaded lx;
@@ -1580,7 +1589,26 @@ int run_startup(StartupOptions& o) {
             }
             out("script fast path: %s\n", fast_state);
         }
-        if (end_batch_va != 0 && task_pool_va != 0) {
+        // The host statement-block executor sits under the telemetry hook; it calls statements and
+        // nested scripts through the hooks (`hook_stmt_execute`, `hook_block_execute`).
+        if (blk_exec_va != 0 && g_script_telemetry.orig_block_exec != nullptr && stmt_exec_va != 0 &&
+            g_script_telemetry.orig_stmt_exec != nullptr &&
+            (o.script_block < 0 ? o.script_fast : o.script_block) != 0) {
+            const script_block::Layout* layout = script_block::select([](const char* name) -> std::uint64_t {
+                for (const PdbSym& sym : g_pdb_syms) {
+                    if (sym.name == name) return sym.va;
+                }
+                return 0;
+            });
+            g_script_block.orig = g_script_telemetry.orig_block_exec;
+            g_script_block.entry = &hook_block_execute;
+            g_script_block.stmt = &hook_stmt_execute;
+            if (layout != nullptr) g_script_block.layout = *layout;
+            g_script_block.on = layout != nullptr && g_script_block.resolve([](std::uint64_t va) { return rt.find(va); });
+            if (g_script_block.on) g_script_telemetry.orig_block_exec = &native_block_execute;
+            out("native statement blocks: %s\n", g_script_block.on ? layout->build : "off (another game build)");
+        }
+        if (build != nullptr && end_batch_va != 0 && task_pool_va != 0) {
             g_task_pool_va = task_pool_va;
             g_orig_end_batch = rt.override_function(end_batch_va, &hook_end_batch);
         }
@@ -1622,6 +1650,7 @@ int run_startup(StartupOptions& o) {
             {"?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z", &game_native::shortest_segment_fn}};
         std::size_t game_on = 0;
         for (const auto& [name, fn] : game_fns) {
+            if (build == nullptr) break;
             for (const PdbSym& sym : g_pdb_syms) {
                 if (sym.name == name) {
                     if (rt.override_function(sym.va, fn) != nullptr) ++game_on;

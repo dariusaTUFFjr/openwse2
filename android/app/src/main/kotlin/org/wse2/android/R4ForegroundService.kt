@@ -22,12 +22,16 @@ import org.wse2.android.launcher.R4StartupRunner
 // while a run goes on, so a killed launcher process comes back and resumes the run.
 class R4ForegroundService : Service() {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
+
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = progressNotification(this, "Getting ready…")
+        val notification = progressNotification(this, AppLanguage.getString(this, R.string.r4_getting_ready))
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(PROGRESS_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -92,7 +96,7 @@ class R4ForegroundService : Service() {
             ensureChannels(context)
             val notification = Notification.Builder(context, CHANNEL_RESULT)
                 .setSmallIcon(android.R.drawable.stat_notify_more)
-                .setContentTitle("Game test finished")
+                .setContentTitle(AppLanguage.getString(context, R.string.r4_notif_result_title))
                 .setContentText(headline.lineSequence().first())
                 .setStyle(Notification.BigTextStyle().bigText(headline))
                 .setContentIntent(openReport(context))
@@ -118,15 +122,22 @@ class R4ForegroundService : Service() {
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+            val displayStatus = status.ifEmpty { AppLanguage.getString(context, R.string.common_working) }
             return Notification.Builder(context, CHANNEL_PROGRESS)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Game test")
-                .setContentText(status.ifEmpty { "Working…" })
-                .setStyle(Notification.BigTextStyle().bigText(status.ifEmpty { "Working…" }))
+                .setContentTitle(AppLanguage.getString(context, R.string.r4_notif_progress_title))
+                .setContentText(displayStatus)
+                .setStyle(Notification.BigTextStyle().bigText(displayStatus))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        AppLanguage.getString(context, R.string.common_stop),
+                        stop
+                    ).build()
+                )
                 .build()
         }
 
@@ -142,10 +153,18 @@ class R4ForegroundService : Service() {
         private fun ensureChannels(context: Context) {
             val nm = manager(context)
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_PROGRESS, "Game test progress", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(
+                    CHANNEL_PROGRESS,
+                    AppLanguage.getString(context, R.string.r4_notif_channel_progress),
+                    NotificationManager.IMPORTANCE_LOW
+                )
             )
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_RESULT, "Game test result", NotificationManager.IMPORTANCE_DEFAULT)
+                NotificationChannel(
+                    CHANNEL_RESULT,
+                    AppLanguage.getString(context, R.string.r4_notif_channel_result),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
             )
         }
 

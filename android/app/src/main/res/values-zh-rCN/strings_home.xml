@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_play_starting">正在启动…</string>
+    <string name="home_play_game_open">游戏运行中</string>
+    <string name="home_subtitle_scanning">正在扫描剧本文件夹…</string>
+    <string name="home_subtitle_no_modules">在 %1$s 中未找到 Warband 剧本</string>
+    <string name="home_subtitle_pick_folder">请选择您的 Mount &amp; Blade: Warband 文件夹</string>
+
+    <string name="home_status_starting_reason">正在启动游戏，请稍候几秒。</string>
+    <string name="home_status_game_open_reason">游戏已在运行中，请先关闭后再重新启动。</string>
+    <string name="home_status_scanning_reason">正在 %1$s 中扫描 Warband 剧本…</string>
+    <string name="home_status_no_folder">未选择文件夹</string>
+    <string name="home_status_no_folder_reason">请选择包含 Modules/ 和 CommonRes/ 的 Warband 文件夹。</string>
+    <string name="home_status_no_module">未选择剧本</string>
+    <string name="home_status_no_module_reason">尚未选择 Warband 剧本。</string>
+    <string name="home_status_checking_files">正在检查必需的 Warband 文件…</string>
+    <string name="home_status_ready">已准备好启动</string>
+    <string name="home_status_missing_files_reason">缺少 %1$d 个必需的 Warband 文件。</string>
+
+    <string name="home_controls_editor">操控编辑器</string>
+    <string name="home_view_details">查看详情</string>
+    <string name="home_choose_warband_folder">选择 Warband 文件夹</string>
+    <string name="home_saves">存档</string>
+    <string name="home_change_folder">更改文件夹</string>
+    <string name="home_modules_section">剧本</string>
+    <string name="home_all_modules">全部剧本</string>
+
+    <string name="dialog_safe_mode_title">游戏意外关闭</string>
+    <string name="dialog_safe_mode_text">部分手机在安全模式下运行 Warband 会更稳定。该模式运行速度会略慢，且下次启动时需要在本机重新准备游戏代码，耗时较长。\n\n您之后可以在“高级 &gt; 严格内存序（TSO）”中更改此项。</string>
+    <string name="dialog_safe_mode_confirm">启用安全模式</string>
+    <string name="dialog_safe_mode_dismiss">暂不启用</string>
+
+    <string name="dialog_prepared_zip_title">导入 PC 端准备好的游戏代码？</string>
+    <string name="dialog_prepared_zip_unknown_size">未知大小</string>
+    <string name="dialog_prepared_zip_unknown_date">未知日期</string>
+    <string name="dialog_prepared_zip_text">在您的 Warband 文件夹中找到了 %1$s（%2$s，修改于 %3$s）。\n\n由于此压缩包包含在 PC 上准备好的可执行代码，WSE2 将在导入前根据其 SHA-256 manifest.json 逐一校验所有文件。</string>
+    <string name="dialog_prepared_zip_confirm">校验并导入</string>
+    <string name="dialog_verifying_zip_title">正在校验 PC 压缩包…</string>
+
+    <string name="dialog_scan_error_title">无法读取此文件夹</string>
+    <string name="dialog_scan_error_confirm">选择其他文件夹</string>
+
+    <string name="dialog_missing_files_title">缺少文件（%1$s）</string>
+    <string name="dialog_missing_files_header">未找到以下 Warband 文件：</string>
+    <string name="dialog_missing_files_footer">请选择包含 Modules/ 和 CommonRes/ 的文件夹。</string>
+
+    <string name="dialog_warband_not_found_title">未找到 Warband 文件</string>
+    <string name="dialog_warband_not_found_text">%1$s\n\n请点击“选择文件夹”，然后选中 Mount &amp; Blade: Warband 文件夹本身（包含 Modules/、Data/ 和 CommonRes/ 的那个文件夹）。</string>
+</resources>

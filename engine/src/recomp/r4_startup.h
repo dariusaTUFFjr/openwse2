@@ -55,6 +55,8 @@ struct StartupOptions {
     // Host versions of the most-run mod-script operations (`script_fast_path.h`): 0 off, 1 on,
     // 2 shadow (both run, the game keeps the translated result, any difference is logged).
     int script_fast = 1;
+    // The host statement-block executor (`script_block.h`): 0 off, 1 on, -1 as `script_fast` (on unless it is off).
+    int script_block = -1;
     std::string profile_in;          // optional PGO guest-VA profile path (drives hot-5% -O3 / cold-95% -O1)
     std::string profile_out;         // optional PGO sampling output path (1 kHz SIGPROF)
     std::string crash_report_path;   // optional file path for PDB-symbolized fault/signal reports

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">%1$d instalados</string>
+    <string name="modules_install_folder">Carpeta de instalación</string>
+    <string name="modules_no_folder_selected">Ninguna carpeta de Warband seleccionada</string>
+    <string name="modules_scanning_short">Escaneando %1$s…</string>
+    <string name="modules_scanning_detail">Buscando Modules/*/module.ini en %1$s…</string>
+    <string name="modules_empty_title_with_folder">No se encontraron módulos</string>
+    <string name="modules_empty_title_no_folder">Elige tu carpeta de Warband</string>
+    <string name="modules_empty_default">Selecciona una carpeta de Warband para detectar módulos.</string>
+    <string name="modules_empty_rescan">No hay módulos cargados. Toca Reescanear para analizar esta carpeta.</string>
+    <string name="modules_empty_none_in_tree">No se encontraron carpetas Modules/*/module.ini en la ruta seleccionada.</string>
+
+    <string name="modules_scripts_present">Presente</string>
+    <string name="modules_scripts_missing">Faltante</string>
+    <string name="modules_install_files_missing">Faltan %1$d archivo(s)</string>
+    <string name="modules_install_check_failed">Error de verificación</string>
+    <string name="modules_selected_section">Módulo seleccionado</string>
+    <string name="modules_metric_path">Ruta</string>
+    <string name="modules_metric_install_check">Comprobación</string>
+    <string name="modules_metric_brf_resources">Recursos BRF</string>
+    <string name="modules_brf_resources_value">%1$d comunes + %2$d del mod</string>
+    <string name="modules_view_missing_files">Ver archivos faltantes</string>
+    <string name="modules_play_module">Jugar a %1$s</string>
+</resources>

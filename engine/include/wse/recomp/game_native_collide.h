@@ -27,6 +27,7 @@
 #include <cstring>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
 
 #pragma STDC FP_CONTRACT OFF
@@ -146,7 +147,7 @@ inline void orthonormalize(std::uint64_t t, std::uint64_t eo, float x6, float x7
     st_lane0(o + 0x50, x6);
     st_lane0(o + 0x40, x7);
     st_lane0(o + 0x30, x8);
-    st<std::uint64_t>(o - 8, kRetOrthonormalizeToNormalize1);
+    st<std::uint64_t>(o - 8, game_build::current().ret_orthonormalize_to_normalize1());
     normalize(t + 0x10, o);
     {
         const float r1x = ldf(t + 0x10), r1y = ldf(t + 0x14), r1z = ldf(t + 0x18);
@@ -156,7 +157,7 @@ inline void orthonormalize(std::uint64_t t, std::uint64_t eo, float x6, float x7
         stf(t + 8, sub(mul(r1x, r2y), mul(r2x, r1y)));
         cp4(t + 0xC, o + 0x2C);
     }
-    st<std::uint64_t>(o - 8, kRetOrthonormalizeToNormalize2);
+    st<std::uint64_t>(o - 8, game_build::current().ret_orthonormalize_to_normalize2());
     normalize(t, o);
     const float r0x = ldf(t), r0y = ldf(t + 4), r0z = ldf(t + 8);
     const float r1x = ldf(t + 0x10), r1y = ldf(t + 0x14), r1z = ldf(t + 0x18);
@@ -226,7 +227,7 @@ inline void shortest_segment(std::uint64_t e, std::uint64_t rbp_v, std::uint64_t
         stf(r + 0x38, nwz);
         st16(r + 0x50, u16);
         cp16(r + 0x60, r + 0x30);
-        st<std::uint64_t>(r - 8, kRetSegmentToOrthonormalize);
+        st<std::uint64_t>(r - 8, game_build::current().ret_segment_to_orthonormalize());
         orthonormalize(r + 0x40, r - 8, ux, nwy, vy);
         const float n1x = ldf(r + 0x50), n1y = ldf(r + 0x54), n1z = ldf(r + 0x58);
         const float a0 = ldf(r + 0x70), a1 = ldf(r + 0x74), a2 = ldf(r + 0x78);
@@ -437,7 +438,7 @@ inline void quad_capsule(const CpuState& s, std::uint64_t e, std::uint64_t Q, st
         } else {
             st<std::uint64_t>(rq + 0x28, b - 0x20);
             st<std::uint64_t>(rq + 0x20, rq + 0x30);
-            st<std::uint64_t>(rq - 8, kRetQuadCapsuleToSegment);
+            st<std::uint64_t>(rq - 8, game_build::current().ret_quad_capsule_to_segment());
             // This function's xmm6..xmm15 at the call (upper lanes zero).
             const float lanes[10] = {s0, 0.0F, nx, p1y, p1z, ny, nz, p0y, p0x, p1x};
             std::uint8_t saves[10][16] = {};

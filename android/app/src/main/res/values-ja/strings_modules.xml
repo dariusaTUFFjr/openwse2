@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">%1$d件インストール済み</string>
+    <string name="modules_install_folder">インストールフォルダ</string>
+    <string name="modules_no_folder_selected">Warbandフォルダが選択されていません</string>
+    <string name="modules_scanning_short">%1$s をスキャン中…</string>
+    <string name="modules_scanning_detail">%1$s 内の Modules/*/module.ini をスキャン中…</string>
+    <string name="modules_empty_title_with_folder">モジュールが見つかりません</string>
+    <string name="modules_empty_title_no_folder">Warbandフォルダを選択</string>
+    <string name="modules_empty_default">モジュールを検出するにはWarbandフォルダを選択してください。</string>
+    <string name="modules_empty_rescan">モジュールが読み込まれていません。「再スキャン」をタップしてこのフォルダをスキャンしてください。</string>
+    <string name="modules_empty_none_in_tree">選択したフォルダ内に Modules/*/module.ini が見つかりませんでした。</string>
+
+    <string name="modules_scripts_present">あり</string>
+    <string name="modules_scripts_missing">なし</string>
+    <string name="modules_install_files_missing">%1$d件のファイルが不足</string>
+    <string name="modules_install_check_failed">確認に失敗</string>
+    <string name="modules_selected_section">選択中のモジュール</string>
+    <string name="modules_metric_path">パス</string>
+    <string name="modules_metric_install_check">インストール確認</string>
+    <string name="modules_metric_brf_resources">BRFリソース</string>
+    <string name="modules_brf_resources_value">共通 %1$d + MOD %2$d</string>
+    <string name="modules_view_missing_files">不足ファイルを表示</string>
+    <string name="modules_play_module">%1$s をプレイ</string>
+</resources>

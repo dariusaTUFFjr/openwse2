@@ -8,7 +8,7 @@ import org.wse2.android.launcher.art.ModuleArt
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class LauncherTab(val title: String, private val labelRes: Int) {
+enum class LauncherTab(val title: String, val labelRes: Int) {
     HOME("Home", R.string.tab_home),
     MODULES("Modules", R.string.tab_modules),
     SETTINGS("Settings", R.string.tab_settings),
@@ -263,7 +263,7 @@ data class HomeUiState(
     val selectedModule: ModuleChoice? = null,
     val installStatus: ModuleInstallStatus? = null,
     val heroArt: ModuleArt? = null,
-    val statusLog: String = "Ready.",
+    val statusLog: String = "",
     val gameLaunch: GameLaunchState = GameLaunchState.IDLE
 )
 
@@ -271,7 +271,7 @@ data class ModulesUiState(
     val modules: List<ModuleChoice> = emptyList(),
     val selectedIndex: Int = -1,
     val installStatuses: Map<String, ModuleInstallStatus> = emptyMap(),
-    val emptyMessage: String = "Select a Warband folder to discover modules."
+    val emptyMessage: String = ""
 ) {
     val selectedModule: ModuleChoice?
         get() = modules.getOrNull(selectedIndex)
@@ -347,9 +347,10 @@ data class AdvancedUiState(
     val customDriverSharedBuffers: Boolean = false,
     val strictTso: Boolean = false,
     val recordPgoProfile: Boolean = false,
-    val pgoProfileSummary: String = "None",
+    val hasPgoProfile: Boolean = false,
+    val pgoProfileSummary: String = "",
     val crashReportText: String? = null,
-    val statusLog: String = "Ready."
+    val statusLog: String = ""
 )
 
 sealed interface LauncherEvent {

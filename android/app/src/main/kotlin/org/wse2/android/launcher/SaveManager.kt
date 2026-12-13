@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import org.json.JSONObject
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import org.wse2.android.WseSafBridge
 import java.io.File
 import java.nio.ByteBuffer
@@ -266,28 +268,34 @@ object SaveManager {
         }
     }
 
-    fun restoreBackup(backup: File, target: File): Pair<Boolean, String> {
-        if (!backup.isFile) return false to "Backup file no longer exists."
+    fun restoreBackup(backup: File, target: File, context: Context): Pair<Boolean, String> {
+        fun str(resId: Int, vararg args: Any): String =
+            if (context != null) AppLanguage.getString(context, resId, *args) else ""
+        if (!backup.isFile) return false to str(R.string.saves_err_backup_missing)
         val header = inspectSaveFile(backup)
-        if (!header.valid) return false to "Backup header check failed: ${header.error}"
+        if (!header.valid) return false to str(R.string.saves_err_backup_header, header.error)
         val bytes = try {
             backup.readBytes()
         } catch (t: Throwable) {
-            return false to "Could not read backup: ${t.message ?: t.javaClass.simpleName}"
+            return false to str(R.string.saves_err_backup_read, t.message ?: t.javaClass.simpleName)
         }
         val ok = writeAtomicWithBackup(target, bytes)
-        return if (ok) true to "Restored ${target.name} from ${backup.name}." else false to "Failed to write ${target.name}."
+        return if (ok) {
+            true to str(R.string.saves_restored_from, target.name, backup.name)
+        } else {
+            false to str(R.string.saves_err_write_failed, target.name)
+        }
     }
 
     fun exportSaveToUri(context: Context, saveFile: File, destUri: Uri): Pair<Boolean, String> {
-        if (!saveFile.isFile) return false to "Save file does not exist."
+        if (!saveFile.isFile) return false to AppLanguage.getString(context, R.string.saves_err_file_missing)
         return try {
             context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
                 saveFile.inputStream().use { input -> input.copyTo(out, 1 shl 16) }
-            } ?: return false to "Could not open destination file."
-            true to "Exported ${saveFile.name} (${saveFile.length() / 1024} KB)."
+            } ?: return false to AppLanguage.getString(context, R.string.saves_err_dest_open)
+            true to AppLanguage.getString(context, R.string.saves_exported_ok, saveFile.name, saveFile.length() / 1024)
         } catch (t: Throwable) {
-            false to "Export failed: ${t.message ?: t.javaClass.simpleName}"
+            false to AppLanguage.getString(context, R.string.saves_err_export_failed, t.message ?: t.javaClass.simpleName)
         }
     }
 
@@ -300,22 +308,28 @@ object SaveManager {
     ): Pair<Boolean, String> {
         val bytes = try {
             context.contentResolver.openInputStream(srcUri)?.use { it.readBytes() }
-                ?: return false to "Could not read selected file."
+                ?: return false to AppLanguage.getString(context, R.string.saves_err_read_selected)
         } catch (t: Throwable) {
-            return false to "Could not open file: ${t.message ?: t.javaClass.simpleName}"
+            return false to AppLanguage.getString(context, R.string.saves_err_open_file, t.message ?: t.javaClass.simpleName)
         }
         val header = parseHeaderBytes(bytes)
         if (!header.valid) {
-            return false to "Refused import: ${header.error}"
+            return false to AppLanguage.getString(context, R.string.saves_err_refused_import, header.error)
         }
         val safeName = targetSlotFileName.trim().ifEmpty { "sg00.sav" }.let {
             if (it.lowercase().endsWith(".sav")) it else "$it.sav"
         }
         val dest = File(primarySaveDir(filesDir, moduleName), safeName)
         return if (writeAtomicWithBackup(dest, bytes)) {
-            true to "Imported ${header.playerName.ifBlank { safeName }} (Day ${header.day}) into $safeName."
+            true to AppLanguage.getString(
+                context,
+                R.string.saves_imported_ok,
+                header.playerName.ifBlank { safeName },
+                header.day,
+                safeName
+            )
         } else {
-            false to "Failed to write $safeName."
+            false to AppLanguage.getString(context, R.string.saves_err_write_failed, safeName)
         }
     }
 
@@ -326,11 +340,11 @@ object SaveManager {
     fun syncSavesToMirror(context: Context, filesDir: File, mirrorTreeUri: Uri): Pair<Int, String> {
         val user = UserStorage.userDir(filesDir)
         val wse2Docs = File(user, "Documents/Mount&Blade Warband WSE2")
-        if (!wse2Docs.isDirectory) return 0 to "No WSE2 saves yet."
+        if (!wse2Docs.isDirectory) return 0 to AppLanguage.getString(context, R.string.saves_mirror_no_saves)
         val prefs = context.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE)
         val bridge = WseSafBridge(context, mirrorTreeUri)
         val rootId = bridge.rootDocumentId()
-        if (rootId.isEmpty()) return 0 to "Mirror folder permission missing."
+        if (rootId.isEmpty()) return 0 to AppLanguage.getString(context, R.string.saves_mirror_permission_missing)
 
         fun ensureChildDir(parentId: String, name: String): String? {
             val kids = bridge.listChildren(parentId) ?: return null
@@ -343,7 +357,8 @@ object SaveManager {
             return bridge.createDirectory(parentId, name)
         }
 
-        val savesRootId = ensureChildDir(rootId, "WSE2_Saves") ?: return 0 to "Could not create WSE2_Saves folder."
+        val savesRootId = ensureChildDir(rootId, "WSE2_Saves")
+            ?: return 0 to AppLanguage.getString(context, R.string.saves_mirror_mkdir_failed)
         var synced = 0
         for (modDir in wse2Docs.listFiles()?.filter { it.isDirectory } ?: emptyList()) {
             val sgDir = File(modDir, "Savegames")
@@ -373,6 +388,10 @@ object SaveManager {
                 }
             }
         }
-        return synced to if (synced > 0) "Synced $synced save(s) to mirror." else "Saves already up to date."
+        return synced to if (synced > 0) {
+            AppLanguage.getString(context, R.string.saves_mirror_synced_count, synced)
+        } else {
+            AppLanguage.getString(context, R.string.saves_mirror_up_to_date)
+        }
     }
 }

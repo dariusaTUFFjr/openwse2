@@ -11,7 +11,7 @@ class RglConfigTest {
     private fun tempFilesDir(): java.io.File =
         java.nio.file.Files.createTempDirectory("rgl_store").toFile().also { it.deleteOnExit() }
 
-    // A cut-down rgl_config.ini as WSE2 v1.1.5.6 writes it: CRLF, sorted keys, typed prefixes.
+    // A cut-down rgl_config.ini as WSE2 v1.1.5.6 and v1.1.5.8 write it: CRLF, sorted keys, typed prefixes.
     private val wse2Ini = listOf(
         "[Battle]",
         "bBlood=true",
@@ -251,5 +251,168 @@ class RglConfigTest {
         assertEquals(RglConfigSource.MISSING, RglConfigStore.loadForModule(dir, "Perisno").second)
         assertEquals(30, RglConfigStore.loadForModule(dir, "Native").first.maxFramerate)
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun supportsWse2_1158KeysDefaultsAndClamping() {
+        val defaults = RglConfigState()
+        assertEquals(RglConfigOptions.RENDER_BACKEND_VULKAN, defaults.renderBackend)
+        assertTrue(defaults.waterWaves)
+        assertTrue(defaults.frameRateIndependentCamera)
+        assertTrue(defaults.lookAtHead)
+        assertEquals(0, defaults.numPhysicsThreads)
+
+        val ini1158 = listOf(
+            "[BattleAi]",
+            "bLookAtHead=false",
+            "[Graphics]",
+            "bBorderlessFullscreen=true",
+            "bFlipPresent=true",
+            "bWaterWaves=false",
+            "iRenderBackend=2",
+            "[Input]",
+            "bFrameRateIndependentCamera=false",
+            "[Threads]",
+            "iNumPhysicsThreads=99"
+        ).joinToString("\r\n", postfix = "\r\n")
+
+        val parsed = RglConfigCodec.parse(ini1158)
+        assertFalse(parsed.lookAtHead)
+        assertFalse(parsed.waterWaves)
+        assertEquals(RglConfigOptions.RENDER_BACKEND_VULKAN, parsed.renderBackend)
+        assertFalse(parsed.frameRateIndependentCamera)
+        assertEquals(64, parsed.numPhysicsThreads)
+
+        // Changing supported keys writes only those keys and keeps desktop-only keys verbatim.
+        val updated = parsed.copy(
+            waterWaves = true,
+            lookAtHead = true,
+            frameRateIndependentCamera = true,
+            numPhysicsThreads = 4
+        )
+        val out = RglIni.parse(RglConfigCodec.serialize(updated))
+        assertEquals("true", out.get("Graphics", "bBorderlessFullscreen"))
+        assertEquals("true", out.get("Graphics", "bFlipPresent"))
+        assertEquals("true", out.get("Graphics", "bWaterWaves"))
+        assertEquals("0", out.get("Graphics", "iRenderBackend"))
+        assertEquals("true", out.get("BattleAi", "bLookAtHead"))
+        assertEquals("true", out.get("Input", "bFrameRateIndependentCamera"))
+        assertEquals("4", out.get("Threads", "iNumPhysicsThreads"))
+    }
+
+    @Test
+    fun renderBackendAlwaysNormalizesToZero() {
+        // Every non-zero value (Windows default 1, DXVK 2 = 2, DXVK 3 = 3, garbage) parses and writes as 0.
+        for (raw in listOf("1", "2", "3", "-1", "42", "invalid")) {
+            val iniText = "[Graphics]\r\niRenderBackend=$raw\r\n"
+            val parsed = RglConfigCodec.parse(iniText)
+            assertEquals("raw=$raw should parse as 0", 0, parsed.renderBackend)
+            val serialized = RglIni.parse(RglConfigCodec.serialize(parsed))
+            assertEquals("raw=$raw should serialize as 0", "0", serialized.get("Graphics", "iRenderBackend"))
+        }
+
+        // Programmatic state updates with any non-zero value also write 0.
+        for (v in listOf(1, 2, 3)) {
+            val out = RglIni.parse(RglConfigCodec.serialize(RglConfigState(renderBackend = v)))
+            assertEquals("renderBackend=$v should write 0", "0", out.get("Graphics", "iRenderBackend"))
+        }
+
+        // An existing file with iRenderBackend=0 stays byte-for-byte identical; iRenderBackend=2 is rewritten to 0.
+        val zeroIni = "[Graphics]\r\niRenderBackend=0\r\n"
+        assertEquals(zeroIni, RglConfigCodec.serialize(RglConfigCodec.parse(zeroIni)))
+        val twoIni = "[Graphics]\r\niRenderBackend=2\r\n"
+        assertEquals(zeroIni, RglConfigCodec.serialize(RglConfigCodec.parse(twoIni)))
+    }
+
+    @Test
+    fun activateModuleConfigRewritesNonZeroRenderBackendAndLeavesMissingAlone() {
+        val dir = tempFilesDir()
+        try {
+            val modFile = RglConfigStore.moduleConfigFile(dir, "Native")
+            modFile.parentFile?.mkdirs()
+            val windowsIni = listOf(
+                "; Windows WSE2 1.1.5.8 config",
+                "[Graphics]",
+                "bBorderlessFullscreen=true",
+                "iRenderBackend=1",
+                "fGamma=2.200000",
+                "[Battle]",
+                "fBattleSize=1.000000"
+            ).joinToString("\r\n", postfix = "\r\n")
+            modFile.writeText(windowsIni, Charsets.UTF_8)
+
+            assertTrue(RglConfigStore.activateModuleConfig(dir, "Native"))
+            val activeFile = RglConfigStore.configFile(dir)
+            assertTrue(activeFile.isFile)
+            assertEquals(
+                windowsIni.replace("iRenderBackend=1", "iRenderBackend=0"),
+                activeFile.readText(Charsets.UTF_8)
+            )
+
+            // When a module has no config file, activateModuleConfig leaves the active file absent.
+            assertTrue(RglConfigStore.activateModuleConfig(dir, "FreshModule"))
+            assertFalse(activeFile.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flippingOneNew1158SwitchIn1156FileAddsExactlyOneLineInRightSection() {
+        val ini1156 = listOf(
+            "[Graphics]",
+            "fGamma=2.200000",
+            "bInstancing=true",
+            "",
+            "[BattleAi]",
+            "bUseNewAi=true",
+            "",
+            "[Input]",
+            "fMouseSensitivity=0.500000"
+        ).joinToString("\r\n", postfix = "\r\n")
+
+        val parsed = RglConfigCodec.parse(ini1156)
+
+        val waterExpected = listOf(
+            "[Graphics]",
+            "fGamma=2.200000",
+            "bInstancing=true",
+            "bWaterWaves=false",
+            "",
+            "[BattleAi]",
+            "bUseNewAi=true",
+            "",
+            "[Input]",
+            "fMouseSensitivity=0.500000"
+        ).joinToString("\r\n", postfix = "\r\n")
+        assertEquals(waterExpected, RglConfigCodec.serialize(parsed.copy(waterWaves = false)))
+
+        val headExpected = listOf(
+            "[Graphics]",
+            "fGamma=2.200000",
+            "bInstancing=true",
+            "",
+            "[BattleAi]",
+            "bUseNewAi=true",
+            "bLookAtHead=false",
+            "",
+            "[Input]",
+            "fMouseSensitivity=0.500000"
+        ).joinToString("\r\n", postfix = "\r\n")
+        assertEquals(headExpected, RglConfigCodec.serialize(parsed.copy(lookAtHead = false)))
+
+        val camExpected = listOf(
+            "[Graphics]",
+            "fGamma=2.200000",
+            "bInstancing=true",
+            "",
+            "[BattleAi]",
+            "bUseNewAi=true",
+            "",
+            "[Input]",
+            "fMouseSensitivity=0.500000",
+            "bFrameRateIndependentCamera=false"
+        ).joinToString("\r\n", postfix = "\r\n")
+        assertEquals(camExpected, RglConfigCodec.serialize(parsed.copy(frameRateIndependentCamera = false)))
     }
 }

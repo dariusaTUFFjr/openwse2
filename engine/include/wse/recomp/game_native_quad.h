@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
 
 #pragma STDC FP_CONTRACT OFF
@@ -150,8 +151,8 @@ inline std::uint64_t get_quad_at_position(CpuState* s, std::uint64_t grid_slot, 
     for (std::uint64_t i = 0; candidates < 0x2000; ) {
         const std::uint64_t e = ld<std::uint64_t>(ld<std::uint64_t>(cell) + 8U * static_cast<std::int64_t>(static_cast<std::int32_t>(i)));
         if ((ld<std::uint32_t>(e + 0x14) & 0x1200100U) == 0) {
-            const std::uint64_t mx = quad_detail::bound(s, e, 0x50, kGetMaxBoundVa, 0x48);
-            const std::uint64_t mn = quad_detail::bound(s, e, 0x48, kGetMinBoundVa, 0x38);
+            const std::uint64_t mx = quad_detail::bound(s, e, 0x50, game_build::current().get_max_bound, 0x48);
+            const std::uint64_t mn = quad_detail::bound(s, e, 0x48, game_build::current().get_min_bound, 0x38);
             if (p[0] >= ld<float>(mn) && p[1] >= ld<float>(mn + 4) && ld<float>(mx) >= p[0] && ld<float>(mx + 4) >= p[1]) {
                 ++candidates;
                 if (ld<std::int32_t>(e + 0x10) >= 0 && !(min_area > ld<float>(e + 0xE0)) && quad_contains(e, pos)) {
@@ -171,7 +172,7 @@ inline std::uint64_t get_quad_at_position(CpuState* s, std::uint64_t grid_slot, 
 // the x86 prologue does.
 inline void get_quad_at_position_fn(CpuState* s) {
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s->gpr[4] + 8)), &s->gpr[1], 8);
-    const std::uint64_t q = get_quad_at_position(s, kQuadGridSlotVa, s->gpr[2], s->gpr[8]);
+    const std::uint64_t q = get_quad_at_position(s, game_build::current().quad_grid_slot, s->gpr[2], s->gpr[8]);
     win64_return(*s, q);
 }
 

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_play_starting">Iniciando…</string>
+    <string name="home_play_game_open">Juego abierto</string>
+    <string name="home_subtitle_scanning">Buscando módulos en la carpeta…</string>
+    <string name="home_subtitle_no_modules">No se encontraron módulos de Warband en %1$s</string>
+    <string name="home_subtitle_pick_folder">Elige tu carpeta de Mount &amp; Blade: Warband</string>
+
+    <string name="home_status_starting_reason">Iniciando el juego. Esto tarda unos segundos.</string>
+    <string name="home_status_game_open_reason">El juego ya está abierto. Ciérralo para iniciarlo de nuevo.</string>
+    <string name="home_status_scanning_reason">Buscando módulos de Warband en %1$s…</string>
+    <string name="home_status_no_folder">Ninguna carpeta seleccionada</string>
+    <string name="home_status_no_folder_reason">Elige la carpeta de Warband que contiene Modules/ y CommonRes/.</string>
+    <string name="home_status_no_module">Sin módulo</string>
+    <string name="home_status_no_module_reason">No hay ningún módulo de Warband seleccionado.</string>
+    <string name="home_status_checking_files">Comprobando los archivos requeridos de Warband…</string>
+    <string name="home_status_ready">Listo para iniciar</string>
+    <string name="home_status_missing_files_reason">Faltan %1$d archivo(s) requerido(s) de Warband.</string>
+
+    <string name="home_controls_editor">Editor de controles</string>
+    <string name="home_view_details">Ver detalles</string>
+    <string name="home_choose_warband_folder">Elegir carpeta de Warband</string>
+    <string name="home_saves">Guardados</string>
+    <string name="home_change_folder">Cambiar carpeta</string>
+    <string name="home_modules_section">MÓDULOS</string>
+    <string name="home_all_modules">Todos los módulos</string>
+
+    <string name="dialog_safe_mode_title">El juego se cerró inesperadamente</string>
+    <string name="dialog_safe_mode_text">Algunos teléfonos ejecutan Warband con mayor estabilidad en modo seguro. Es un poco más lento y el juego se volverá a preparar en este teléfono la próxima vez que lo inicies, lo cual tarda un rato.\n\nPuedes cambiar esto más adelante en Avanzado &gt; Orden de memoria estricto.</string>
+    <string name="dialog_safe_mode_confirm">Usar modo seguro</string>
+    <string name="dialog_safe_mode_dismiss">Ahora no</string>
+
+    <string name="dialog_prepared_zip_title">¿Importar código preparado en PC?</string>
+    <string name="dialog_prepared_zip_unknown_size">tamaño desconocido</string>
+    <string name="dialog_prepared_zip_unknown_date">fecha desconocida</string>
+    <string name="dialog_prepared_zip_text">Se encontró %1$s (%2$s, modificado %3$s) en tu carpeta de Warband.\n\nComo este archivo contiene código ejecutable preparado en tu PC, WSE2 verificará cada archivo con su manifest.json SHA-256 antes de importarlo.</string>
+    <string name="dialog_prepared_zip_confirm">Verificar e importar</string>
+    <string name="dialog_verifying_zip_title">Verificando archivo de PC…</string>
+
+    <string name="dialog_scan_error_title">No se pudo leer esta carpeta</string>
+    <string name="dialog_scan_error_confirm">Elegir otra carpeta</string>
+
+    <string name="dialog_missing_files_title">Archivos faltantes (%1$s)</string>
+    <string name="dialog_missing_files_header">No se encontraron estos archivos de Warband:</string>
+    <string name="dialog_missing_files_footer">Elige la carpeta que contiene Modules/ y CommonRes/.</string>
+
+    <string name="dialog_warband_not_found_title">No se encontraron archivos de Warband</string>
+    <string name="dialog_warband_not_found_text">%1$s\n\nToca \"Elegir carpeta\" y selecciona la carpeta de Mount &amp; Blade: Warband (la que contiene Modules, Data y CommonRes).</string>
+</resources>

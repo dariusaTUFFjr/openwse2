@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">存档管理器（%1$s）</string>
+    <string name="saves_import_sav">导入 .sav</string>
+    <string name="saves_mirror_title">SAF 存档自动同步镜像</string>
+    <string name="saves_mirror_unconfigured">未配置。选择一个文件夹（Syncthing、云盘、SD 卡）以自动同步存档镜像。</string>
+    <string name="saves_mirror_active">镜像目标：%1$s</string>
+    <string name="saves_mirror_pick">选择镜像</string>
+    <string name="saves_mirror_sync_now">立即同步</string>
+    <string name="saves_mirror_turn_off">关闭</string>
+    <string name="saves_empty_for_module">尚未找到 %1$s 的存档。在游戏内保存的存档将显示在这里，并自动保留滚动备份。</string>
+    <string name="saves_slot_headline">%1$s · 第 %2$d 天（%3$d 级）</string>
+    <string name="saves_slot_sub_deleted">%1$s · 已删除 · %2$d 个备份可恢复</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d KB · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d KB · %3$s · %4$d 个备份</string>
+    <string name="saves_restore_bak">恢复 .bak%1$d</string>
+    <string name="saves_confirm_delete_title">删除 %1$s？</string>
+    <string name="saves_confirm_delete_text">存档将移至备份中，在“高级”中释放存档备份前您都可以随时在此恢复。</string>
+
+    <string name="saves_status_loading">正在加载存档…</string>
+    <string name="saves_status_syncing">正在同步存档至 %1$s…</string>
+    <string name="saves_status_mirror_off">已关闭存档自动同步镜像。</string>
+    <string name="saves_status_pick_mirror_first">请先选择镜像文件夹。</string>
+    <string name="saves_status_mirror_sync_failed">存档镜像同步失败：%1$s</string>
+    <string name="saves_status_deleted_kept">已删除 %1$s。在您释放存档备份前，它仍保留在备份中。</string>
+    <string name="saves_status_delete_failed">无法删除 %1$s。</string>
+
+    <string name="saves_err_backup_missing">备份文件已不存在。</string>
+    <string name="saves_err_backup_header">备份文件头校验失败：%1$s</string>
+    <string name="saves_err_backup_read">无法读取备份：%1$s</string>
+    <string name="saves_restored_from">已从 %2$s 恢复 %1$s。</string>
+    <string name="saves_err_write_failed">写入 %1$s 失败。</string>
+    <string name="saves_err_file_missing">存档文件不存在。</string>
+    <string name="saves_err_dest_open">无法打开目标文件。</string>
+    <string name="saves_exported_ok">已导出 %1$s（%2$d KB）。</string>
+    <string name="saves_err_export_failed">导出失败：%1$s</string>
+    <string name="saves_err_read_selected">无法读取所选文件。</string>
+    <string name="saves_err_open_file">无法打开文件：%1$s</string>
+    <string name="saves_err_refused_import">已拒绝导入：%1$s</string>
+    <string name="saves_imported_ok">已将 %1$s（第 %2$d 天）导入至 %3$s。</string>
+    <string name="saves_mirror_no_saves">暂无 WSE2 存档。</string>
+    <string name="saves_mirror_permission_missing">缺少镜像文件夹权限。</string>
+    <string name="saves_mirror_mkdir_failed">无法创建 WSE2_Saves 文件夹。</string>
+    <string name="saves_mirror_synced_count">已同步 %1$d 个存档至镜像。</string>
+    <string name="saves_mirror_up_to_date">存档已是最新状态。</string>
+
+    <string name="zip_status_verifying">正在校验 %1$s 中的 SHA-256 哈希…</string>
+    <string name="zip_status_progress">已校验并导入 %1$d 个代码分片、%2$d 张贴图…</string>
+    <string name="zip_status_progress_parts">已从 %2$s 校验并导入 %1$d 个分片…</string>
+    <string name="zip_status_done">已校验并导入 %1$d 个代码分片、%2$d 张贴图。</string>
+    <string name="zip_err_open">无法打开 %1$s。</string>
+</resources>

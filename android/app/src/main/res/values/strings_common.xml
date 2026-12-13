@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_language_system">System default</string>
+    <string name="settings_app_language_title">App language</string>
+    <string name="settings_app_language_supporting">Language used for the launcher and in-game menus</string>
+
+    <string name="common_ok">OK</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_close">Close</string>
+    <string name="common_done">Done</string>
+    <string name="common_save">Save</string>
+    <string name="common_reset">Reset</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_keep">Keep</string>
+    <string name="common_skip">Skip</string>
+    <string name="common_stop">Stop</string>
+    <string name="common_change">Change</string>
+    <string name="common_rescan">Rescan</string>
+    <string name="common_open">Open</string>
+    <string name="common_view">View</string>
+    <string name="common_clear">Clear</string>
+    <string name="common_copy">Copy</string>
+    <string name="common_share">Share</string>
+    <string name="common_run">Run</string>
+    <string name="common_launch">Launch</string>
+    <string name="common_import">Import</string>
+    <string name="common_export">Export</string>
+    <string name="common_free_up">Free up</string>
+    <string name="common_hide">Hide</string>
+    <string name="common_show">Show</string>
+    <string name="common_hide_chevron">Hide ▴</string>
+    <string name="common_show_chevron">Show ▾</string>
+    <string name="common_customize_chevron">Customize ▾</string>
+    <string name="common_ready">Ready</string>
+    <string name="common_ready_period">Ready.</string>
+    <string name="common_checking">Checking…</string>
+    <string name="common_working">Working…</string>
+    <string name="common_none">None</string>
+    <string name="common_selected">Selected</string>
+    <string name="common_choose_folder">Choose folder</string>
+    <string name="common_play">Play</string>
+    <string name="common_folder_generic">folder</string>
+    <string name="common_this_folder">this folder</string>
+    <string name="common_warband_folder">Warband folder</string>
+    <string name="common_size_mb">%1$d MB</string>
+    <string name="common_fps_upper_value">%1$d FPS</string>
+    <string name="common_missing_file_one">1 file missing</string>
+    <string name="common_missing_files_many">%1$d files missing</string>
+    <string name="common_missing_files_generic">Files missing</string>
+    <string name="common_required_files_unverified">Required Warband files could not be verified.</string>
+</resources>

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ingame_hud_starting">Starting the game…</string>
+    <string name="ingame_loading_status">Preparing translated code &amp; Vulkan shaders…</string>
+    <string name="ingame_loading_title" translatable="false">MOUNT &amp; BLADE: WARBAND</string>
+    <string name="ingame_edit_layout_hint">Drag buttons to move</string>
+    <string name="ingame_toast_picker_failed">Could not open the image picker.</string>
+    <string name="ingame_toast_image_failed">Could not load the selected image.</string>
+    <string name="ingame_err_start_engine">Could not start the game engine.</string>
+    <string name="ingame_err_stopped_with">The game stopped with an error: %1$s</string>
+    <string name="ingame_game_closed">Game closed.</string>
+    <string name="ingame_game_stopped_unexpectedly">The game stopped unexpectedly.</string>
+
+    <string name="overlay_action_resume">Resume</string>
+    <string name="overlay_action_keyboard">Keyboard</string>
+    <string name="overlay_action_edit_hud">Edit HUD</string>
+    <string name="overlay_action_exit">Exit</string>
+    <string name="overlay_action_confirm_exit">Confirm?</string>
+
+    <string name="overlay_tab_picture">Picture</string>
+    <string name="overlay_tab_controls">Controls</string>
+    <string name="overlay_tab_audio">Audio</string>
+    <string name="overlay_tab_session">Session</string>
+
+    <string name="overlay_target_fps">Target FPS</string>
+    <string name="overlay_fxaa_subtitle">Lightweight post-process AA</string>
+
+    <string name="overlay_show_touch_controls">Show touch controls</string>
+    <string name="overlay_hold_to_zoom">Hold to zoom</string>
+    <string name="overlay_button_size">Button size</string>
+    <string name="overlay_look_speed">Look speed</string>
+    <string name="overlay_more_controls">More control options ▾</string>
+    <string name="overlay_hide_extra_controls">Hide extra options ▴</string>
+    <string name="overlay_map_gestures_title">Map gestures (fewer map buttons)</string>
+    <string name="overlay_map_gestures_subtitle">2-finger rotate/pinch &amp; double-tap RMB; keeps battle buttons</string>
+    <string name="overlay_inventory_ctrl_title">Inventory Ctrl transfer</string>
+    <string name="overlay_inventory_ctrl_toggle">Toggle</string>
+    <string name="overlay_inventory_ctrl_hold">Hold</string>
+    <string name="overlay_inventory_ctrl_none">None (hold)</string>
+    <string name="overlay_gyro_zoom">Gyro aiming while zooming</string>
+    <string name="overlay_controller_sensitivity">Controller sensitivity</string>
+
+    <string name="overlay_sound_volume">Sound volume</string>
+    <string name="overlay_vibrate_on_hits">Vibrate on hits</string>
+    <string name="overlay_vibrate_when_hit">When you are hit</string>
+    <string name="overlay_vibrate_when_dealing">When landing a hit</string>
+    <string name="overlay_vibration_strength">Vibration strength</string>
+
+    <string name="overlay_game_menu_esc">Game Menu (ESC)</string>
+    <string name="overlay_quick_save_f12">Quick Save (F12)</string>
+    <string name="overlay_show_fps_stats">Show FPS stats</string>
+    <string name="overlay_show_fps_stats_subtitle">Drag to move · Tap to toggle compact mode</string>
+    <string name="overlay_compact_fps_badge">Compact FPS badge</string>
+    <string name="overlay_compact_fps_badge_subtitle">Shows only FPS to save screen space</string>
+    <string name="overlay_reset_fps_position">Reset FPS badge position</string>
+    <string name="overlay_session_tip">Tip: Android Back opens this menu. Top-left Esc pauses Warband.</string>
+    <string name="overlay_footer_saved">Changes apply live · Saved to %1$s</string>
+
+    <string name="kbd_paste">Paste</string>
+    <string name="kbd_mode_live">Live</string>
+    <string name="kbd_mode_draft">Draft</string>
+    <string name="kbd_hint_live">Streaming live keystrokes…</string>
+    <string name="kbd_hint_draft">Type text, then tap Enter…</string>
+    <string name="kbd_enter">↵ Enter</string>
+</resources>

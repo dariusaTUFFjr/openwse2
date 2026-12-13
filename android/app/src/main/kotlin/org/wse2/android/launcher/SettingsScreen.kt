@@ -1,5 +1,9 @@
 package org.wse2.android.launcher
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,10 +26,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.Wse2Theme
 import org.wse2.android.launcher.theme.wseBackdrop
@@ -44,13 +52,19 @@ import kotlin.math.roundToInt
 
 private val SettingsPlaceholderPerformance = PerformanceUiState.fromJson("{}")
 
-enum class SettingsCategory(val label: String) {
-    PERFORMANCE("Performance"),
-    GRAPHICS("Graphics"),
-    WORLD("Battle"),
-    GAMEPLAY("Gameplay"),
-    AUDIO_INPUT("Audio & Input"),
-    SYSTEM("System")
+enum class SettingsCategory(@StringRes val labelRes: Int) {
+    PERFORMANCE(R.string.settings_category_performance),
+    GRAPHICS(R.string.settings_category_graphics),
+    WORLD(R.string.settings_category_battle),
+    GAMEPLAY(R.string.settings_category_gameplay),
+    AUDIO_INPUT(R.string.settings_category_audio_input),
+    SYSTEM(R.string.settings_category_system)
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable
@@ -86,9 +100,7 @@ fun SettingsScreen(
     var showResetDialog by remember { mutableStateOf(false) }
 
     val categories = remember { SettingsCategory.entries }
-    val categoryTabs = remember(categories) {
-        categories.map { WseCategoryTab(label = it.label) }
-    }
+    val categoryTabs = categories.map { WseCategoryTab(label = stringResource(it.labelRes)) }
 
     Box(
         modifier = modifier
@@ -112,10 +124,14 @@ fun SettingsScreen(
                 ?: selectedModule?.folderName?.ifBlank { null }
                 ?: "Native"
             WseScreenHeader(
-                title = "Settings",
+                title = stringResource(R.string.tab_settings),
                 trailing = {
                     WseStatusDot(
-                        text = if (state.rglConfigReady) "$activeModLabel · Saved" else "$activeModLabel · Defaults",
+                        text = if (state.rglConfigReady) {
+                            stringResource(R.string.settings_status_saved, activeModLabel)
+                        } else {
+                            stringResource(R.string.settings_status_defaults, activeModLabel)
+                        },
                         tone = if (state.rglConfigReady) WseStatusTone.Ready else WseStatusTone.Neutral
                     )
                 }
@@ -184,15 +200,13 @@ fun SettingsScreen(
             ?: selectedModule?.folderName?.ifBlank { null }
             ?: "Native"
         WseDialog(
-            title = "Reset $activeModLabel settings?",
-            text = "Every setting in $activeModLabel's rgl_config.ini goes back to WSE2's own default " +
-                "the next time the game starts, including ones changed in the game's Options menu. " +
-                "The old file is kept as rgl_config.ini.before_reset.",
-            confirm = WseDialogAction("Reset") {
+            title = stringResource(R.string.settings_reset_dialog_title, activeModLabel),
+            text = stringResource(R.string.settings_reset_dialog_text, activeModLabel),
+            confirm = WseDialogAction(stringResource(R.string.common_reset)) {
                 showResetDialog = false
                 onResetRglConfig()
             },
-            dismiss = WseDialogAction("Cancel") { showResetDialog = false },
+            dismiss = WseDialogAction(stringResource(R.string.common_cancel)) { showResetDialog = false },
             onDismissRequest = { showResetDialog = false }
         )
     }
@@ -217,15 +231,22 @@ private fun PerformanceSettingsSection(
     onUiScaleChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit
 ) {
-    LauncherSectionHeader(title = "Performance presets")
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_performance_presets))
     LauncherGroupedCard {
         val presetIdx = LauncherDefaults.QUALITY_PRESET_KEYS
             .indexOf(perf.qualityPresetKey)
             .coerceAtLeast(0)
+        val presetLabels = listOf(
+            stringResource(R.string.settings_quality_low),
+            stringResource(R.string.settings_quality_medium),
+            stringResource(R.string.settings_quality_high),
+            stringResource(R.string.settings_quality_very_high),
+            stringResource(R.string.settings_quality_custom)
+        )
         TileGridListItem(
-            headline = "Quality preset",
-            supporting = "Sets texture size and the game's shadow and detail settings",
-            options = LauncherDefaults.QUALITY_PRESET_LABELS,
+            headline = stringResource(R.string.settings_quality_preset),
+            supporting = stringResource(R.string.settings_quality_preset_supporting),
+            options = presetLabels,
             selectedIndex = presetIdx,
             columns = 4,
             enabled = enabled,
@@ -238,12 +259,17 @@ private fun PerformanceSettingsSection(
         val capIdx = state.frameRateValues
             .indexOf(perf.frameRateCapHz)
             .coerceAtLeast(0)
+        val maxCapLabel = stringResource(R.string.settings_framerate_max)
         val compactCapLabels = state.frameRateValues.map { hz ->
-            if (hz <= 0) "Max" else "$hz"
+            if (hz <= 0) maxCapLabel else "$hz"
         }
-        val capReadout = if (perf.frameRateCapHz <= 0) "Uncapped" else "${perf.frameRateCapHz} FPS"
+        val capReadout = if (perf.frameRateCapHz <= 0) {
+            stringResource(R.string.settings_framerate_uncapped)
+        } else {
+            stringResource(R.string.common_fps_upper_value, perf.frameRateCapHz)
+        }
         TileGridListItem(
-            headline = "Frame-rate cap",
+            headline = stringResource(R.string.settings_framerate_cap),
             options = compactCapLabels,
             selectedIndex = capIdx,
             columns = compactCapLabels.size.coerceIn(1, 5),
@@ -256,8 +282,8 @@ private fun PerformanceSettingsSection(
         LauncherSectionDivider()
 
         SwitchListItem(
-            headline = "Sharpen picture (FSR)",
-            supporting = "Sharpens the 3D picture",
+            headline = stringResource(R.string.settings_sharpen_title),
+            supporting = stringResource(R.string.settings_sharpen_supporting),
             checked = pictureSharpen,
             enabled = enabled,
             onCheckedChange = onPictureSharpenChange
@@ -265,7 +291,7 @@ private fun PerformanceSettingsSection(
         LauncherSectionDivider()
 
         SwitchListItem(
-            headline = "Smooth jagged edges (FXAA)",
+            headline = stringResource(R.string.settings_fxaa_title),
             checked = pictureFxaa,
             enabled = enabled,
             onCheckedChange = onPictureFxaaChange
@@ -275,10 +301,14 @@ private fun PerformanceSettingsSection(
         val texIdx = LauncherDefaults.TEXTURE_SIZE_VALUES
             .indexOf(perf.maxTextureSize)
             .coerceAtLeast(0)
+        val noCapLabel = stringResource(R.string.settings_texture_no_cap)
+        val textureLabels = LauncherDefaults.TEXTURE_SIZE_VALUES.map { v ->
+            if (v <= 0) noCapLabel else "$v"
+        }
         TileGridListItem(
-            headline = "Texture size cap",
-            supporting = "Clamps oversized DDS textures to save mobile GPU memory",
-            options = LauncherDefaults.TEXTURE_SIZE_LABELS,
+            headline = stringResource(R.string.settings_texture_size_cap),
+            supporting = stringResource(R.string.settings_texture_size_cap_supporting),
+            options = textureLabels,
             selectedIndex = texIdx,
             columns = 3,
             enabled = enabled,
@@ -288,17 +318,25 @@ private fun PerformanceSettingsSection(
         )
     }
 
+    val stretchLabel = stringResource(R.string.settings_ui_aspect_stretch)
+    val aspectDisplay = if (perf.uiAspectKey == "stretch") stretchLabel else perf.uiAspectKey
     ProgressiveDisclosureCard(
-        title = "Display & language",
-        subtitle = "UI aspect (${perf.uiAspectKey}), text scale (${perf.uiScalePercent}%), language (${perf.language})"
+        title = stringResource(R.string.settings_display_language_title),
+        subtitle = stringResource(
+            R.string.settings_display_language_subtitle,
+            aspectDisplay,
+            perf.uiScalePercent,
+            perf.language
+        )
     ) {
         val aspectIdx = LauncherDefaults.UI_ASPECT_KEYS
             .indexOf(perf.uiAspectKey)
             .coerceAtLeast(0)
+        val uiAspectLabels = listOf("4:3", "16:9", stretchLabel)
         SegmentedListItem(
-            headline = "UI aspect",
-            supporting = "Keeps 2D menus undistorted on tall phone screens",
-            options = LauncherDefaults.UI_ASPECT_LABELS,
+            headline = stringResource(R.string.settings_ui_aspect),
+            supporting = stringResource(R.string.settings_ui_aspect_supporting),
+            options = uiAspectLabels,
             selectedIndex = aspectIdx,
             enabled = enabled,
             showSelectedIcon = true,
@@ -308,7 +346,7 @@ private fun PerformanceSettingsSection(
         )
         LauncherSectionDivider()
         SliderListItem(
-            headline = "UI text scale",
+            headline = stringResource(R.string.settings_ui_text_scale),
             persistedPercent = perf.uiScalePercent,
             minPercent = LauncherDefaults.UI_SCALE_MIN,
             maxPercent = LauncherDefaults.UI_SCALE_MAX,
@@ -317,30 +355,59 @@ private fun PerformanceSettingsSection(
             onCommitPercent = onUiScaleChange
         )
         LauncherSectionDivider()
+        val context = LocalContext.current
+        val currentAppLangTag = remember(context) { AppLanguage.getTag(context) }
+        val systemDefaultLabel = stringResource(R.string.app_language_system)
+        val appLangLabels = AppLanguage.OPTIONS.map { opt -> opt.nativeLabel ?: systemDefaultLabel }
+        val appLangIdx = AppLanguage.OPTIONS.indexOfFirst { it.tag == currentAppLangTag }.coerceAtLeast(0)
+        ExposedDropdownListItem(
+            headline = stringResource(R.string.settings_app_language_title),
+            options = appLangLabels,
+            selectedIndex = appLangIdx,
+            enabled = true,
+            onSelected = { idx ->
+                val nextTag = AppLanguage.OPTIONS[idx].tag
+                if (nextTag != currentAppLangTag) {
+                    AppLanguage.setTag(context, nextTag)
+                    context.findActivity()?.recreate()
+                }
+            },
+            supporting = stringResource(R.string.settings_app_language_supporting)
+        )
+        LauncherSectionDivider()
         val langOptions = state.languageOptions.ifEmpty { listOf("en") }
         val langIdx = langOptions.indexOf(perf.language).coerceAtLeast(0)
         ExposedDropdownListItem(
-            headline = "Game language",
+            headline = stringResource(R.string.settings_game_language),
             options = langOptions,
             selectedIndex = langIdx,
             enabled = enabled,
             onSelected = { idx ->
                 onLanguageChange(langOptions[idx])
             },
-            supporting = "Detected from the install's languages/ folder"
+            supporting = stringResource(R.string.settings_game_language_supporting)
         )
     }
 
     ProgressiveDisclosureCard(
-        title = "Advanced presentation & thermal",
-        subtitle = "Present mode, thermal throttling & LOD scaling"
+        title = stringResource(R.string.settings_adv_presentation_title),
+        subtitle = stringResource(R.string.settings_adv_presentation_subtitle)
     ) {
         val modeIdx = state.presentModeKeys
             .indexOf(perf.presentModeKey)
             .coerceAtLeast(0)
+        val presentModeLabels = state.presentModeKeys.map { key ->
+            when (key) {
+                "fifo" -> stringResource(R.string.settings_present_fifo)
+                "mailbox" -> stringResource(R.string.settings_present_mailbox)
+                "immediate" -> stringResource(R.string.settings_present_immediate)
+                "fifo_relaxed" -> stringResource(R.string.settings_present_fifo_relaxed)
+                else -> key
+            }
+        }
         ExposedDropdownListItem(
-            headline = "Present mode",
-            options = state.presentModeLabels,
+            headline = stringResource(R.string.settings_present_mode),
+            options = presentModeLabels,
             selectedIndex = modeIdx,
             enabled = enabled,
             onSelected = { idx ->
@@ -349,15 +416,15 @@ private fun PerformanceSettingsSection(
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Thermal headroom throttling",
-            supporting = "Adjusts LOD bias and FPS as the phone warms up",
+            headline = stringResource(R.string.settings_thermal_throttling),
+            supporting = stringResource(R.string.settings_thermal_throttling_supporting),
             checked = perf.thermalThrottlingEnabled,
             enabled = enabled,
             onCheckedChange = onThermalThrottlingChange
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "LOD bias scaling under thermal load",
+            headline = stringResource(R.string.settings_lod_bias_scaling),
             checked = perf.lodBiasScalingEnabled,
             enabled = enabled,
             onCheckedChange = onLodBiasScalingChange
@@ -370,33 +437,41 @@ private fun RglGraphicsSettingsSection(
     rgl: RglConfigState,
     onUpdate: ((RglConfigState) -> RglConfigState) -> Unit
 ) {
-    LauncherSectionHeader(title = "Picture")
+    val context = LocalContext.current
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_picture))
     LauncherGroupedCard {
         SwitchListItem(
-            headline = "Shadows",
-            supporting = "Shadows from the sun on the scene",
+            headline = stringResource(R.string.settings_shadows),
+            supporting = stringResource(R.string.settings_shadows_supporting),
             checked = rgl.shadows,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(shadows = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Character shadows",
+            headline = stringResource(R.string.settings_character_shadows),
             checked = rgl.characterShadows,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(characterShadows = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Particle effects",
-            supporting = "Smoke, dust, sparks and weather",
+            headline = stringResource(R.string.settings_particles),
+            supporting = stringResource(R.string.settings_particles_supporting),
             checked = rgl.particles,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(particles = v) } }
         )
         LauncherSectionDivider()
+        SwitchListItem(
+            headline = stringResource(R.string.settings_water_waves),
+            checked = rgl.waterWaves,
+            enabled = true,
+            onCheckedChange = { v -> onUpdate { it.copy(waterWaves = v) } }
+        )
+        LauncherSectionDivider()
         FloatSliderListItem(
-            headline = "Character detail",
+            headline = stringResource(R.string.settings_character_detail),
             persistedValue = rgl.characterDetail,
             minValue = 0f,
             maxValue = 1f,
@@ -407,24 +482,24 @@ private fun RglGraphicsSettingsSection(
         )
         LauncherSectionDivider()
         FloatSliderListItem(
-            headline = "Tree detail distance",
-            supporting = "Beyond this, trees and plants are drawn simpler",
+            headline = stringResource(R.string.settings_tree_detail_distance),
+            supporting = stringResource(R.string.settings_tree_detail_distance_supporting),
             persistedValue = rgl.floraDegradeDistance,
             minValue = 20f,
             maxValue = 300f,
             step = 5f,
             enabled = true,
-            formatValue = { "${it.roundToInt()} m" },
+            formatValue = { context.getString(R.string.settings_meters_value, it.roundToInt()) },
             onCommitValue = { v -> onUpdate { it.copy(floraDegradeDistance = v) } }
         )
     }
 
     ProgressiveDisclosureCard(
-        title = "Advanced rendering & frame rate",
-        subtitle = "Gamma, on-demand textures, instancing & VSync"
+        title = stringResource(R.string.settings_adv_rendering_title),
+        subtitle = stringResource(R.string.settings_adv_rendering_subtitle)
     ) {
         FloatSliderListItem(
-            headline = "Gamma",
+            headline = stringResource(R.string.settings_gamma),
             persistedValue = rgl.gamma,
             minValue = 1.0f,
             maxValue = 3.0f,
@@ -435,42 +510,42 @@ private fun RglGraphicsSettingsSection(
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Load textures as needed",
-            supporting = "Uses less memory; a texture can show blurry for a moment",
+            headline = stringResource(R.string.settings_on_demand_textures),
+            supporting = stringResource(R.string.settings_on_demand_textures_supporting),
             checked = rgl.useOnDemandTextures,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(useOnDemandTextures = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Instancing",
-            supporting = "Draws repeated props and plants together",
+            headline = stringResource(R.string.settings_instancing),
+            supporting = stringResource(R.string.settings_instancing_supporting),
             checked = rgl.useInstancing,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(useInstancing = v) } }
         )
         LauncherSectionDivider()
         IntSliderListItem(
-            headline = "Game frame-rate limit",
-            supporting = "Follows the frame-rate cap under Performance",
+            headline = stringResource(R.string.settings_game_framerate_limit),
+            supporting = stringResource(R.string.settings_game_framerate_limit_supporting),
             persistedValue = rgl.maxFramerate.coerceIn(30, 240),
             minValue = 30,
             maxValue = 240,
             step = 10,
             enabled = true,
-            formatValue = { "$it FPS" },
+            formatValue = { context.getString(R.string.common_fps_upper_value, it) },
             onCommitValue = { v -> onUpdate { it.copy(maxFramerate = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Vertical sync",
+            headline = stringResource(R.string.settings_vsync),
             checked = rgl.forceVsync,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(forceVsync = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Show the game's frame rate",
+            headline = stringResource(R.string.settings_show_game_framerate),
             checked = rgl.showFramerate,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showFramerate = v) } }
@@ -484,41 +559,56 @@ private fun RglBattleSettingsSection(
     selectedModule: ModuleChoice?,
     onUpdate: ((RglConfigState) -> RglConfigState) -> Unit
 ) {
+    val context = LocalContext.current
     val moduleRange = selectedModule?.battleSizeRange
     val moduleName = selectedModule?.displayName?.ifBlank { null } ?: selectedModule?.folderName
     val bounds = rgl.battleSizeTroopBounds(moduleRange)
     val currentTroops = rgl.battleSizeTroops(moduleRange).coerceIn(bounds.first, bounds.last)
-    LauncherSectionHeader(title = "Battle size")
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_battle_size))
     LauncherGroupedCard {
         IntSliderListItem(
-            headline = "Battle size",
+            headline = stringResource(R.string.settings_battle_size),
             supporting = if (moduleName != null) {
-                "$moduleName allows ${bounds.first} to ${bounds.last} soldiers"
+                stringResource(R.string.settings_battle_size_module_range, moduleName, bounds.first, bounds.last)
             } else {
-                "Soldiers on the field at once (${bounds.first} to ${bounds.last})"
+                stringResource(R.string.settings_battle_size_generic_range, bounds.first, bounds.last)
             },
             persistedValue = currentTroops,
             minValue = bounds.first,
             maxValue = bounds.last,
             step = 1,
             enabled = bounds.last > bounds.first,
-            formatValue = { v -> "$v soldiers" },
+            formatValue = { v -> context.getString(R.string.settings_soldiers_value, v) },
             onCommitValue = { troops -> onUpdate { it.withBattleSizeTroops(troops, moduleRange) } }
         )
     }
 
-    LauncherSectionHeader(title = "Battle & difficulty")
+    val combatSpeedLabels = listOf(
+        stringResource(R.string.settings_combat_speed_slowest),
+        stringResource(R.string.settings_combat_speed_slower),
+        stringResource(R.string.settings_combat_speed_normal),
+        stringResource(R.string.settings_combat_speed_faster),
+        stringResource(R.string.settings_combat_speed_fastest)
+    )
+    val damageLabels = listOf("1/4", "1/2", stringResource(R.string.settings_damage_full))
+    val aiLevelLabels = listOf(
+        stringResource(R.string.settings_ai_good),
+        stringResource(R.string.settings_ai_average),
+        stringResource(R.string.settings_ai_poor)
+    )
+
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_battle_difficulty))
     LauncherGroupedCard {
         SwitchListItem(
-            headline = "Blood",
+            headline = stringResource(R.string.settings_blood),
             checked = rgl.enableBlood,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(enableBlood = v) } }
         )
         LauncherSectionDivider()
         TileGridListItem(
-            headline = "Combat speed",
-            options = RglConfigOptions.COMBAT_SPEED_LABELS,
+            headline = stringResource(R.string.settings_combat_speed),
+            options = combatSpeedLabels,
             selectedIndex = rgl.combatSpeed.coerceIn(0, 4),
             columns = 3,
             enabled = true,
@@ -526,8 +616,8 @@ private fun RglBattleSettingsSection(
         )
         LauncherSectionDivider()
         TileGridListItem(
-            headline = "Damage to you",
-            options = RglConfigOptions.DAMAGE_LABELS,
+            headline = stringResource(R.string.settings_damage_to_you),
+            options = damageLabels,
             selectedIndex = RglConfigOptions.nearestIndex(RglConfigOptions.DAMAGE_VALUES, rgl.damageToPlayer),
             columns = 3,
             enabled = true,
@@ -535,8 +625,8 @@ private fun RglBattleSettingsSection(
         )
         LauncherSectionDivider()
         TileGridListItem(
-            headline = "Damage to your troops",
-            options = RglConfigOptions.DAMAGE_LABELS,
+            headline = stringResource(R.string.settings_damage_to_troops),
+            options = damageLabels,
             selectedIndex = RglConfigOptions.nearestIndex(RglConfigOptions.DAMAGE_VALUES, rgl.damageToFriends),
             columns = 3,
             enabled = true,
@@ -544,17 +634,25 @@ private fun RglBattleSettingsSection(
         )
         LauncherSectionDivider()
         TileGridListItem(
-            headline = "Battle AI",
-            options = RglConfigOptions.AI_LEVEL_LABELS,
+            headline = stringResource(R.string.settings_battle_ai),
+            options = aiLevelLabels,
             selectedIndex = rgl.reduceCombatAi.coerceIn(0, 2),
             columns = 3,
             enabled = true,
             onSelected = { idx -> onUpdate { it.copy(reduceCombatAi = idx) } }
         )
         LauncherSectionDivider()
+        SwitchListItem(
+            headline = stringResource(R.string.settings_look_at_head),
+            supporting = stringResource(R.string.settings_look_at_head_supporting),
+            checked = rgl.lookAtHead,
+            enabled = true,
+            onCheckedChange = { v -> onUpdate { it.copy(lookAtHead = v) } }
+        )
+        LauncherSectionDivider()
         TileGridListItem(
-            headline = "Campaign AI",
-            options = RglConfigOptions.AI_LEVEL_LABELS,
+            headline = stringResource(R.string.settings_campaign_ai),
+            options = aiLevelLabels,
             selectedIndex = rgl.reduceCampaignAi.coerceIn(0, 2),
             columns = 3,
             enabled = true,
@@ -568,27 +666,49 @@ private fun RglGameplaySettingsSection(
     rgl: RglConfigState,
     onUpdate: ((RglConfigState) -> RglConfigState) -> Unit
 ) {
-    LauncherSectionHeader(title = "Combat controls")
+    val attackControlLabels = listOf(
+        stringResource(R.string.settings_ctrl_mouse_movement),
+        stringResource(R.string.settings_ctrl_inverse_mouse),
+        stringResource(R.string.settings_ctrl_relative_enemy),
+        stringResource(R.string.settings_ctrl_movement_keys)
+    )
+    val defendControlLabels = listOf(
+        stringResource(R.string.settings_ctrl_automatic),
+        stringResource(R.string.settings_ctrl_mouse_movement),
+        stringResource(R.string.settings_ctrl_inverse_mouse),
+        stringResource(R.string.settings_ctrl_movement_keys)
+    )
+    val lanceControlLabels = listOf(
+        stringResource(R.string.settings_ctrl_automatic),
+        stringResource(R.string.settings_lance_manual_easy),
+        stringResource(R.string.settings_lance_manual_hard)
+    )
+    val horseCameraLabels = listOf(
+        stringResource(R.string.settings_horse_camera_never),
+        stringResource(R.string.settings_horse_camera_on_horse),
+        stringResource(R.string.settings_horse_camera_always)
+    )
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_combat_controls))
     LauncherGroupedCard {
         ExposedDropdownListItem(
-            headline = "Attack direction",
-            options = RglConfigOptions.ATTACK_CONTROL_LABELS,
+            headline = stringResource(R.string.settings_attack_direction),
+            options = attackControlLabels,
             selectedIndex = rgl.attackDirectionControl.coerceIn(0, 3),
             enabled = true,
             onSelected = { idx -> onUpdate { it.copy(attackDirectionControl = idx) } }
         )
         LauncherSectionDivider()
         ExposedDropdownListItem(
-            headline = "Block direction",
-            options = RglConfigOptions.DEFEND_CONTROL_LABELS,
+            headline = stringResource(R.string.settings_block_direction),
+            options = defendControlLabels,
             selectedIndex = rgl.defendDirectionControl.coerceIn(0, 3),
             enabled = true,
             onSelected = { idx -> onUpdate { it.copy(defendDirectionControl = idx) } }
         )
         LauncherSectionDivider()
         TileGridListItem(
-            headline = "Lance control",
-            options = RglConfigOptions.LANCE_CONTROL_LABELS,
+            headline = stringResource(R.string.settings_lance_control),
+            options = lanceControlLabels,
             selectedIndex = rgl.lanceControl.coerceIn(0, 2),
             columns = 3,
             enabled = true,
@@ -596,8 +716,8 @@ private fun RglGameplaySettingsSection(
         )
         LauncherSectionDivider()
         TileGridListItem(
-            headline = "Turn camera with horse",
-            options = RglConfigOptions.HORSE_CAMERA_LABELS,
+            headline = stringResource(R.string.settings_turn_camera_horse),
+            options = horseCameraLabels,
             selectedIndex = rgl.horseCameraMode.coerceIn(0, 2),
             columns = 3,
             enabled = true,
@@ -606,53 +726,53 @@ private fun RglGameplaySettingsSection(
     }
 
     ProgressiveDisclosureCard(
-        title = "On-screen HUD & combat messages",
-        subtitle = "Crosshair, reticle, attack arrow & damage/XP feed"
+        title = stringResource(R.string.settings_hud_messages_title),
+        subtitle = stringResource(R.string.settings_hud_messages_subtitle)
     ) {
         SwitchListItem(
-            headline = "Crosshair",
+            headline = stringResource(R.string.settings_crosshair),
             checked = rgl.showCrosshair,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showCrosshair = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Aiming reticle",
+            headline = stringResource(R.string.settings_aiming_reticle),
             checked = rgl.showReticle,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showReticle = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Attack direction arrow",
+            headline = stringResource(R.string.settings_attack_direction_arrow),
             checked = rgl.showAttackDirection,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showAttackDirection = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Damage messages",
+            headline = stringResource(R.string.settings_damage_messages),
             checked = rgl.showDamage,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showDamage = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Shot difficulty messages",
+            headline = stringResource(R.string.settings_shot_difficulty_messages),
             checked = rgl.showShotDifficulty,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showShotDifficulty = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Casualty messages",
+            headline = stringResource(R.string.settings_casualty_messages),
             checked = rgl.showCasualties,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showCasualties = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Experience messages",
+            headline = stringResource(R.string.settings_experience_messages),
             checked = rgl.showExperienceGain,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showExperienceGain = v) } }
@@ -671,17 +791,17 @@ private fun AudioInputSettingsSection(
     onUpdateRgl: ((RglConfigState) -> RglConfigState) -> Unit,
     onOpenControlsEditor: (() -> Unit)? = null
 ) {
-    LauncherSectionHeader(title = "Audio")
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_audio))
     LauncherGroupedCard {
         SwitchListItem(
-            headline = "Music",
+            headline = stringResource(R.string.settings_music),
             checked = rgl.music,
             enabled = true,
             onCheckedChange = { v -> onUpdateRgl { it.copy(music = v) } }
         )
         LauncherSectionDivider()
         FloatSliderListItem(
-            headline = "Music volume",
+            headline = stringResource(R.string.settings_music_volume),
             persistedValue = rgl.musicVolume,
             minValue = 0f,
             maxValue = 1f,
@@ -692,14 +812,14 @@ private fun AudioInputSettingsSection(
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Sound effects",
+            headline = stringResource(R.string.settings_sound_effects),
             checked = rgl.sound,
             enabled = true,
             onCheckedChange = { v -> onUpdateRgl { it.copy(sound = v) } }
         )
         LauncherSectionDivider()
         FloatSliderListItem(
-            headline = "Sound effects volume",
+            headline = stringResource(R.string.settings_sound_effects_volume),
             persistedValue = rgl.soundVolume,
             minValue = 0f,
             maxValue = 1f,
@@ -710,15 +830,15 @@ private fun AudioInputSettingsSection(
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Same pitch for every sound",
-            supporting = "Turns off the small pitch changes between repeats",
+            headline = stringResource(R.string.settings_same_pitch),
+            supporting = stringResource(R.string.settings_same_pitch_supporting),
             checked = rgl.disableFrequencyVariation,
             enabled = true,
             onCheckedChange = { v -> onUpdateRgl { it.copy(disableFrequencyVariation = v) } }
         )
     }
 
-    LauncherSectionHeader(title = "Touch, sensors & controls")
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_touch_sensors))
     LauncherGroupedCard {
         if (onOpenControlsEditor != null) {
             Column(
@@ -728,7 +848,7 @@ private fun AudioInputSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 WseSecondaryButton(
-                    text = "Open Controls Editor (buttons, icons, colors & controller)",
+                    text = stringResource(R.string.settings_open_controls_editor),
                     onClick = onOpenControlsEditor,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -736,11 +856,11 @@ private fun AudioInputSettingsSection(
             LauncherSectionDivider()
         }
         SwitchListItem(
-            headline = "Opt-in gyro aiming (Mission)",
+            headline = stringResource(R.string.settings_gyro_aim_mission),
             supporting = if (state.hasPhoneGyro) {
-                "Tilt device or controller for fine ranged aiming"
+                stringResource(R.string.settings_gyro_aim_phone_supporting)
             } else {
-                "No phone gyroscope detected; controller gyro only"
+                stringResource(R.string.settings_gyro_aim_no_phone_supporting)
             },
             checked = perf.gyroAimEnabled,
             enabled = perfEnabled,
@@ -748,21 +868,21 @@ private fun AudioInputSettingsSection(
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Pinch-to-zoom (Campaign map)",
+            headline = stringResource(R.string.settings_pinch_zoom_map),
             checked = perf.pinchZoomEnabled,
             enabled = perfEnabled,
             onCheckedChange = onPinchZoomChange
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Gamepad vibration",
+            headline = stringResource(R.string.settings_gamepad_vibration),
             checked = rgl.enableGamepadVibration,
             enabled = true,
             onCheckedChange = { v -> onUpdateRgl { it.copy(enableGamepadVibration = v) } }
         )
         LauncherSectionDivider()
         FloatSliderListItem(
-            headline = "Look sensitivity",
+            headline = stringResource(R.string.settings_look_sensitivity),
             persistedValue = rgl.mouseSensitivity,
             minValue = 0.05f,
             maxValue = 3.0f,
@@ -773,7 +893,7 @@ private fun AudioInputSettingsSection(
         )
         LauncherSectionDivider()
         FloatSliderListItem(
-            headline = "Up-down look speed",
+            headline = stringResource(R.string.settings_up_down_look_speed),
             persistedValue = rgl.mouseYScale,
             minValue = 0.25f,
             maxValue = 4.0f,
@@ -784,10 +904,17 @@ private fun AudioInputSettingsSection(
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Invert up-down look",
+            headline = stringResource(R.string.settings_invert_up_down_look),
             checked = rgl.invertMouseY,
             enabled = true,
             onCheckedChange = { v -> onUpdateRgl { it.copy(invertMouseY = v) } }
+        )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = stringResource(R.string.settings_framerate_independent_camera),
+            checked = rgl.frameRateIndependentCamera,
+            enabled = true,
+            onCheckedChange = { v -> onUpdateRgl { it.copy(frameRateIndependentCamera = v) } }
         )
     }
 }
@@ -800,11 +927,11 @@ private fun RglSystemSettingsSection(
     onRequestReset: () -> Unit
 ) {
     val colors = LocalWseColors.current
-    LauncherSectionHeader(title = "Cheats")
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_cheats))
     LauncherGroupedCard {
         SwitchListItem(
-            headline = "Cheats",
-            supporting = "Turns on Warband's cheat keys and the cheats menu",
+            headline = stringResource(R.string.settings_section_cheats),
+            supporting = stringResource(R.string.settings_cheats_supporting),
             checked = rgl.cheatMode,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(cheatMode = v) } }
@@ -812,20 +939,24 @@ private fun RglSystemSettingsSection(
     }
 
     ProgressiveDisclosureCard(
-        title = "Developer tools & config file",
-        subtitle = if (state.rglConfigReady) "Edit mode, render stats & reset (${rgl.ini.keyCount} keys)" else "Edit mode, render stats & reset"
+        title = stringResource(R.string.settings_dev_config_title),
+        subtitle = if (state.rglConfigReady) {
+            stringResource(R.string.settings_dev_config_subtitle_keys, rgl.ini.keyCount)
+        } else {
+            stringResource(R.string.settings_dev_config_subtitle_default)
+        }
     ) {
         SwitchListItem(
-            headline = "Edit mode",
-            supporting = "Scene editing tools",
+            headline = stringResource(R.string.settings_edit_mode),
+            supporting = stringResource(R.string.settings_edit_mode_supporting),
             checked = rgl.enableEditMode,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(enableEditMode = v) } }
         )
         LauncherSectionDivider()
         SwitchListItem(
-            headline = "Rendering diagnostics",
-            supporting = "Shows the game's render statistics and lists CPU-skinned meshes in rgl_log.txt",
+            headline = stringResource(R.string.settings_rendering_diagnostics),
+            supporting = stringResource(R.string.settings_rendering_diagnostics_supporting),
             checked = rgl.showRenderStats,
             enabled = true,
             onCheckedChange = { v -> onUpdate { it.copy(showRenderStats = v) } }
@@ -840,13 +971,21 @@ private fun RglSystemSettingsSection(
             WseKeyValueGrid(
                 items = listOf(
                     WseMetricItem(
-                        label = "Module config",
-                        value = if (state.rglConfigReady) "Saved" else "Made on first start",
+                        label = stringResource(R.string.settings_metric_module_config),
+                        value = if (state.rglConfigReady) {
+                            stringResource(R.string.settings_metric_saved)
+                        } else {
+                            stringResource(R.string.settings_metric_first_start)
+                        },
                         accentValue = state.rglConfigReady
                     ),
                     WseMetricItem(
-                        label = "Settings",
-                        value = if (rgl.ini.keyCount > 0) "${rgl.ini.keyCount} in file" else "None yet"
+                        label = stringResource(R.string.settings_metric_settings),
+                        value = if (rgl.ini.keyCount > 0) {
+                            stringResource(R.string.settings_metric_keys_in_file, rgl.ini.keyCount)
+                        } else {
+                            stringResource(R.string.settings_metric_none_yet)
+                        }
                     )
                 ),
                 columns = 2
@@ -857,7 +996,7 @@ private fun RglSystemSettingsSection(
                 color = colors.onSurfaceVariant
             )
             WseSecondaryButton(
-                text = "Reset this module's settings",
+                text = stringResource(R.string.settings_reset_module_button),
                 onClick = onRequestReset,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -901,7 +1040,11 @@ internal fun ProgressiveDisclosureCard(
                 }
             }
             Text(
-                text = if (expanded) "Hide ▴" else "Show ▾",
+                text = if (expanded) {
+                    stringResource(R.string.common_hide_chevron)
+                } else {
+                    stringResource(R.string.common_show_chevron)
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.accent
             )

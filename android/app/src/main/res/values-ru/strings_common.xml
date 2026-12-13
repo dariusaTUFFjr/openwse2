@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_language_system">Язык системы</string>
+    <string name="settings_app_language_title">Язык приложения</string>
+    <string name="settings_app_language_supporting">Язык лаунчера и внутриигровых меню</string>
+
+    <string name="common_ok">ОК</string>
+    <string name="common_cancel">Отмена</string>
+    <string name="common_close">Закрыть</string>
+    <string name="common_done">Готово</string>
+    <string name="common_save">Сохранить</string>
+    <string name="common_reset">Сбросить</string>
+    <string name="common_delete">Удалить</string>
+    <string name="common_keep">Оставить</string>
+    <string name="common_skip">Пропустить</string>
+    <string name="common_stop">Стоп</string>
+    <string name="common_change">Изменить</string>
+    <string name="common_rescan">Обновить</string>
+    <string name="common_open">Открыть</string>
+    <string name="common_view">Просмотр</string>
+    <string name="common_clear">Очистить</string>
+    <string name="common_copy">Копировать</string>
+    <string name="common_share">Поделиться</string>
+    <string name="common_run">Запустить</string>
+    <string name="common_launch">Запуск</string>
+    <string name="common_import">Импорт</string>
+    <string name="common_export">Экспорт</string>
+    <string name="common_free_up">Освободить</string>
+    <string name="common_hide">Скрыть</string>
+    <string name="common_show">Показать</string>
+    <string name="common_hide_chevron">Скрыть ▴</string>
+    <string name="common_show_chevron">Показать ▾</string>
+    <string name="common_customize_chevron">Настроить ▾</string>
+    <string name="common_ready">Готово</string>
+    <string name="common_ready_period">Готово.</string>
+    <string name="common_checking">Проверка…</string>
+    <string name="common_working">Выполняется…</string>
+    <string name="common_none">Нет</string>
+    <string name="common_selected">Выбрано</string>
+    <string name="common_choose_folder">Выбрать папку</string>
+    <string name="common_play">Играть</string>
+    <string name="common_folder_generic">папка</string>
+    <string name="common_this_folder">эта папка</string>
+    <string name="common_warband_folder">папка Warband</string>
+    <string name="common_size_mb">%1$d МБ</string>
+    <string name="common_fps_upper_value">%1$d FPS</string>
+    <string name="common_missing_file_one">Нет 1 файла</string>
+    <string name="common_missing_files_many">Нет файлов: %1$d</string>
+    <string name="common_missing_files_generic">Не хватает файлов</string>
+    <string name="common_required_files_unverified">Не удалось проверить обязательные файлы Warband.</string>
+</resources>

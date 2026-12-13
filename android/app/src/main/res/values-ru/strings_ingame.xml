@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ingame_hud_starting">Запуск игры…</string>
+    <string name="ingame_loading_status">Подготовка транслированного кода и шейдеров Vulkan…</string>
+    <string name="ingame_edit_layout_hint">Перетаскивайте кнопки</string>
+    <string name="ingame_toast_picker_failed">Не удалось открыть выбор изображения.</string>
+    <string name="ingame_toast_image_failed">Не удалось загрузить выбранное изображение.</string>
+    <string name="ingame_err_start_engine">Не удалось запустить движок игры.</string>
+    <string name="ingame_err_stopped_with">Игра остановилась с ошибкой: %1$s</string>
+    <string name="ingame_game_closed">Игра закрыта.</string>
+    <string name="ingame_game_stopped_unexpectedly">Игра неожиданно остановилась.</string>
+
+    <string name="overlay_action_resume">Продолжить</string>
+    <string name="overlay_action_keyboard">Клавиатура</string>
+    <string name="overlay_action_edit_hud">Правка HUD</string>
+    <string name="overlay_action_exit">Выход</string>
+    <string name="overlay_action_confirm_exit">Точно?</string>
+
+    <string name="overlay_tab_picture">Экран</string>
+    <string name="overlay_tab_controls">Управление</string>
+    <string name="overlay_tab_audio">Звук</string>
+    <string name="overlay_tab_session">Сессия</string>
+
+    <string name="overlay_target_fps">Целевой FPS</string>
+    <string name="overlay_fxaa_subtitle">Лёгкое постобработочное сглаживание</string>
+
+    <string name="overlay_show_touch_controls">Показывать сенсорные кнопки</string>
+    <string name="overlay_hold_to_zoom">Удержание для зума</string>
+    <string name="overlay_button_size">Размер кнопок</string>
+    <string name="overlay_look_speed">Скорость обзора</string>
+    <string name="overlay_more_controls">Больше настроек ▾</string>
+    <string name="overlay_hide_extra_controls">Скрыть доп. настройки ▴</string>
+    <string name="overlay_map_gestures_title">Жесты карты (меньше кнопок)</string>
+    <string name="overlay_map_gestures_subtitle">Поворот/масштаб 2 пальцами и двойное касание ПКМ; кнопки боя остаются</string>
+    <string name="overlay_inventory_ctrl_title">Перенос в инвентаре (Ctrl)</string>
+    <string name="overlay_inventory_ctrl_toggle">Тумблер</string>
+    <string name="overlay_inventory_ctrl_hold">Удерж.</string>
+    <string name="overlay_inventory_ctrl_none">Нет (зажать)</string>
+    <string name="overlay_gyro_zoom">Гироскоп при приближении</string>
+    <string name="overlay_controller_sensitivity">Чувствительность геймпада</string>
+
+    <string name="overlay_sound_volume">Громкость звука</string>
+    <string name="overlay_vibrate_on_hits">Вибрация при ударах</string>
+    <string name="overlay_vibrate_when_hit">При получении удара</string>
+    <string name="overlay_vibrate_when_dealing">При нанесении удара</string>
+    <string name="overlay_vibration_strength">Сила вибрации</string>
+
+    <string name="overlay_game_menu_esc">Меню игры (Esc)</string>
+    <string name="overlay_quick_save_f12">Быстрое сохранение (F12)</string>
+    <string name="overlay_show_fps_stats">Статистика FPS</string>
+    <string name="overlay_show_fps_stats_subtitle">Перетащите для переноса · Нажмите для компактного вида</string>
+    <string name="overlay_compact_fps_badge">Компактная плашка FPS</string>
+    <string name="overlay_compact_fps_badge_subtitle">Показывает только FPS для экономии места на экране</string>
+    <string name="overlay_reset_fps_position">Сбросить позицию плашки FPS</string>
+    <string name="overlay_session_tip">Совет: кнопка «Назад» на Android открывает это меню. Esc в левом верхнем углу ставит Warband на паузу.</string>
+    <string name="overlay_footer_saved">Изменения применяются сразу · Сохранено в %1$s</string>
+
+    <string name="kbd_paste">Вставить</string>
+    <string name="kbd_mode_live">Напрямую</string>
+    <string name="kbd_mode_draft">Черновик</string>
+    <string name="kbd_hint_live">Передача нажатий в реальном времени…</string>
+    <string name="kbd_hint_draft">Введите текст и нажмите Enter…</string>
+    <string name="kbd_enter">↵ Enter</string>
+</resources>

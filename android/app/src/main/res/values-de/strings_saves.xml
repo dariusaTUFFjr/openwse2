@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">Spielstände (%1$s)</string>
+    <string name="saves_import_sav">.sav importieren</string>
+    <string name="saves_mirror_title">Auto-Sync SAF-Spielstandspiegel</string>
+    <string name="saves_mirror_unconfigured">Nicht eingerichtet. Wähle einen Ordner (Syncthing, Drive, SD-Karte), um Spielstände automatisch zu spiegeln.</string>
+    <string name="saves_mirror_active">Spiegelt nach: %1$s</string>
+    <string name="saves_mirror_pick">Ziel wählen</string>
+    <string name="saves_mirror_sync_now">Jetzt syncen</string>
+    <string name="saves_mirror_turn_off">Ausschalten</string>
+    <string name="saves_empty_for_module">Noch keine Spielstände für %1$s gefunden. Im Spiel gespeicherte Stände erscheinen hier mit automatischen Backups.</string>
+    <string name="saves_slot_headline">%1$s · Tag %2$d (St. %3$d)</string>
+    <string name="saves_slot_sub_deleted">%1$s · gelöscht · %2$d Backup(s) wiederherstellbar</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d KB · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d KB · %3$s · %4$d Backup(s)</string>
+    <string name="saves_restore_bak">.bak%1$d herstellen</string>
+    <string name="saves_confirm_delete_title">%1$s löschen?</string>
+    <string name="saves_confirm_delete_text">Der Spielstand wird in die Backups verschoben und kann hier wiederhergestellt werden, bis du die Spielstand-Backups unter Erweitert freigibst.</string>
+
+    <string name="saves_status_loading">Spielstände werden geladen…</string>
+    <string name="saves_status_syncing">Spielstände werden mit %1$s synchronisiert…</string>
+    <string name="saves_status_mirror_off">Auto-Sync-Spielstandspiegel deaktiviert.</string>
+    <string name="saves_status_pick_mirror_first">Wähle zuerst einen Spiegelordner.</string>
+    <string name="saves_status_mirror_sync_failed">Synchronisierung fehlgeschlagen: %1$s</string>
+    <string name="saves_status_deleted_kept">%1$s gelöscht. Bleibt als Backup erhalten, bis du die Spielstand-Backups freigibst.</string>
+    <string name="saves_status_delete_failed">%1$s konnte nicht gelöscht werden.</string>
+
+    <string name="saves_err_backup_missing">Backup-Datei existiert nicht mehr.</string>
+    <string name="saves_err_backup_header">Backup-Header-Prüfung fehlgeschlagen: %1$s</string>
+    <string name="saves_err_backup_read">Backup konnte nicht gelesen werden: %1$s</string>
+    <string name="saves_restored_from">%1$s aus %2$s wiederhergestellt.</string>
+    <string name="saves_err_write_failed">Schreiben von %1$s fehlgeschlagen.</string>
+    <string name="saves_err_file_missing">Spielstanddatei existiert nicht.</string>
+    <string name="saves_err_dest_open">Zieldatei konnte nicht geöffnet werden.</string>
+    <string name="saves_exported_ok">%1$s exportiert (%2$d KB).</string>
+    <string name="saves_err_export_failed">Export fehlgeschlagen: %1$s</string>
+    <string name="saves_err_read_selected">Ausgewählte Datei konnte nicht gelesen werden.</string>
+    <string name="saves_err_open_file">Datei konnte nicht geöffnet werden: %1$s</string>
+    <string name="saves_err_refused_import">Import abgelehnt: %1$s</string>
+    <string name="saves_imported_ok">%1$s (Tag %2$d) in %3$s importiert.</string>
+    <string name="saves_mirror_no_saves">Noch keine WSE2-Spielstände vorhanden.</string>
+    <string name="saves_mirror_permission_missing">Berechtigung für Spiegelordner fehlt.</string>
+    <string name="saves_mirror_mkdir_failed">Ordner WSE2_Saves konnte nicht erstellt werden.</string>
+    <string name="saves_mirror_synced_count">%1$d Spielstand/Spielstände gespiegelt.</string>
+    <string name="saves_mirror_up_to_date">Spielstände sind bereits aktuell.</string>
+
+    <string name="zip_status_verifying">SHA-256-Prüfsummen in %1$s werden geprüft…</string>
+    <string name="zip_status_progress">%1$d Codeteile, %2$d Texturen geprüft &amp; importiert…</string>
+    <string name="zip_status_progress_parts">%1$d Teile aus %2$s geprüft &amp; importiert…</string>
+    <string name="zip_status_done">%1$d Codeteile, %2$d Texturen geprüft &amp; importiert.</string>
+    <string name="zip_err_open">%1$s konnte nicht geöffnet werden.</string>
+</resources>

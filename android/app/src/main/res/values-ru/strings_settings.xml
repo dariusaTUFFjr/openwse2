@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_category_performance">Производительность</string>
+    <string name="settings_category_graphics">Графика</string>
+    <string name="settings_category_battle">Битва</string>
+    <string name="settings_category_gameplay">Геймплей</string>
+    <string name="settings_category_audio_input">Звук и ввод</string>
+    <string name="settings_category_system">Система</string>
+
+    <string name="settings_status_saved">%1$s · Сохранено</string>
+    <string name="settings_status_defaults">%1$s · По умолчанию</string>
+    <string name="settings_reset_dialog_title">Сбросить настройки %1$s?</string>
+    <string name="settings_reset_dialog_text">Все параметры в rgl_config.ini модуля %1$s вернутся к значениям WSE2 по умолчанию при следующем запуске, включая изменённые в меню настроек самой игры. Старый файл сохранится как rgl_config.ini.before_reset.</string>
+
+    <string name="settings_section_performance_presets">Профили производительности</string>
+    <string name="settings_quality_preset">Профиль качества</string>
+    <string name="settings_quality_preset_supporting">Задаёт размер текстур, тени и детализацию в игре</string>
+    <string name="settings_quality_low">Низкое</string>
+    <string name="settings_quality_medium">Среднее</string>
+    <string name="settings_quality_high">Высокое</string>
+    <string name="settings_quality_very_high">Очень высокое</string>
+    <string name="settings_quality_custom">Своё</string>
+
+    <string name="settings_framerate_cap">Лимит частоты кадров</string>
+    <string name="settings_framerate_max">Макс.</string>
+    <string name="settings_framerate_uncapped">Без лимита</string>
+    <string name="settings_framerate_30_battery">30 Гц (экономия заряда)</string>
+    <string name="settings_framerate_hz">%1$d Гц</string>
+
+    <string name="settings_sharpen_title">Резкость изображения (FSR)</string>
+    <string name="settings_sharpen_supporting">Повышает чёткость 3D-изображения</string>
+    <string name="settings_fxaa_title">Сглаживание краёв (FXAA)</string>
+    <string name="settings_texture_size_cap">Лимит размера текстур</string>
+    <string name="settings_texture_size_cap_supporting">Ограничивает крупные DDS-текстуры для экономии видеопамяти</string>
+    <string name="settings_texture_no_cap">Без лимита</string>
+
+    <string name="settings_display_language_title">Экран и язык</string>
+    <string name="settings_display_language_subtitle">Пропорции UI (%1$s), масштаб текста (%2$d%%), язык (%3$s)</string>
+    <string name="settings_ui_aspect">Пропорции UI</string>
+    <string name="settings_ui_aspect_supporting">Предотвращает искажение 2D-меню на вытянутых экранах</string>
+    <string name="settings_ui_aspect_stretch">Растянуть</string>
+    <string name="settings_ui_text_scale">Масштаб текста UI</string>
+    <string name="settings_game_language">Язык игры</string>
+    <string name="settings_game_language_supporting">Определяется из папки languages/ установленной игры</string>
+
+    <string name="settings_adv_presentation_title">Вывод кадров и термоконтроль</string>
+    <string name="settings_adv_presentation_subtitle">Режим вывода, троттлинг и масштабирование LOD</string>
+    <string name="settings_present_mode">Режим вывода</string>
+    <string name="settings_present_fifo">Вывод: FIFO (VSync)</string>
+    <string name="settings_present_mailbox">Вывод: mailbox</string>
+    <string name="settings_present_immediate">Вывод: immediate (разрывы)</string>
+    <string name="settings_present_fifo_relaxed">Вывод: FIFO relaxed</string>
+    <string name="settings_thermal_throttling">Ограничение при нагреве</string>
+    <string name="settings_thermal_throttling_supporting">Регулирует смещение LOD и FPS при нагреве телефона</string>
+    <string name="settings_lod_bias_scaling">Смещение LOD при нагреве</string>
+
+    <string name="settings_section_picture">Изображение</string>
+    <string name="settings_shadows">Тени</string>
+    <string name="settings_shadows_supporting">Солнечные тени на сцене</string>
+    <string name="settings_character_shadows">Тени персонажей</string>
+    <string name="settings_particles">Эффекты частиц</string>
+    <string name="settings_particles_supporting">Дым, пыль, искры и погода</string>
+    <string name="settings_water_waves">Волны на воде</string>
+    <string name="settings_character_detail">Детализация персонажей</string>
+    <string name="settings_tree_detail_distance">Дальность деталей деревьев</string>
+    <string name="settings_tree_detail_distance_supporting">Дальше этого расстояния деревья и растения упрощаются</string>
+    <string name="settings_meters_value">%1$d м</string>
+
+    <string name="settings_adv_rendering_title">Расширенный рендер и частота кадров</string>
+    <string name="settings_adv_rendering_subtitle">Гамма, текстуры по требованию, инстансинг и VSync</string>
+    <string name="settings_gamma">Гамма</string>
+    <string name="settings_on_demand_textures">Загрузка текстур по требованию</string>
+    <string name="settings_on_demand_textures_supporting">Экономит память; текстура может ненадолго быть размытой</string>
+    <string name="settings_instancing">Инстансинг</string>
+    <string name="settings_instancing_supporting">Отрисовывает повторяющиеся объекты и растения вместе</string>
+    <string name="settings_game_framerate_limit">Лимит кадров в игре</string>
+    <string name="settings_game_framerate_limit_supporting">Следует лимиту частоты кадров в разделе «Производительность»</string>
+    <string name="settings_vsync">Вертикальная синхронизация (VSync)</string>
+    <string name="settings_show_game_framerate">Показывать FPS игры</string>
+
+    <string name="settings_section_battle_size">Размер битвы</string>
+    <string name="settings_battle_size">Размер битвы</string>
+    <string name="settings_battle_size_module_range">%1$s допускает от %2$d до %3$d бойцов</string>
+    <string name="settings_battle_size_generic_range">Бойцов на поле одновременно (от %1$d до %2$d)</string>
+    <string name="settings_soldiers_value">%1$d бойцов</string>
+
+    <string name="settings_section_battle_difficulty">Бой и сложность</string>
+    <string name="settings_blood">Кровь</string>
+    <string name="settings_combat_speed">Скорость боя</string>
+    <string name="settings_combat_speed_slowest">Очень низкая</string>
+    <string name="settings_combat_speed_slower">Низкая</string>
+    <string name="settings_combat_speed_normal">Обычная</string>
+    <string name="settings_combat_speed_faster">Высокая</string>
+    <string name="settings_combat_speed_fastest">Очень высокая</string>
+    <string name="settings_damage_to_you">Урон игроку</string>
+    <string name="settings_damage_to_troops">Урон вашим войскам</string>
+    <string name="settings_damage_full">Полный</string>
+    <string name="settings_battle_ai">ИИ в бою</string>
+    <string name="settings_look_at_head">Точное положение головы</string>
+    <string name="settings_look_at_head_supporting">В диалогах камера берёт настоящую голову собеседника, а бойцы целятся в неё — ниже, если цель сидит или присела. Выкл.: как в оригинальной игре.</string>
+    <string name="settings_campaign_ai">ИИ кампании</string>
+    <string name="settings_ai_good">Хороший</string>
+    <string name="settings_ai_average">Средний</string>
+    <string name="settings_ai_poor">Слабый</string>
+
+    <string name="settings_section_combat_controls">Боевое управление</string>
+    <string name="settings_attack_direction">Направление атаки</string>
+    <string name="settings_block_direction">Направление блока</string>
+    <string name="settings_ctrl_automatic">Автоматически</string>
+    <string name="settings_ctrl_mouse_movement">Движением мыши</string>
+    <string name="settings_ctrl_inverse_mouse">Инверсия мыши</string>
+    <string name="settings_ctrl_relative_enemy">По врагу</string>
+    <string name="settings_ctrl_movement_keys">Клавишами движения</string>
+    <string name="settings_lance_control">Управление копьём</string>
+    <string name="settings_lance_manual_easy">Вручную (лёгк.)</string>
+    <string name="settings_lance_manual_hard">Вручную (сложн.)</string>
+    <string name="settings_turn_camera_horse">Поворот камеры с конём</string>
+    <string name="settings_horse_camera_never">Никогда</string>
+    <string name="settings_horse_camera_on_horse">Верхом</string>
+    <string name="settings_horse_camera_always">Всегда</string>
+
+    <string name="settings_hud_messages_title">Экранный HUD и боевые сообщения</string>
+    <string name="settings_hud_messages_subtitle">Прицел, перекрестие, стрелка атаки и журнал урона/опыта</string>
+    <string name="settings_crosshair">Прицел</string>
+    <string name="settings_aiming_reticle">Перекрестие прицела</string>
+    <string name="settings_attack_direction_arrow">Стрелка направления атаки</string>
+    <string name="settings_damage_messages">Сообщения об уроне</string>
+    <string name="settings_shot_difficulty_messages">Сложность выстрела</string>
+    <string name="settings_casualty_messages">Сообщения о потерях</string>
+    <string name="settings_experience_messages">Сообщения об опыте</string>
+
+    <string name="settings_section_audio">Звук</string>
+    <string name="settings_music">Музыка</string>
+    <string name="settings_music_volume">Громкость музыки</string>
+    <string name="settings_sound_effects">Звуковые эффекты</string>
+    <string name="settings_sound_effects_volume">Громкость эффектов</string>
+    <string name="settings_same_pitch">Одинаковая высота всех звуков</string>
+    <string name="settings_same_pitch_supporting">Отключает небольшие изменения тона при повторах</string>
+
+    <string name="settings_section_touch_sensors">Сенсор, датчики и управление</string>
+    <string name="settings_open_controls_editor">Открыть редактор управления (кнопки, значки, цвета и геймпад)</string>
+    <string name="settings_gyro_aim_mission">Прицеливание гироскопом (в бою)</string>
+    <string name="settings_gyro_aim_phone_supporting">Наклоняйте телефон или геймпад для точного прицеливания</string>
+    <string name="settings_gyro_aim_no_phone_supporting">Гироскоп телефона не найден; только гироскоп геймпада</string>
+    <string name="settings_pinch_zoom_map">Масштаб щипком (карта кампании)</string>
+    <string name="settings_gamepad_vibration">Вибрация геймпада</string>
+    <string name="settings_look_sensitivity">Чувствительность обзора</string>
+    <string name="settings_up_down_look_speed">Скорость обзора вверх-вниз</string>
+    <string name="settings_invert_up_down_look">Инвертировать обзор вверх-вниз</string>
+    <string name="settings_framerate_independent_camera">Камера, не зависящая от FPS</string>
+
+    <string name="settings_section_cheats">Читы</string>
+    <string name="settings_cheats_supporting">Включает чит-клавиши и меню читов Warband</string>
+
+    <string name="settings_dev_config_title">Инструменты разработчика и конфиг</string>
+    <string name="settings_dev_config_subtitle_keys">Режим правки, статистика рендера и сброс (ключей: %1$d)</string>
+    <string name="settings_dev_config_subtitle_default">Режим правки, статистика рендера и сброс</string>
+    <string name="settings_edit_mode">Режим правки</string>
+    <string name="settings_edit_mode_supporting">Инструменты редактирования сцен</string>
+    <string name="settings_rendering_diagnostics">Диагностика рендеринга</string>
+    <string name="settings_rendering_diagnostics_supporting">Показывает статистику рендера и записывает меши с CPU-скиннингом в rgl_log.txt</string>
+    <string name="settings_metric_module_config">Конфиг модуля</string>
+    <string name="settings_metric_saved">Сохранён</string>
+    <string name="settings_metric_first_start">Создаётся при первом запуске</string>
+    <string name="settings_metric_settings">Параметры</string>
+    <string name="settings_metric_keys_in_file">В файле: %1$d</string>
+    <string name="settings_metric_none_yet">Пока нет</string>
+    <string name="settings_reset_module_button">Сбросить настройки модуля</string>
+</resources>

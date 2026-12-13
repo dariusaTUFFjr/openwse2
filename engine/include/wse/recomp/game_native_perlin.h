@@ -23,6 +23,7 @@
 #include <cstring>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
 
 #pragma STDC FP_CONTRACT OFF
@@ -245,13 +246,13 @@ inline void rgl_perlin_octave_call(CpuState& s, const std::uint8_t* perm, const 
 }
 
 inline void rgl_perlin_fn(CpuState* s) {
-    rgl_perlin_call(*s, reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(kPerlinPermVa)),
-                    reinterpret_cast<const float*>(static_cast<std::uintptr_t>(kPerlinGradVa)));
+    rgl_perlin_call(*s, reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(game_build::current().perlin_perm)),
+                    reinterpret_cast<const float*>(static_cast<std::uintptr_t>(game_build::current().perlin_grad)));
 }
 
 inline void rgl_perlin_octave_fn(CpuState* s) {
-    rgl_perlin_octave_call(*s, reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(kPerlinPermVa)),
-                           reinterpret_cast<const float*>(static_cast<std::uintptr_t>(kPerlinGradVa)));
+    rgl_perlin_octave_call(*s, reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(game_build::current().perlin_perm)),
+                           reinterpret_cast<const float*>(static_cast<std::uintptr_t>(game_build::current().perlin_grad)));
 }
 
 }  // namespace wse::recomp::game_native

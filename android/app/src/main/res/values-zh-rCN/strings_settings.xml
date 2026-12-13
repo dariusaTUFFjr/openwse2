@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_category_performance">性能</string>
+    <string name="settings_category_graphics">画面</string>
+    <string name="settings_category_battle">战斗</string>
+    <string name="settings_category_gameplay">游戏性</string>
+    <string name="settings_category_audio_input">音频与输入</string>
+    <string name="settings_category_system">系统</string>
+
+    <string name="settings_status_saved">%1$s · 已保存</string>
+    <string name="settings_status_defaults">%1$s · 默认</string>
+    <string name="settings_reset_dialog_title">重置 %1$s 的设置？</string>
+    <string name="settings_reset_dialog_text">下次启动游戏时，%1$s 的 rgl_config.ini 中的所有设置都将恢复为 WSE2 默认值，包括在游戏内选项菜单中修改的设置。原文件将保留为 rgl_config.ini.before_reset。</string>
+
+    <string name="settings_section_performance_presets">性能预设</string>
+    <string name="settings_quality_preset">画质预设</string>
+    <string name="settings_quality_preset_supporting">调整贴图尺寸以及游戏内的阴影和细节设置</string>
+    <string name="settings_quality_low">低</string>
+    <string name="settings_quality_medium">中</string>
+    <string name="settings_quality_high">高</string>
+    <string name="settings_quality_very_high">极高</string>
+    <string name="settings_quality_custom">自定义</string>
+
+    <string name="settings_framerate_cap">帧率上限</string>
+    <string name="settings_framerate_max">最大</string>
+    <string name="settings_framerate_uncapped">无上限</string>
+    <string name="settings_framerate_30_battery">30 Hz（省电）</string>
+    <string name="settings_framerate_hz">%1$d Hz</string>
+
+    <string name="settings_sharpen_title">画面锐化（FSR）</string>
+    <string name="settings_sharpen_supporting">锐化 3D 游戏画面</string>
+    <string name="settings_fxaa_title">抗锯齿（FXAA）</string>
+    <string name="settings_texture_size_cap">贴图尺寸上限</string>
+    <string name="settings_texture_size_cap_supporting">限制过大的 DDS 贴图以节省手机显存</string>
+    <string name="settings_texture_no_cap">无限制</string>
+
+    <string name="settings_display_language_title">显示与语言</string>
+    <string name="settings_display_language_subtitle">界面比例（%1$s）、文字缩放（%2$d%%）、语言（%3$s）</string>
+    <string name="settings_ui_aspect">界面比例</string>
+    <string name="settings_ui_aspect_supporting">在全面屏手机上保持 2D 菜单不变形</string>
+    <string name="settings_ui_aspect_stretch">拉伸</string>
+    <string name="settings_ui_text_scale">界面文字缩放</string>
+    <string name="settings_game_language">游戏语言</string>
+    <string name="settings_game_language_supporting">从安装目录的 languages/ 文件夹中检测</string>
+
+    <string name="settings_adv_presentation_title">高级显示与温控</string>
+    <string name="settings_adv_presentation_subtitle">呈现模式、温控降频与 LOD 缩放</string>
+    <string name="settings_present_mode">呈现模式</string>
+    <string name="settings_present_fifo">呈现：FIFO（VSync）</string>
+    <string name="settings_present_mailbox">呈现：Mailbox</string>
+    <string name="settings_present_immediate">呈现：Immediate（可能撕裂）</string>
+    <string name="settings_present_fifo_relaxed">呈现：FIFO Relaxed</string>
+    <string name="settings_thermal_throttling">温控余量调节</string>
+    <string name="settings_thermal_throttling_supporting">随手机升温动态调节 LOD 偏移与 FPS</string>
+    <string name="settings_lod_bias_scaling">高温负载下的 LOD 偏移缩放</string>
+
+    <string name="settings_section_picture">画面</string>
+    <string name="settings_shadows">阴影</string>
+    <string name="settings_shadows_supporting">场景中的太阳投影</string>
+    <string name="settings_character_shadows">角色阴影</string>
+    <string name="settings_particles">粒子效果</string>
+    <string name="settings_particles_supporting">烟雾、灰尘、火花与天气</string>
+    <string name="settings_water_waves">水面波浪</string>
+    <string name="settings_character_detail">角色细节</string>
+    <string name="settings_tree_detail_distance">树木细节距离</string>
+    <string name="settings_tree_detail_distance_supporting">超出此距离的树木和植物将以简化模型渲染</string>
+    <string name="settings_meters_value">%1$d 米</string>
+
+    <string name="settings_adv_rendering_title">高级渲染与帧率</string>
+    <string name="settings_adv_rendering_subtitle">伽马值、按需加载贴图、实例化渲染与 VSync</string>
+    <string name="settings_gamma">伽马值</string>
+    <string name="settings_on_demand_textures">按需加载贴图</string>
+    <string name="settings_on_demand_textures_supporting">减少内存占用；贴图可能会短暂模糊</string>
+    <string name="settings_instancing">实例化渲染</string>
+    <string name="settings_instancing_supporting">将重复的场景物件和植被合并渲染</string>
+    <string name="settings_game_framerate_limit">游戏帧率限制</string>
+    <string name="settings_game_framerate_limit_supporting">跟随“性能”中的帧率上限设置</string>
+    <string name="settings_vsync">垂直同步（VSync）</string>
+    <string name="settings_show_game_framerate">显示游戏帧率</string>
+
+    <string name="settings_section_battle_size">战场人数</string>
+    <string name="settings_battle_size">战场人数</string>
+    <string name="settings_battle_size_module_range">%1$s 支持 %2$d 至 %3$d 名士兵</string>
+    <string name="settings_battle_size_generic_range">同屏参战士兵数（%1$d 至 %2$d）</string>
+    <string name="settings_soldiers_value">%1$d 名士兵</string>
+
+    <string name="settings_section_battle_difficulty">战斗与难度</string>
+    <string name="settings_blood">血腥效果</string>
+    <string name="settings_combat_speed">战斗速度</string>
+    <string name="settings_combat_speed_slowest">极慢</string>
+    <string name="settings_combat_speed_slower">较慢</string>
+    <string name="settings_combat_speed_normal">正常</string>
+    <string name="settings_combat_speed_faster">较快</string>
+    <string name="settings_combat_speed_fastest">极快</string>
+    <string name="settings_damage_to_you">玩家所受伤害</string>
+    <string name="settings_damage_to_troops">友军所受伤害</string>
+    <string name="settings_damage_full">正常</string>
+    <string name="settings_battle_ai">战斗 AI</string>
+    <string name="settings_look_at_head">真实头部位置</string>
+    <string name="settings_look_at_head_supporting">对话镜头对准说话者的真实头部，士兵也会瞄准该位置，目标坐着或蹲下时瞄得更低。关闭：与原版游戏一致。</string>
+    <string name="settings_campaign_ai">战役 AI</string>
+    <string name="settings_ai_good">优秀</string>
+    <string name="settings_ai_average">一般</string>
+    <string name="settings_ai_poor">较差</string>
+
+    <string name="settings_section_combat_controls">战斗操控</string>
+    <string name="settings_attack_direction">攻击方向</string>
+    <string name="settings_block_direction">格挡方向</string>
+    <string name="settings_ctrl_automatic">自动</string>
+    <string name="settings_ctrl_mouse_movement">鼠标移动</string>
+    <string name="settings_ctrl_inverse_mouse">反向鼠标</string>
+    <string name="settings_ctrl_relative_enemy">相对敌人位置</string>
+    <string name="settings_ctrl_movement_keys">移动按键</string>
+    <string name="settings_lance_control">长枪控制</string>
+    <string name="settings_lance_manual_easy">手动（简单）</string>
+    <string name="settings_lance_manual_hard">手动（困难）</string>
+    <string name="settings_turn_camera_horse">视角随马转动</string>
+    <string name="settings_horse_camera_never">从不</string>
+    <string name="settings_horse_camera_on_horse">仅骑马时</string>
+    <string name="settings_horse_camera_always">始终</string>
+
+    <string name="settings_hud_messages_title">屏幕 HUD 与战斗信息</string>
+    <string name="settings_hud_messages_subtitle">准星、瞄准指示、攻击箭头与伤害/经验提示</string>
+    <string name="settings_crosshair">准星</string>
+    <string name="settings_aiming_reticle">瞄准指示</string>
+    <string name="settings_attack_direction_arrow">攻击方向箭头</string>
+    <string name="settings_damage_messages">伤害信息</string>
+    <string name="settings_shot_difficulty_messages">射击难度信息</string>
+    <string name="settings_casualty_messages">伤亡信息</string>
+    <string name="settings_experience_messages">经验信息</string>
+
+    <string name="settings_section_audio">音频</string>
+    <string name="settings_music">音乐</string>
+    <string name="settings_music_volume">音乐音量</string>
+    <string name="settings_sound_effects">音效</string>
+    <string name="settings_sound_effects_volume">音效音量</string>
+    <string name="settings_same_pitch">固定音效音调</string>
+    <string name="settings_same_pitch_supporting">关闭重复音效之间的细微音调变化</string>
+
+    <string name="settings_section_touch_sensors">触控、传感器与控制</string>
+    <string name="settings_open_controls_editor">打开操控编辑器（按键、图标、配色与手柄）</string>
+    <string name="settings_gyro_aim_mission">启用陀螺仪瞄准（战斗场景）</string>
+    <string name="settings_gyro_aim_phone_supporting">倾斜手机或手柄进行精细远程瞄准</string>
+    <string name="settings_gyro_aim_no_phone_supporting">未检测到手机陀螺仪；仅支持手柄陀螺仪</string>
+    <string name="settings_pinch_zoom_map">双指缩放（大地图）</string>
+    <string name="settings_gamepad_vibration">手柄震动</string>
+    <string name="settings_look_sensitivity">视角灵敏度</string>
+    <string name="settings_up_down_look_speed">上下视角速度</string>
+    <string name="settings_invert_up_down_look">反转上下视角</string>
+    <string name="settings_framerate_independent_camera">独立于帧率的镜头</string>
+
+    <string name="settings_section_cheats">作弊</string>
+    <string name="settings_cheats_supporting">开启 Warband 作弊快捷键与作弊菜单</string>
+
+    <string name="settings_dev_config_title">开发者工具与配置文件</string>
+    <string name="settings_dev_config_subtitle_keys">编辑模式、渲染统计与重置（%1$d 项）</string>
+    <string name="settings_dev_config_subtitle_default">编辑模式、渲染统计与重置</string>
+    <string name="settings_edit_mode">编辑模式</string>
+    <string name="settings_edit_mode_supporting">场景编辑工具</string>
+    <string name="settings_rendering_diagnostics">渲染诊断</string>
+    <string name="settings_rendering_diagnostics_supporting">显示游戏渲染统计信息并在 rgl_log.txt 中列出 CPU 蒙皮网格</string>
+    <string name="settings_metric_module_config">剧本配置</string>
+    <string name="settings_metric_saved">已保存</string>
+    <string name="settings_metric_first_start">首次启动时生成</string>
+    <string name="settings_metric_settings">设置项</string>
+    <string name="settings_metric_keys_in_file">文件中共 %1$d 项</string>
+    <string name="settings_metric_none_yet">暂无</string>
+    <string name="settings_reset_module_button">重置此剧本的设置</string>
+</resources>

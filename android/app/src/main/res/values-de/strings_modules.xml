@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">%1$d installiert</string>
+    <string name="modules_install_folder">Installationsordner</string>
+    <string name="modules_no_folder_selected">Kein Warband-Ordner gewählt</string>
+    <string name="modules_scanning_short">Suche in %1$s…</string>
+    <string name="modules_scanning_detail">Suche in %1$s nach Modules/*/module.ini…</string>
+    <string name="modules_empty_title_with_folder">Keine Module gefunden</string>
+    <string name="modules_empty_title_no_folder">Warband-Ordner wählen</string>
+    <string name="modules_empty_default">Wähle einen Warband-Ordner, um Module zu finden.</string>
+    <string name="modules_empty_rescan">Keine Module geladen. Tippe auf Neu scannen, um diesen Ordner zu durchsuchen.</string>
+    <string name="modules_empty_none_in_tree">Keine Modules/*/module.ini-Ordner im ausgewählten Verzeichnis gefunden.</string>
+
+    <string name="modules_scripts_present">Vorhanden</string>
+    <string name="modules_scripts_missing">Fehlt</string>
+    <string name="modules_install_files_missing">%1$d Datei(en) fehlen</string>
+    <string name="modules_install_check_failed">Prüfung fehlgeschlagen</string>
+    <string name="modules_selected_section">Ausgewähltes Modul</string>
+    <string name="modules_metric_path">Pfad</string>
+    <string name="modules_metric_install_check">Installationsprüfung</string>
+    <string name="modules_metric_brf_resources">BRF-Ressourcen</string>
+    <string name="modules_brf_resources_value">%1$d allgemein + %2$d Mod</string>
+    <string name="modules_view_missing_files">Fehlende Dateien ansehen</string>
+    <string name="modules_play_module">%1$s spielen</string>
+</resources>

@@ -3,6 +3,8 @@ package org.wse2.android.launcher
 import android.app.Application
 import android.net.Uri
 import android.provider.DocumentsContract
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -53,13 +55,12 @@ object R0Spikes {
             ""
         }
         runningMarker(app).delete()
-        return "The previous R0 run stopped before it finished (the app crashed or was " +
-            "killed). Its report up to that point:\n\n" + partial
+        return AppLanguage.getString(app, R.string.r0_crashed_report, partial)
     }
 
     fun run(app: Application, treeUri: Uri?): String {
         val crashed = crashedRunReport(app)
-        loadError?.let { return "The phone check is not available: part of the app did not load.\n\n(libwse_r0.so: $it)" }
+        loadError?.let { return AppLanguage.getString(app, R.string.r0_not_available, it) }
 
         var exe: ByteArray? = null
         var sha = ""

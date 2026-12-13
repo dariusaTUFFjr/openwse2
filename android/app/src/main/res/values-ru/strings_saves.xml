@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">Менеджер сохранений (%1$s)</string>
+    <string name="saves_import_sav">Импорт .sav</string>
+    <string name="saves_mirror_title">Автосинхронизация зеркала SAF</string>
+    <string name="saves_mirror_unconfigured">Не настроено. Выберите папку (Syncthing, Drive, SD-карта) для автоматического зеркалирования сохранений.</string>
+    <string name="saves_mirror_active">Зеркалирование в: %1$s</string>
+    <string name="saves_mirror_pick">Выбрать зеркало</string>
+    <string name="saves_mirror_sync_now">Синхронизировать</string>
+    <string name="saves_mirror_turn_off">Выключить</string>
+    <string name="saves_empty_for_module">Для %1$s пока нет сохранений. Созданные в игре сохранения появятся здесь вместе с автоматическими резервными копиями.</string>
+    <string name="saves_slot_headline">%1$s · День %2$d (ур. %3$d)</string>
+    <string name="saves_slot_sub_deleted">%1$s · удалено · копий для восст.: %2$d</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d КБ · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d КБ · %3$s · копий: %4$d</string>
+    <string name="saves_restore_bak">Восстановить .bak%1$d</string>
+    <string name="saves_confirm_delete_title">Удалить %1$s?</string>
+    <string name="saves_confirm_delete_text">Сохранение переместится в резервные копии, и вы сможете восстановить его здесь, пока не очистите резервные копии в разделе «Дополнительно».</string>
+
+    <string name="saves_status_loading">Загрузка сохранений…</string>
+    <string name="saves_status_syncing">Синхронизация сохранений в %1$s…</string>
+    <string name="saves_status_mirror_off">Автосинхронизация зеркала сохранений отключена.</string>
+    <string name="saves_status_pick_mirror_first">Сначала выберите папку-зеркало.</string>
+    <string name="saves_status_mirror_sync_failed">Ошибка синхронизации зеркала: %1$s</string>
+    <string name="saves_status_deleted_kept">Файл %1$s удалён. Он хранится в резервных копиях, пока вы их не очистите.</string>
+    <string name="saves_status_delete_failed">Не удалось удалить %1$s.</string>
+
+    <string name="saves_err_backup_missing">Файл резервной копии больше не существует.</string>
+    <string name="saves_err_backup_header">Ошибка проверки заголовка копии: %1$s</string>
+    <string name="saves_err_backup_read">Не удалось прочитать резервную копию: %1$s</string>
+    <string name="saves_restored_from">Восстановлено %1$s из %2$s.</string>
+    <string name="saves_err_write_failed">Не удалось записать %1$s.</string>
+    <string name="saves_err_file_missing">Файл сохранения не существует.</string>
+    <string name="saves_err_dest_open">Не удалось открыть целевой файл.</string>
+    <string name="saves_exported_ok">Экспортировано %1$s (%2$d КБ).</string>
+    <string name="saves_err_export_failed">Ошибка экспорта: %1$s</string>
+    <string name="saves_err_read_selected">Не удалось прочитать выбранный файл.</string>
+    <string name="saves_err_open_file">Не удалось открыть файл: %1$s</string>
+    <string name="saves_err_refused_import">Импорт отклонён: %1$s</string>
+    <string name="saves_imported_ok">Импортировано %1$s (День %2$d) в %3$s.</string>
+    <string name="saves_mirror_no_saves">Сохранений WSE2 пока нет.</string>
+    <string name="saves_mirror_permission_missing">Нет доступа к папке-зеркалу.</string>
+    <string name="saves_mirror_mkdir_failed">Не удалось создать папку WSE2_Saves.</string>
+    <string name="saves_mirror_synced_count">Синхронизировано сохранений: %1$d.</string>
+    <string name="saves_mirror_up_to_date">Сохранения уже актуальны.</string>
+
+    <string name="zip_status_verifying">Проверка хешей SHA-256 в %1$s…</string>
+    <string name="zip_status_progress">Проверено и импортировано: частей кода — %1$d, текстур — %2$d…</string>
+    <string name="zip_status_progress_parts">Проверено и импортировано частей: %1$d (из %2$s)…</string>
+    <string name="zip_status_done">Проверено и импортировано: частей кода — %1$d, текстур — %2$d.</string>
+    <string name="zip_err_open">Не удалось открыть %1$s.</string>
+</resources>

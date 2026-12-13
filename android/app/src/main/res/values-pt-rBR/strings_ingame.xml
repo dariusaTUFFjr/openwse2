@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ingame_hud_starting">Iniciando o jogo…</string>
+    <string name="ingame_loading_status">Preparando código traduzido e shaders Vulkan…</string>
+    <string name="ingame_edit_layout_hint">Arraste os botões para mover</string>
+    <string name="ingame_toast_picker_failed">Não foi possível abrir o seletor de imagens.</string>
+    <string name="ingame_toast_image_failed">Não foi possível carregar a imagem selecionada.</string>
+    <string name="ingame_err_start_engine">Não foi possível iniciar o motor do jogo.</string>
+    <string name="ingame_err_stopped_with">O jogo parou com um erro: %1$s</string>
+    <string name="ingame_game_closed">Jogo fechado.</string>
+    <string name="ingame_game_stopped_unexpectedly">O jogo parou inesperadamente.</string>
+
+    <string name="overlay_action_resume">Continuar</string>
+    <string name="overlay_action_keyboard">Teclado</string>
+    <string name="overlay_action_edit_hud">Editar HUD</string>
+    <string name="overlay_action_exit">Sair</string>
+    <string name="overlay_action_confirm_exit">Confirmar?</string>
+
+    <string name="overlay_tab_picture">Imagem</string>
+    <string name="overlay_tab_controls">Controles</string>
+    <string name="overlay_tab_audio">Áudio</string>
+    <string name="overlay_tab_session">Sessão</string>
+
+    <string name="overlay_target_fps">FPS alvo</string>
+    <string name="overlay_fxaa_subtitle">Antisserrilhamento leve de pós-processamento</string>
+
+    <string name="overlay_show_touch_controls">Mostrar controles de toque</string>
+    <string name="overlay_hold_to_zoom">Segurar para dar zoom</string>
+    <string name="overlay_button_size">Tamanho dos botões</string>
+    <string name="overlay_look_speed">Velocidade da câmera</string>
+    <string name="overlay_more_controls">Mais opções de controle ▾</string>
+    <string name="overlay_hide_extra_controls">Ocultar opções extras ▴</string>
+    <string name="overlay_map_gestures_title">Gestos no mapa (menos botões)</string>
+    <string name="overlay_map_gestures_subtitle">2 dedos girar/pinçar e toque duplo clique direito; mantém botões de batalha</string>
+    <string name="overlay_inventory_ctrl_title">Transferência Ctrl no inventário</string>
+    <string name="overlay_inventory_ctrl_toggle">Alternar</string>
+    <string name="overlay_inventory_ctrl_hold">Segurar</string>
+    <string name="overlay_inventory_ctrl_none">Nenhum (segurar)</string>
+    <string name="overlay_gyro_zoom">Mira por giroscópio ao dar zoom</string>
+    <string name="overlay_controller_sensitivity">Sensibilidade do controle</string>
+
+    <string name="overlay_sound_volume">Volume do som</string>
+    <string name="overlay_vibrate_on_hits">Vibrar nos golpes</string>
+    <string name="overlay_vibrate_when_hit">Quando você for atingido</string>
+    <string name="overlay_vibrate_when_dealing">Ao acertar um golpe</string>
+    <string name="overlay_vibration_strength">Intensidade da vibração</string>
+
+    <string name="overlay_game_menu_esc">Menu do Jogo (ESC)</string>
+    <string name="overlay_quick_save_f12">Salvamento Rápido (F12)</string>
+    <string name="overlay_show_fps_stats">Mostrar estatísticas de FPS</string>
+    <string name="overlay_show_fps_stats_subtitle">Arraste para mover · Toque para modo compacto</string>
+    <string name="overlay_compact_fps_badge">Indicador de FPS compacto</string>
+    <string name="overlay_compact_fps_badge_subtitle">Mostra apenas o FPS para economizar espaço na tela</string>
+    <string name="overlay_reset_fps_position">Redefinir posição do indicador de FPS</string>
+    <string name="overlay_session_tip">Dica: o botão Voltar do Android abre este menu. O Esc no canto superior esquerdo pausa o Warband.</string>
+    <string name="overlay_footer_saved">Alterações aplicadas na hora · Salvo em %1$s</string>
+
+    <string name="kbd_paste">Colar</string>
+    <string name="kbd_mode_live">Ao vivo</string>
+    <string name="kbd_mode_draft">Rascunho</string>
+    <string name="kbd_hint_live">Enviando teclas ao vivo…</string>
+    <string name="kbd_hint_draft">Digite o texto e toque em Enter…</string>
+    <string name="kbd_enter">↵ Enter</string>
+</resources>

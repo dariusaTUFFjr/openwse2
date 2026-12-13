@@ -16,6 +16,7 @@
 
 #include "wse/recomp/cpu_state.h"
 #include "wse/recomp/crt_native.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/game_native_collide.h"
 #include "wse/recomp/game_native_misc.h"
 #include "wse/recomp/game_native_perlin.h"
@@ -709,6 +710,7 @@ void run_all() {
 #include "game_native_transform_test.inc"
 #include "game_native_misc_test.inc"
 #include "game_native_collide_test.inc"
+#include "game_native_build_test.inc"
 }
 
 }  // namespace

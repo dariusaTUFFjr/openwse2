@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">セーブマネージャ（%1$s）</string>
+    <string name="saves_import_sav">.sav をインポート</string>
+    <string name="saves_mirror_title">SAF自動同期セーブミラー</string>
+    <string name="saves_mirror_unconfigured">未設定。セーブを自動ミラーするフォルダ（Syncthing、Googleドライブ、SDカードなど）を選択してください。</string>
+    <string name="saves_mirror_active">ミラー先: %1$s</string>
+    <string name="saves_mirror_pick">ミラー先を選択</string>
+    <string name="saves_mirror_sync_now">今すぐ同期</string>
+    <string name="saves_mirror_turn_off">オフにする</string>
+    <string name="saves_empty_for_module">%1$s のセーブデータはまだありません。ゲーム内で保存すると、自動世代バックアップ付きでここに表示されます。</string>
+    <string name="saves_slot_headline">%1$s · %2$d日目（Lv %3$d）</string>
+    <string name="saves_slot_sub_deleted">%1$s · 削除済み · 復元可能なバックアップ %2$d件</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d KB · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d KB · %3$s · バックアップ %4$d件</string>
+    <string name="saves_restore_bak">.bak%1$d を復元</string>
+    <string name="saves_confirm_delete_title">%1$s を削除しますか？</string>
+    <string name="saves_confirm_delete_text">セーブデータはバックアップに移動されるため、「詳細」でセーブバックアップを解放するまではここから復元できます。</string>
+
+    <string name="saves_status_loading">セーブを読み込み中…</string>
+    <string name="saves_status_syncing">%1$s へセーブを同期中…</string>
+    <string name="saves_status_mirror_off">自動同期セーブミラーをオフにしました。</string>
+    <string name="saves_status_pick_mirror_first">先にミラーフォルダを選択してください。</string>
+    <string name="saves_status_mirror_sync_failed">セーブミラーの同期に失敗しました: %1$s</string>
+    <string name="saves_status_deleted_kept">%1$s を削除しました。セーブバックアップを解放するまでバックアップとして保持されます。</string>
+    <string name="saves_status_delete_failed">%1$s を削除できませんでした。</string>
+
+    <string name="saves_err_backup_missing">バックアップファイルが存在しません。</string>
+    <string name="saves_err_backup_header">バックアップのヘッダー検証に失敗しました: %1$s</string>
+    <string name="saves_err_backup_read">バックアップを読み込めませんでした: %1$s</string>
+    <string name="saves_restored_from">%2$s から %1$s を復元しました。</string>
+    <string name="saves_err_write_failed">%1$s の書き込みに失敗しました。</string>
+    <string name="saves_err_file_missing">セーブファイルが存在しません。</string>
+    <string name="saves_err_dest_open">出力先ファイルを開けませんでした。</string>
+    <string name="saves_exported_ok">%1$s をエクスポートしました（%2$d KB）。</string>
+    <string name="saves_err_export_failed">エクスポートに失敗しました: %1$s</string>
+    <string name="saves_err_read_selected">選択したファイルを読み込めませんでした。</string>
+    <string name="saves_err_open_file">ファイルを開けませんでした: %1$s</string>
+    <string name="saves_err_refused_import">インポートを拒否しました: %1$s</string>
+    <string name="saves_imported_ok">%1$s（%2$d日目）を %3$s にインポートしました。</string>
+    <string name="saves_mirror_no_saves">WSE2のセーブデータはまだありません。</string>
+    <string name="saves_mirror_permission_missing">ミラーフォルダへのアクセス権限がありません。</string>
+    <string name="saves_mirror_mkdir_failed">WSE2_Saves フォルダを作成できませんでした。</string>
+    <string name="saves_mirror_synced_count">%1$d 件のセーブをミラーに同期しました。</string>
+    <string name="saves_mirror_up_to_date">セーブデータはすでに最新です。</string>
+
+    <string name="zip_status_verifying">%1$s の SHA-256 ハッシュを検証中…</string>
+    <string name="zip_status_progress">コードパーツ %1$d件、テクスチャ %2$d件を検証・インポート中…</string>
+    <string name="zip_status_progress_parts">%2$s から %1$d件のパーツを検証・インポート中…</string>
+    <string name="zip_status_done">コードパーツ %1$d件、テクスチャ %2$d件の検証・インポートが完了しました。</string>
+    <string name="zip_err_open">%1$s を開けませんでした。</string>
+</resources>

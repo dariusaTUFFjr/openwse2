@@ -420,17 +420,17 @@ internal class QuickOptionsOverlay(
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, s.dp(10), 0, s.dp(10))
         }
-        val resumeBtn = s.pillButton("Resume", primary = true, sp = 12f, padH = 6, padV = 9) { dismiss() }
-        val kbdBtn = s.pillButton("Keyboard", sp = 12f, padH = 6, padV = 9) {
+        val resumeBtn = s.pillButton(activity.getString(R.string.overlay_action_resume), primary = true, sp = 12f, padH = 6, padV = 9) { dismiss() }
+        val kbdBtn = s.pillButton(activity.getString(R.string.overlay_action_keyboard), sp = 12f, padH = 6, padV = 9) {
             dismiss(notifyDismissed = false)
             callbacks.onOpenKeyboard()
         }
-        val hudBtn = s.pillButton("Edit HUD", sp = 12f, padH = 6, padV = 9) {
+        val hudBtn = s.pillButton(activity.getString(R.string.overlay_action_edit_hud), sp = 12f, padH = 6, padV = 9) {
             dismiss(notifyDismissed = false)
             callbacks.onEnterLayoutEdit()
         }
         lateinit var exitBtn: TextView
-        exitBtn = s.pillButton("Exit", danger = true, sp = 12f, padH = 6, padV = 9) {
+        exitBtn = s.pillButton(activity.getString(R.string.overlay_action_exit), danger = true, sp = 12f, padH = 6, padV = 9) {
             if (confirmExitPending) {
                 resetExitRunnable?.let { handler.removeCallbacks(it) }
                 resetExitRunnable = null
@@ -439,11 +439,11 @@ internal class QuickOptionsOverlay(
                 callbacks.onExitGame()
             } else {
                 confirmExitPending = true
-                exitBtn.text = "Confirm?"
+                exitBtn.text = activity.getString(R.string.overlay_action_confirm_exit)
                 resetExitRunnable?.let { handler.removeCallbacks(it) }
                 val r = Runnable {
                     confirmExitPending = false
-                    exitBtn.text = "Exit"
+                    exitBtn.text = activity.getString(R.string.overlay_action_exit)
                 }
                 resetExitRunnable = r
                 handler.postDelayed(r, 3000L)
@@ -460,7 +460,12 @@ internal class QuickOptionsOverlay(
         card.addView(actionRow)
 
         // 3. Minimal 4-tab bar: Picture, Controls, Audio, Session
-        val tabNames = listOf("Picture", "Controls", "Audio", "Session")
+        val tabNames = listOf(
+            activity.getString(R.string.overlay_tab_picture),
+            activity.getString(R.string.overlay_tab_controls),
+            activity.getString(R.string.overlay_tab_audio),
+            activity.getString(R.string.overlay_tab_session)
+        )
         val tabBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             background = s.rounded(s.bgSurface, 10, s.border)
@@ -475,10 +480,10 @@ internal class QuickOptionsOverlay(
             val fpsIdx = fpsValues.indexOf(callbacks.pictureTargetFps).let { if (it < 0) 1 else it }
             addView(
                 s.chipGroup(
-                    title = "Target FPS",
+                    title = activity.getString(R.string.overlay_target_fps),
                     options = listOf("30", "60", "90", "120"),
                     selectedIndex = fpsIdx,
-                    valueReadout = { idx -> "${fpsValues[idx]} FPS" }
+                    valueReadout = { idx -> activity.getString(R.string.common_fps_upper_value, fpsValues[idx]) }
                 ) { idx ->
                     callbacks.pictureTargetFps = fpsValues[idx]
                     callbacks.onGraphicsChanged()
@@ -487,8 +492,8 @@ internal class QuickOptionsOverlay(
             addView(s.divider())
             addView(
                 s.switchRow(
-                    title = "Sharpen picture (FSR)",
-                    subtitle = "Sharpens the 3D picture",
+                    title = activity.getString(R.string.settings_sharpen_title),
+                    subtitle = activity.getString(R.string.settings_sharpen_supporting),
                     initial = callbacks.pictureSharpen
                 ) {
                     callbacks.pictureSharpen = it
@@ -497,8 +502,8 @@ internal class QuickOptionsOverlay(
             )
             addView(
                 s.switchRow(
-                    title = "Smooth jagged edges (FXAA)",
-                    subtitle = "Lightweight post-process AA",
+                    title = activity.getString(R.string.settings_fxaa_title),
+                    subtitle = activity.getString(R.string.overlay_fxaa_subtitle),
                     initial = callbacks.pictureFxaa
                 ) {
                     callbacks.pictureFxaa = it
@@ -510,7 +515,7 @@ internal class QuickOptionsOverlay(
         fun buildControlsTab(): View = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(
-                s.pillButton("Controls Editor", primary = true, sp = 12f, padH = 10, padV = 8) {
+                s.pillButton(activity.getString(R.string.home_controls_editor), primary = true, sp = 12f, padH = 10, padV = 8) {
                     dismiss(notifyDismissed = false)
                     callbacks.onOpenControlsEditor()
                 },
@@ -519,19 +524,19 @@ internal class QuickOptionsOverlay(
                 }
             )
             addView(
-                s.switchRow("Show touch controls", initial = callbacks.showTouchControls) {
+                s.switchRow(activity.getString(R.string.overlay_show_touch_controls), initial = callbacks.showTouchControls) {
                     callbacks.showTouchControls = it
                     callbacks.onControlsChanged()
                 }
             )
             addView(
-                s.switchRow("Show button names", initial = callbacks.showButtonLabels) {
+                s.switchRow(activity.getString(R.string.controls_show_button_names), initial = callbacks.showButtonLabels) {
                     callbacks.showButtonLabels = it
                     callbacks.onControlsChanged()
                 }
             )
             addView(
-                s.switchRow("Hold to zoom", initial = callbacks.aimHold) {
+                s.switchRow(activity.getString(R.string.overlay_hold_to_zoom), initial = callbacks.aimHold) {
                     callbacks.aimHold = it
                     callbacks.onControlsChanged()
                 }
@@ -539,7 +544,7 @@ internal class QuickOptionsOverlay(
             addView(s.divider())
             addView(
                 s.sliderRow(
-                    title = "Touch opacity",
+                    title = activity.getString(R.string.controls_touch_opacity),
                     minVal = 20,
                     maxVal = 100,
                     initialVal = (callbacks.touchOpacity * 100f).roundToInt(),
@@ -551,7 +556,7 @@ internal class QuickOptionsOverlay(
             )
             addView(
                 s.sliderRow(
-                    title = "Button size",
+                    title = activity.getString(R.string.overlay_button_size),
                     minVal = 70,
                     maxVal = 145,
                     initialVal = (callbacks.buttonScale * 100f).roundToInt(),
@@ -563,7 +568,7 @@ internal class QuickOptionsOverlay(
             )
             addView(
                 s.sliderRow(
-                    title = "Look speed",
+                    title = activity.getString(R.string.overlay_look_speed),
                     minVal = 25,
                     maxVal = 200,
                     initialVal = (callbacks.lookSensitivity * 100f).roundToInt()
@@ -579,10 +584,12 @@ internal class QuickOptionsOverlay(
                 visibility = View.GONE
             }
             lateinit var moreBtn: TextView
-            moreBtn = s.pillButton("More control options ▾", sp = 11.5f, padH = 10, padV = 7) {
+            moreBtn = s.pillButton(activity.getString(R.string.overlay_more_controls), sp = 11.5f, padH = 10, padV = 7) {
                 val show = moreBox.visibility != View.VISIBLE
                 moreBox.visibility = if (show) View.VISIBLE else View.GONE
-                moreBtn.text = if (show) "Hide extra options ▴" else "More control options ▾"
+                moreBtn.text = activity.getString(
+                    if (show) R.string.overlay_hide_extra_controls else R.string.overlay_more_controls
+                )
             }
             addView(
                 moreBtn,
@@ -593,18 +600,22 @@ internal class QuickOptionsOverlay(
             )
             moreBox.addView(
                 s.switchRow(
-                    title = "Map gestures (fewer map buttons)",
-                    subtitle = "2-finger rotate/pinch & double-tap RMB; keeps battle buttons",
+                    title = activity.getString(R.string.overlay_map_gestures_title),
+                    subtitle = activity.getString(R.string.overlay_map_gestures_subtitle),
                     initial = callbacks.reduceMapButtonsToGestures
                 ) {
                     callbacks.reduceMapButtonsToGestures = it
                     callbacks.onControlsChanged()
                 }
             )
-            val ctrlLabels = listOf("Toggle", "Hold", "None (hold)")
+            val ctrlLabels = listOf(
+                activity.getString(R.string.overlay_inventory_ctrl_toggle),
+                activity.getString(R.string.overlay_inventory_ctrl_hold),
+                activity.getString(R.string.overlay_inventory_ctrl_none)
+            )
             moreBox.addView(
                 s.chipGroup(
-                    title = "Inventory Ctrl transfer",
+                    title = activity.getString(R.string.overlay_inventory_ctrl_title),
                     options = ctrlLabels,
                     selectedIndex = callbacks.tradeCtrlMode.coerceIn(0, 2),
                     valueReadout = { idx -> ctrlLabels[idx] }
@@ -614,20 +625,20 @@ internal class QuickOptionsOverlay(
                 }
             )
             moreBox.addView(
-                s.switchRow("Gyro aiming while zooming", initial = callbacks.gyroEnabled) {
+                s.switchRow(activity.getString(R.string.overlay_gyro_zoom), initial = callbacks.gyroEnabled) {
                     callbacks.gyroEnabled = it
                     callbacks.onControlsChanged()
                 }
             )
             moreBox.addView(
-                s.switchRow("Controller support", initial = callbacks.gamepadEnabled) {
+                s.switchRow(activity.getString(R.string.controls_hw_controller_support), initial = callbacks.gamepadEnabled) {
                     callbacks.gamepadEnabled = it
                     callbacks.onControlsChanged()
                 }
             )
             moreBox.addView(
                 s.sliderRow(
-                    title = "Controller sensitivity",
+                    title = activity.getString(R.string.overlay_controller_sensitivity),
                     minVal = 25,
                     maxVal = 250,
                     initialVal = (callbacks.gamepadSensitivity * 100f).roundToInt()
@@ -643,7 +654,7 @@ internal class QuickOptionsOverlay(
             orientation = LinearLayout.VERTICAL
             addView(
                 s.sliderRow(
-                    title = "Sound volume",
+                    title = activity.getString(R.string.overlay_sound_volume),
                     minVal = 0,
                     maxVal = 100,
                     initialVal = (callbacks.soundVolume * 100f).roundToInt()
@@ -654,26 +665,26 @@ internal class QuickOptionsOverlay(
             )
             addView(s.divider())
             addView(
-                s.switchRow("Vibrate on hits", initial = callbacks.hapticsEnabled) {
+                s.switchRow(activity.getString(R.string.overlay_vibrate_on_hits), initial = callbacks.hapticsEnabled) {
                     callbacks.hapticsEnabled = it
                     callbacks.onControlsChanged()
                 }
             )
             addView(
-                s.switchRow("When you are hit", initial = callbacks.hapticWhenHit) {
+                s.switchRow(activity.getString(R.string.overlay_vibrate_when_hit), initial = callbacks.hapticWhenHit) {
                     callbacks.hapticWhenHit = it
                     callbacks.onControlsChanged()
                 }
             )
             addView(
-                s.switchRow("When landing a hit", initial = callbacks.hapticWhenDealing) {
+                s.switchRow(activity.getString(R.string.overlay_vibrate_when_dealing), initial = callbacks.hapticWhenDealing) {
                     callbacks.hapticWhenDealing = it
                     callbacks.onControlsChanged()
                 }
             )
             addView(
                 s.sliderRow(
-                    title = "Vibration strength",
+                    title = activity.getString(R.string.overlay_vibration_strength),
                     minVal = 10,
                     maxVal = 100,
                     initialVal = callbacks.hapticStrength
@@ -690,11 +701,11 @@ internal class QuickOptionsOverlay(
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, s.dp(6), 0, s.dp(8))
             }
-            val escBtn = s.pillButton("Game Menu (ESC)", sp = 12f, padH = 8, padV = 10) {
+            val escBtn = s.pillButton(activity.getString(R.string.overlay_game_menu_esc), sp = 12f, padH = 8, padV = 10) {
                 dismiss(notifyDismissed = false)
                 callbacks.onSendEscape()
             }
-            val f12Btn = s.pillButton("Quick Save (F12)", sp = 12f, padH = 8, padV = 10) {
+            val f12Btn = s.pillButton(activity.getString(R.string.overlay_quick_save_f12), sp = 12f, padH = 8, padV = 10) {
                 dismiss(notifyDismissed = false)
                 callbacks.onSendQuickSave()
             }
@@ -709,8 +720,8 @@ internal class QuickOptionsOverlay(
             addView(s.divider())
             addView(
                 s.switchRow(
-                    title = "Show FPS stats",
-                    subtitle = "Drag to move · Tap to toggle compact mode",
+                    title = activity.getString(R.string.overlay_show_fps_stats),
+                    subtitle = activity.getString(R.string.overlay_show_fps_stats_subtitle),
                     initial = callbacks.showFpsOverlay
                 ) {
                     callbacks.showFpsOverlay = it
@@ -719,8 +730,8 @@ internal class QuickOptionsOverlay(
             )
             addView(
                 s.switchRow(
-                    title = "Compact FPS badge",
-                    subtitle = "Shows only FPS to save screen space",
+                    title = activity.getString(R.string.overlay_compact_fps_badge),
+                    subtitle = activity.getString(R.string.overlay_compact_fps_badge_subtitle),
                     initial = callbacks.fpsPillCompact
                 ) {
                     callbacks.fpsPillCompact = it
@@ -728,7 +739,7 @@ internal class QuickOptionsOverlay(
                 }
             )
             addView(
-                s.pillButton("Reset FPS badge position", sp = 11.5f, padH = 10, padV = 7) {
+                s.pillButton(activity.getString(R.string.overlay_reset_fps_position), sp = 11.5f, padH = 10, padV = 7) {
                     callbacks.onResetFpsPillPosition()
                 },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -736,7 +747,7 @@ internal class QuickOptionsOverlay(
                 }
             )
             addView(
-                s.label("Tip: Android Back opens this menu. Top-left Esc pauses Warband.", 11f, s.textMuted, s.manrope).apply {
+                s.label(activity.getString(R.string.overlay_session_tip), 11f, s.textMuted, s.manrope).apply {
                     setPadding(0, s.dp(10), 0, 0)
                 }
             )
@@ -787,7 +798,7 @@ internal class QuickOptionsOverlay(
         )
 
         card.addView(
-            s.label("Changes apply live · Saved to $moduleName", 11f, s.textMuted, s.manrope).apply {
+            s.label(activity.getString(R.string.overlay_footer_saved, moduleName), 11f, s.textMuted, s.manrope).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, s.dp(6), 0, 0)
             }
@@ -937,7 +948,7 @@ internal class InGameKeyboardOverlay(
         addRailKey("F1-12") {
             fnRow.visibility = if (fnRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
-        addRailKey("Paste") {
+        addRailKey(activity.getString(R.string.kbd_paste)) {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
             if (clip.isNotEmpty()) {
@@ -966,7 +977,7 @@ internal class InGameKeyboardOverlay(
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_FLAG_NO_FULLSCREEN or
                 EditorInfo.IME_ACTION_SEND
-            hint = "Streaming live keystrokes…"
+            hint = activity.getString(R.string.kbd_hint_live)
             setHintTextColor(s.textMuted)
             setTextColor(s.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -977,14 +988,14 @@ internal class InGameKeyboardOverlay(
         }
         editText = input
 
-        modeBtn = s.pillButton("Live", sp = 11.5f, padH = 10, padV = 8) {
+        modeBtn = s.pillButton(activity.getString(R.string.kbd_mode_live), sp = 11.5f, padH = 10, padV = 8) {
             liveMode = !liveMode
-            modeBtn.text = if (liveMode) "Live" else "Draft"
+            modeBtn.text = activity.getString(if (liveMode) R.string.kbd_mode_live else R.string.kbd_mode_draft)
             modeBtn.setTextColor(if (liveMode) s.goldText else s.textPrimary)
             modeBtn.background = s.rounded(
                 if (liveMode) s.bgGoldTint else s.bgChip, 10, if (liveMode) s.gold else s.border
             )
-            input.hint = if (liveMode) "Streaming live keystrokes…" else "Type text, then tap Enter…"
+            input.hint = activity.getString(if (liveMode) R.string.kbd_hint_live else R.string.kbd_hint_draft)
             if (liveMode) {
                 ignoreWatcher = true
                 input.setText("")
@@ -1096,7 +1107,7 @@ internal class InGameKeyboardOverlay(
             }
         }
 
-        val enterBtn = s.pillButton("↵ Enter", primary = true, sp = 12f, padH = 12, padV = 8) {
+        val enterBtn = s.pillButton(activity.getString(R.string.kbd_enter), primary = true, sp = 12f, padH = 12, padV = 8) {
             commitEnter()
         }
         val closeBtn = s.pillButton("✕", sp = 13f, padH = 10, padV = 8) { dismiss() }

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_language_system">システムのデフォルト</string>
+    <string name="settings_app_language_title">アプリの言語</string>
+    <string name="settings_app_language_supporting">ランチャーとゲーム内メニューで使用する言語</string>
+
+    <string name="common_ok">OK</string>
+    <string name="common_cancel">キャンセル</string>
+    <string name="common_close">閉じる</string>
+    <string name="common_done">完了</string>
+    <string name="common_save">保存</string>
+    <string name="common_reset">リセット</string>
+    <string name="common_delete">削除</string>
+    <string name="common_keep">保持</string>
+    <string name="common_skip">スキップ</string>
+    <string name="common_stop">停止</string>
+    <string name="common_change">変更</string>
+    <string name="common_rescan">再スキャン</string>
+    <string name="common_open">開く</string>
+    <string name="common_view">表示</string>
+    <string name="common_clear">クリア</string>
+    <string name="common_copy">コピー</string>
+    <string name="common_share">共有</string>
+    <string name="common_run">実行</string>
+    <string name="common_launch">起動</string>
+    <string name="common_import">インポート</string>
+    <string name="common_export">エクスポート</string>
+    <string name="common_free_up">解放</string>
+    <string name="common_hide">非表示</string>
+    <string name="common_show">表示</string>
+    <string name="common_hide_chevron">非表示 ▴</string>
+    <string name="common_show_chevron">表示 ▾</string>
+    <string name="common_customize_chevron">カスタマイズ ▾</string>
+    <string name="common_ready">準備完了</string>
+    <string name="common_ready_period">準備完了。</string>
+    <string name="common_checking">確認中…</string>
+    <string name="common_working">処理中…</string>
+    <string name="common_none">なし</string>
+    <string name="common_selected">選択中</string>
+    <string name="common_choose_folder">フォルダを選択</string>
+    <string name="common_play">プレイ</string>
+    <string name="common_folder_generic">フォルダ</string>
+    <string name="common_this_folder">このフォルダ</string>
+    <string name="common_warband_folder">Warbandフォルダ</string>
+    <string name="common_size_mb">%1$d MB</string>
+    <string name="common_fps_upper_value">%1$d FPS</string>
+    <string name="common_missing_file_one">ファイルが1件不足</string>
+    <string name="common_missing_files_many">ファイルが%1$d件不足</string>
+    <string name="common_missing_files_generic">ファイル不足</string>
+    <string name="common_required_files_unverified">必要なWarbandファイルを確認できませんでした。</string>
+</resources>

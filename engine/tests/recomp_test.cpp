@@ -77,6 +77,8 @@
 #endif
 
 int wse_run_game_native_tests();  // game_native_test.cpp
+int wse_run_script_fast_tests();   // script_fast_test.cpp
+int wse_run_script_block_tests();  // script_block_test.cpp
 
 namespace {
 
@@ -8204,6 +8206,77 @@ void test_r6_mod_controls_detector_and_icons() {
     expect(!frame.vertices.empty() && !frame.indices.empty() && (frame.indices.size() % 3U == 0U),
            "R6 Icons: emit_touch_label produces valid vector stroke label geometry");
     expect(static_cast<int>(TouchIconId::count_) >= 60, "R6 Icons: full core + mod + extra icon catalog present");
+
+    // 4. Feathered (anti-aliased) shapes: the outer loop has alpha 0, the core keeps the shape's
+    // alpha, and the halfway contour between them sits on the old hard edge (same visual size).
+    {
+        const float h = 0.5F * kTouchFeatherPx;
+        auto close_to = [](float a, float b) { return std::fabs(a - b) < 1e-3F; };
+        GeometryFrame f;
+        FeatherPen pen{f, 0U, 1.0F, 0.5F, 0.25F, 0.8F};
+        pen.disc(100.0F, 50.0F, 40.0F);
+        const int n = touch_circle_segments(40.0F);
+        bool disc_ok = f.vertices.size() == static_cast<std::size_t>(2 * n) &&
+                       f.indices.size() == static_cast<std::size_t>(9 * n - 6);
+        float core_r = 0.0F;
+        float outer_r = 0.0F;
+        for (std::size_t i = 0U; i < f.vertices.size() && disc_ok; ++i) {
+            const auto& v = f.vertices[i];
+            const float d = std::hypot(v.x - 100.0F, v.y - 50.0F);
+            const bool outer = i >= static_cast<std::size_t>(n);
+            disc_ok = outer ? (v.a == 0.0F && close_to(d, 40.0F + h)) : (close_to(v.a, 0.8F) && close_to(d, 40.0F - h));
+            (outer ? outer_r : core_r) = d;
+        }
+        expect(disc_ok && close_to(0.5F * (core_r + outer_r), 40.0F),
+               "R6 AA: feathered disc has an alpha-0 outer loop and keeps its radius");
+
+        f.vertices.clear();
+        f.indices.clear();
+        pen.stroke(10.0F, 20.0F, 50.0F, 20.0F, 4.0F);
+        float cy0 = 1e9F, cy1 = -1e9F, oy0 = 1e9F, oy1 = -1e9F, ox0 = 1e9F, ox1 = -1e9F;
+        bool line_ok = f.vertices.size() == 8U && f.indices.size() == 30U;
+        for (std::size_t i = 0U; i < f.vertices.size(); ++i) {
+            const auto& v = f.vertices[i];
+            if (i < 4U) {
+                line_ok = line_ok && close_to(v.a, 0.8F);
+                cy0 = std::min(cy0, v.y);
+                cy1 = std::max(cy1, v.y);
+            } else {
+                line_ok = line_ok && v.a == 0.0F;
+                oy0 = std::min(oy0, v.y);
+                oy1 = std::max(oy1, v.y);
+                ox0 = std::min(ox0, v.x);
+                ox1 = std::max(ox1, v.x);
+            }
+        }
+        expect(line_ok && close_to(0.5F * (cy0 + oy0), 18.0F) && close_to(0.5F * (cy1 + oy1), 22.0F) &&
+                   close_to(ox0, 10.0F - h) && close_to(ox1, 50.0F + h),
+               "R6 AA: feathered stroke keeps its width and has feathered ends");
+
+        f.vertices.clear();
+        f.indices.clear();
+        const float tri_xy[6] = {0.0F, 0.0F, 30.0F, 0.0F, 0.0F, 30.0F};
+        pen.convex(tri_xy, 3);
+        bool tri_ok = f.vertices.size() == 6U && f.indices.size() == 21U && close_to(f.vertices[0].a, 0.8F) &&
+                      f.vertices[3].a == 0.0F && close_to(0.5F * (f.vertices[1].x + f.vertices[4].x), 30.0F) &&
+                      f.vertices[1].x < 30.0F && f.vertices[4].x > 30.0F;
+        expect(tri_ok, "R6 AA: feathered triangle straddles its edge with an alpha-0 outer loop");
+
+        expect(touch_circle_segments(2.0F) == 8 && touch_circle_segments(90.0F) > 40 &&
+                   touch_circle_segments(500.0F) == 64,
+               "R6 AA: circle segment count follows the on-screen radius");
+
+        bool icons_feathered = true;
+        for (int i = 1; i < static_cast<int>(TouchIconId::count_); ++i) {
+            f.vertices.clear();
+            f.indices.clear();
+            emit_touch_icon(f, 0U, static_cast<TouchIconId>(i), 100.0F, 100.0F, 24.0F, 1.0F, 1.0F, 1.0F, 1.0F);
+            std::size_t zero = 0U;
+            for (const auto& v : f.vertices) zero += (v.a == 0.0F) ? 1U : 0U;
+            icons_feathered = icons_feathered && zero * 2U >= f.vertices.size() && zero < f.vertices.size();
+        }
+        expect(icons_feathered, "R6 AA: every icon is drawn with feathered edges");
+    }
 }
 
 void test_r7_scripted_input_and_d3d9_hooks() {
@@ -9199,7 +9272,7 @@ int run_recomp_suite(const char* fixture_path) {
         const Out claimed = exec(31, {1, 2});
         const Out forced = exec(31, {1, 2}, 1);
         override_tbl[(0xA0 + 4 * 31) / 4] = -2;
-        expect(skipped.orig == 1 && claimed.orig == 1 && forced.orig == 0 && forced.rax == 0 && exec(32, {1}).orig == 1,
+        expect(skipped.orig == 1 && claimed.orig == 1 && forced.orig == 0 && forced.rax == 0 && exec(34, {1}).orig == 1,
                "script fast path: skipping, a Lua override (unless r9b), and other opcodes go to the game");
 
         expect(res(541, {5, 3, 55}) == 1 && res(541, {5, 4, 55}) == 0 && res(541, {0x2717 + 3, 3, 55}) == 1 &&
@@ -9344,6 +9417,10 @@ int run_recomp_suite(const char* fixture_path) {
         expect(alias_out.rax == 1 && s_seen_in_orig == 3 && get64(reg6_va) == 444 && fp.shadow_differed() == 1,
                "script fast path: shadow mode does not poison an aliased input operand before calling orig");
     }
+    // script_fast_path's world-map operations (script_fast_test.cpp, their own file).
+    g_failures += wse_run_script_fast_tests();
+    // script_block: the native statement-block executor against the exe (script_block_test.cpp).
+    g_failures += wse_run_script_block_tests();
     // Runtime::override_function, ScriptTelemetry (trigger_burst + trigger_opcodes), and
     // rglAsyncTaskPool::endBatch host spin-yield replacement.
     {
@@ -9632,6 +9709,22 @@ int run_recomp_suite(const char* fixture_path) {
             expect(task_sum.load() == 100 && after_in_batch == 0 && after_fns_end == fns_beg &&
                        after_args_end == args_beg && s.rip == expected_ret && nv_ok && !kern.try_acquire_now(s, sem),
                    "run_async_task_pool_end_batch steals tasks, waits for workers, preserves Win64 NV regs, and resets pool");
+
+            // release_semaphore_now (the 1.1.5.8 endBatch's leftover wake-ups) posts and keeps the
+            // caller's registers, rsp and rip: ReleaseSemaphore's own Win64 return must not pop.
+            {
+                const std::uint64_t ret_sentinel = 0x14025BBBBULL;
+                s.gpr[4] -= 8;
+                std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &ret_sentinel, 8);
+                const std::uint64_t rsp0 = s.gpr[4];
+                const std::uint64_t rip0 = s.rip;
+                s.gpr[0] = 0x1234;
+                kern.release_semaphore_now(s, sem, 1);
+                const bool kept = s.gpr[4] == rsp0 && s.rip == rip0 && s.gpr[0] == 0x1234;
+                expect(kept && kern.try_acquire_now(s, sem) && !kern.try_acquire_now(s, sem),
+                       "release_semaphore_now posts once and keeps rax, rsp and rip");
+                s.gpr[4] += 8;
+            }
 
             // Edge case: total_tasks == 0 empty batch returns immediately and clears in_batch.
             const std::int32_t zero_i32 = 0;

@@ -1,12 +1,12 @@
 // Simplistic procedural 2D vector icon library for touch controls and mod hotkeys
 // (Phase 5 R6, `docs/RECOMP_PLAN.md` "R6").
 //
-// Port infrastructure: emits crisp, minimalist geometric shapes (thick strokes, rings,
-// triangles, diamonds) directly into a pre-reserved `GeometryFrame` (`texture = 0`) at
-// native display resolution with zero texture assets and zero per-frame allocations.
-// Covers every core Warband touch control plus 30+ mod-specific and general RPG icons
-// (Phantasy Calradia, Warsword Conquest, TLD, PBOD, Viking Conquest, AWOIAF, BannerPage,
-// World of Vasnar, 108 Heroes, Five Dynasties, Gekokujo, etc.).
+// Port infrastructure: emits minimalist geometric shapes (thick strokes, rings, triangles,
+// diamonds) with feathered, anti-aliased edges (`FeatherPen`) directly into a pre-reserved
+// `GeometryFrame` (`texture = 0`) at native display resolution with zero texture assets and
+// zero per-frame allocations. Covers every core Warband touch control plus 30+ mod-specific and
+// general RPG icons (Phantasy Calradia, Warsword Conquest, TLD, PBOD, Viking Conquest, AWOIAF,
+// BannerPage, World of Vasnar, 108 Heroes, Five Dynasties, Gekokujo, etc.).
 
 #pragma once
 
@@ -197,130 +197,237 @@ enum class TouchIconId : std::uint8_t {
     }
 }
 
-namespace touch_icon_detail {
+// Anti-aliasing by geometry for the untextured touch overlay, which the GPU draws without MSAA:
+// every shape gets an outer feather `kTouchFeatherPx` wide whose inner vertices carry the shape's
+// alpha and whose outer vertices carry alpha 0, so alpha blending gives a smooth edge. The solid
+// core is pulled in by half the feather, so the 50 % contour sits where the old hard edge was and
+// the visual size is unchanged.
+inline constexpr float kTouchFeatherPx = 1.0F;
+inline constexpr float kTouchPi = 3.14159265358979323846F;
 
-inline constexpr float kIconPi = 3.14159265358979323846F;
+// Segments for a circle of `radius` px: about 0.2 px chord error, so big buttons are round and
+// small dots stay cheap (8 segments at r <= 2.5 px, 48 at r = 90 px, 64 from r = 160 px).
+[[nodiscard]] inline int touch_circle_segments(float radius) noexcept {
+    const int n = static_cast<int>(std::ceil(5.0F * std::sqrt(std::max(radius, 0.0F))));
+    return std::clamp(n, 8, 64);
+}
 
-struct IconPen {
+// Writes feathered shapes of one colour into an open `GeometryFrame` batch (indices relative to
+// `base_vertex`). Cost per shape: stroke / triangle / rect 8 or 6 vertices and 30 or 21 indices;
+// disc 2n vertices and 9n - 6 indices; closed ring 4n vertices and 18n indices (n segments).
+struct FeatherPen {
     GeometryFrame& frame;
     std::size_t base_vertex = 0U;
+    float r = 1.0F;
+    float g = 1.0F;
+    float b = 1.0F;
+    float a = 1.0F;
+
+    std::int32_t vtx(float x, float y, float alpha) {
+        GeometryVertex v{};
+        v.x = x;
+        v.y = y;
+        v.r = r;
+        v.g = g;
+        v.b = b;
+        v.a = alpha;
+        const auto idx = static_cast<std::int32_t>(frame.vertices.size() - base_vertex);
+        frame.vertices.push_back(v);
+        return idx;
+    }
+
+    void tri_idx(std::int32_t i0, std::int32_t i1, std::int32_t i2) {
+        frame.indices.push_back(i0);
+        frame.indices.push_back(i1);
+        frame.indices.push_back(i2);
+    }
+
+    // Fans the convex core loop `core[0..n)` and joins it to the outer loop `outer[0..n)` (same
+    // order) with the feather strip.
+    void fill_and_feather(std::int32_t core, std::int32_t outer, int n) {
+        for (int i = 1; i + 1 < n; ++i) tri_idx(core, core + i, core + i + 1);
+        for (int i = 0; i < n; ++i) {
+            const int j = (i + 1) % n;
+            tri_idx(core + i, outer + i, outer + j);
+            tri_idx(core + i, outer + j, core + j);
+        }
+    }
+
+    // Convex polygon of `n` (3..8) points `xy` = {x0, y0, x1, y1, ...}, either winding.
+    void convex(const float* xy, int n) {
+        if (n < 3 || n > 8) return;
+        float area2 = 0.0F;
+        for (int i = 0; i < n; ++i) {
+            const int j = (i + 1) % n;
+            area2 += xy[2 * i] * xy[2 * j + 1] - xy[2 * j] * xy[2 * i + 1];
+        }
+        if (std::fabs(area2) < 1e-6F) return;
+        const float s = area2 > 0.0F ? 1.0F : -1.0F;
+        float enx[8];
+        float eny[8];
+        for (int i = 0; i < n; ++i) {  // outward normal of edge i -> i+1
+            const int j = (i + 1) % n;
+            const float dx = xy[2 * j] - xy[2 * i];
+            const float dy = xy[2 * j + 1] - xy[2 * i + 1];
+            const float len = std::sqrt(dx * dx + dy * dy);
+            enx[i] = len > 1e-6F ? s * dy / len : 0.0F;
+            eny[i] = len > 1e-6F ? -s * dx / len : 0.0F;
+        }
+        const float h = 0.5F * kTouchFeatherPx;
+        float ox[8];
+        float oy[8];
+        for (int i = 0; i < n; ++i) {  // miter offset at vertex i, capped at 4x for sharp tips
+            const int p = (i + n - 1) % n;
+            float mx = 0.5F * (enx[p] + enx[i]);
+            float my = 0.5F * (eny[p] + eny[i]);
+            const float d2 = mx * mx + my * my;
+            const float inv = d2 > 1e-6F ? std::min(1.0F / d2, 16.0F) : 0.0F;
+            ox[i] = mx * inv * h;
+            oy[i] = my * inv * h;
+        }
+        const std::int32_t core = vtx(xy[0] - ox[0], xy[1] - oy[0], a);
+        for (int i = 1; i < n; ++i) (void)vtx(xy[2 * i] - ox[i], xy[2 * i + 1] - oy[i], a);
+        const std::int32_t outer = vtx(xy[0] + ox[0], xy[1] + oy[0], 0.0F);
+        for (int i = 1; i < n; ++i) (void)vtx(xy[2 * i] + ox[i], xy[2 * i + 1] + oy[i], 0.0F);
+        fill_and_feather(core, outer, n);
+    }
+
+    // Line of `width` px from (x0, y0) to (x1, y1). The solid core keeps the full length so joints
+    // of a polyline stay solid; the feather runs half a feather past each end.
+    void stroke(float x0, float y0, float x1, float y1, float width) {
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len <= 1e-4F || width <= 0.0F) return;
+        const float h = 0.5F * kTouchFeatherPx;
+        const float ux = dx / len;
+        const float uy = dy / len;
+        const float half = 0.5F * width;
+        const float hi = std::max(half - h, 0.0F);
+        const float ho = half + h;
+        const float alpha = width < kTouchFeatherPx ? a * (width / kTouchFeatherPx) : a;
+        const float ex = ux * h;
+        const float ey = uy * h;
+        const std::int32_t core = vtx(x0 - uy * hi, y0 + ux * hi, alpha);
+        (void)vtx(x1 - uy * hi, y1 + ux * hi, alpha);
+        (void)vtx(x1 + uy * hi, y1 - ux * hi, alpha);
+        (void)vtx(x0 + uy * hi, y0 - ux * hi, alpha);
+        const std::int32_t outer = vtx(x0 - ex - uy * ho, y0 - ey + ux * ho, 0.0F);
+        (void)vtx(x1 + ex - uy * ho, y1 + ey + ux * ho, 0.0F);
+        (void)vtx(x1 + ex + uy * ho, y1 + ey - ux * ho, 0.0F);
+        (void)vtx(x0 - ex + uy * ho, y0 - ey - ux * ho, 0.0F);
+        fill_and_feather(core, outer, 4);
+    }
+
+    void disc(float cx, float cy, float radius) {
+        if (radius <= 0.0F) return;
+        const int n = touch_circle_segments(radius);
+        const float h = 0.5F * kTouchFeatherPx;
+        const float ri = std::max(radius - h, 0.0F);
+        const float ro = radius + h;
+        float cs[64];
+        float sn[64];
+        for (int i = 0; i < n; ++i) {
+            const float t = (2.0F * kTouchPi * static_cast<float>(i)) / static_cast<float>(n);
+            cs[i] = std::cos(t);
+            sn[i] = std::sin(t);
+        }
+        const std::int32_t core = vtx(cx + cs[0] * ri, cy + sn[0] * ri, a);
+        for (int i = 1; i < n; ++i) (void)vtx(cx + cs[i] * ri, cy + sn[i] * ri, a);
+        const std::int32_t outer = vtx(cx + cs[0] * ro, cy + sn[0] * ro, 0.0F);
+        for (int i = 1; i < n; ++i) (void)vtx(cx + cs[i] * ro, cy + sn[i] * ro, 0.0F);
+        fill_and_feather(core, outer, n);
+    }
+
+    // Band between radii `r_in` and `r_out` from angle `a0` to `a1` (radians, a0 < a1): a closed
+    // ring when `closed`, else an annular wedge whose two straight ends are feathered too.
+    void band(float cx, float cy, float r_in, float r_out, float a0, float a1, bool closed) {
+        if (r_out <= r_in) return;
+        const float h = 0.5F * kTouchFeatherPx;
+        float l1 = r_in + h;
+        float l2 = r_out - h;
+        float alpha = a;
+        if (l2 < l1) {  // thinner than the feather: a single crest with the coverage as alpha
+            l1 = l2 = 0.5F * (r_in + r_out);
+            alpha = a * ((r_out - r_in) / kTouchFeatherPx);
+        }
+        const float rad[4] = {std::max(r_in - h, 0.0F), l1, l2, r_out + h};
+        const float span = a1 - a0;
+        const int full = touch_circle_segments(r_out);
+        const int segs = std::max(closed ? 8 : 1,
+                                  static_cast<int>(std::ceil(static_cast<float>(full) * span / (2.0F * kTouchPi))));
+        const std::int32_t first = static_cast<std::int32_t>(frame.vertices.size() - base_vertex);
+        // One column = the 4 radii at angle `t`, moved `shift` px along the tangent.
+        auto column = [&](float t, float shift, float on) {
+            const float c = std::cos(t);
+            const float s = std::sin(t);
+            const float tx = -s * shift;
+            const float ty = c * shift;
+            for (int k = 0; k < 4; ++k) {
+                (void)vtx(cx + c * rad[k] + tx, cy + s * rad[k] + ty, (k == 1 || k == 2) ? alpha * on : 0.0F);
+            }
+        };
+        int cols = 0;
+        if (closed) {
+            for (int i = 0; i < segs; ++i) column(a0 + span * static_cast<float>(i) / static_cast<float>(segs), 0.0F, 1.0F);
+            cols = segs;
+        } else {
+            column(a0, -h, 0.0F);
+            for (int i = 0; i <= segs; ++i) {
+                const float shift = i == 0 ? h : (i == segs ? -h : 0.0F);
+                column(a0 + span * static_cast<float>(i) / static_cast<float>(segs), shift, 1.0F);
+            }
+            column(a1, h, 0.0F);
+            cols = segs + 3;
+        }
+        const int pairs = closed ? cols : cols - 1;
+        for (int c = 0; c < pairs; ++c) {
+            const std::int32_t c0 = first + c * 4;
+            const std::int32_t c1 = first + ((c + 1) % cols) * 4;
+            for (int k = 0; k < 3; ++k) {
+                tri_idx(c0 + k, c0 + k + 1, c1 + k + 1);
+                tri_idx(c0 + k, c1 + k + 1, c1 + k);
+            }
+        }
+    }
+};
+
+namespace touch_icon_detail {
+
+inline constexpr float kIconPi = kTouchPi;
+
+// Icon strokes in normalized [-1, 1] coordinates (y+ downward, matching screen space) around
+// (cx, cy) with radius r, drawn feathered through `pen`.
+struct IconPen {
+    FeatherPen pen;
     float cx = 0.0F;
     float cy = 0.0F;
     float r = 16.0F;
     float stroke = 2.4F;
-    float cr = 1.0F;
-    float cg = 1.0F;
-    float cb = 1.0F;
-    float ca = 1.0F;
 
-    [[nodiscard]] std::int32_t vtx(float px, float py) {
-        GeometryVertex g{};
-        g.x = px;
-        g.y = py;
-        g.r = cr;
-        g.g = cg;
-        g.b = cb;
-        g.a = ca;
-        const auto idx = static_cast<std::int32_t>(frame.vertices.size() - base_vertex);
-        frame.vertices.push_back(g);
-        return idx;
-    }
-
-    void tri_px(float x0, float y0, float x1, float y1, float x2, float y2) {
-        const std::int32_t a = vtx(x0, y0);
-        const std::int32_t b = vtx(x1, y1);
-        const std::int32_t c = vtx(x2, y2);
-        frame.indices.push_back(a);
-        frame.indices.push_back(b);
-        frame.indices.push_back(c);
-    }
-
-    // Normalized [-1, 1] coordinates (y+ downward, matching screen space).
     void tri(float x0, float y0, float x1, float y1, float x2, float y2) {
-        tri_px(cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r, cx + x2 * r, cy + y2 * r);
+        const float xy[6] = {cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r, cx + x2 * r, cy + y2 * r};
+        pen.convex(xy, 3);
     }
 
     void rect(float x0, float y0, float x1, float y1) {
-        const std::int32_t i0 = vtx(cx + x0 * r, cy + y0 * r);
-        const std::int32_t i1 = vtx(cx + x1 * r, cy + y0 * r);
-        const std::int32_t i2 = vtx(cx + x1 * r, cy + y1 * r);
-        const std::int32_t i3 = vtx(cx + x0 * r, cy + y1 * r);
-        frame.indices.push_back(i0);
-        frame.indices.push_back(i1);
-        frame.indices.push_back(i2);
-        frame.indices.push_back(i0);
-        frame.indices.push_back(i2);
-        frame.indices.push_back(i3);
+        const float xy[8] = {cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y0 * r,
+                             cx + x1 * r, cy + y1 * r, cx + x0 * r, cy + y1 * r};
+        pen.convex(xy, 4);
     }
 
     void line(float x0, float y0, float x1, float y1, float width_scale = 1.0F) {
-        const float px0 = cx + x0 * r;
-        const float py0 = cy + y0 * r;
-        const float px1 = cx + x1 * r;
-        const float py1 = cy + y1 * r;
-        const float dx = px1 - px0;
-        const float dy = py1 - py0;
-        const float len = std::sqrt(dx * dx + dy * dy);
-        if (len <= 1e-4F) return;
-        const float half = 0.5F * stroke * width_scale;
-        const float nx = (-dy / len) * half;
-        const float ny = (dx / len) * half;
-        const std::int32_t i0 = vtx(px0 + nx, py0 + ny);
-        const std::int32_t i1 = vtx(px1 + nx, py1 + ny);
-        const std::int32_t i2 = vtx(px1 - nx, py1 - ny);
-        const std::int32_t i3 = vtx(px0 - nx, py0 - ny);
-        frame.indices.push_back(i0);
-        frame.indices.push_back(i1);
-        frame.indices.push_back(i2);
-        frame.indices.push_back(i0);
-        frame.indices.push_back(i2);
-        frame.indices.push_back(i3);
+        pen.stroke(cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r, stroke * width_scale);
     }
 
-    void dot(float nx, float ny, float rad_norm, int segs = 12) {
-        const float px = cx + nx * r;
-        const float py = cy + ny * r;
-        const float pr = rad_norm * r;
-        const std::int32_t center = vtx(px, py);
-        const std::int32_t first = static_cast<std::int32_t>(frame.vertices.size() - base_vertex);
-        for (int i = 0; i < segs; ++i) {
-            const float a = (2.0F * kIconPi * static_cast<float>(i)) / static_cast<float>(segs);
-            (void)vtx(px + std::cos(a) * pr, py + std::sin(a) * pr);
-        }
-        for (int i = 0; i < segs; ++i) {
-            frame.indices.push_back(center);
-            frame.indices.push_back(first + i);
-            frame.indices.push_back(first + ((i + 1) % segs));
-        }
+    void dot(float nx, float ny, float rad_norm) {
+        pen.disc(cx + nx * r, cy + ny * r, rad_norm * r);
     }
 
-    void ring(float nx, float ny, float rad_norm, float width_scale = 1.0F, int segs = 16) {
-        const float px = cx + nx * r;
-        const float py = cy + ny * r;
+    void ring(float nx, float ny, float rad_norm, float width_scale = 1.0F) {
         const float half = 0.5F * stroke * width_scale;
-        const float r_out = rad_norm * r + half;
         const float r_in = std::max(0.5F, rad_norm * r - half);
-        const std::int32_t first = static_cast<std::int32_t>(frame.vertices.size() - base_vertex);
-        for (int i = 0; i < segs; ++i) {
-            const float a = (2.0F * kIconPi * static_cast<float>(i)) / static_cast<float>(segs);
-            const float ca_v = std::cos(a);
-            const float sa_v = std::sin(a);
-            (void)vtx(px + ca_v * r_in, py + sa_v * r_in);
-            (void)vtx(px + ca_v * r_out, py + sa_v * r_out);
-        }
-        for (int i = 0; i < segs; ++i) {
-            const int n = (i + 1) % segs;
-            const std::int32_t i0 = first + i * 2;
-            const std::int32_t o0 = i0 + 1;
-            const std::int32_t i1 = first + n * 2;
-            const std::int32_t o1 = i1 + 1;
-            frame.indices.push_back(i0);
-            frame.indices.push_back(o0);
-            frame.indices.push_back(o1);
-            frame.indices.push_back(i0);
-            frame.indices.push_back(o1);
-            frame.indices.push_back(i1);
-        }
+        pen.band(cx + nx * r, cy + ny * r, r_in, rad_norm * r + half, 0.0F, 2.0F * kIconPi, true);
     }
 
     void shield_outline(float scale = 1.0F) {
@@ -362,7 +469,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         return;
     }
     const float stroke = std::clamp(icon_radius * 0.14F, 1.8F, 5.2F);
-    touch_icon_detail::IconPen p{frame, base_vertex, cx, cy, icon_radius, stroke, cr, cg, cb, ca};
+    touch_icon_detail::IconPen p{{frame, base_vertex, cr, cg, cb, ca}, cx, cy, icon_radius, stroke};
 
     switch (icon) {
     case TouchIconId::sword:
@@ -390,7 +497,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         break;
     case TouchIconId::hand_use:
         // Open palm ring + 4 short fingers (minimalist interact glyph).
-        p.ring(0.0F, 0.22F, 0.36F, 1.0F, 14);
+        p.ring(0.0F, 0.22F, 0.36F, 1.0F);
         p.line(-0.30F, -0.12F, -0.34F, -0.52F, 0.95F);
         p.line(-0.10F, -0.18F, -0.10F, -0.68F, 0.95F);
         p.line(0.12F, -0.18F, 0.14F, -0.65F, 0.95F);
@@ -411,7 +518,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.chevron(0.0F, 0.40F, 0.0F, 1.0F, 0.36F);
         break;
     case TouchIconId::crosshair:
-        p.ring(0.0F, 0.0F, 0.56F, 0.95F, 18);
+        p.ring(0.0F, 0.0F, 0.56F, 0.95F);
         p.line(0.0F, -0.82F, 0.0F, -0.34F, 0.9F);
         p.line(0.0F, 0.34F, 0.0F, 0.82F, 0.9F);
         p.line(-0.82F, 0.0F, -0.34F, 0.0F, 0.9F);
@@ -496,7 +603,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(-0.14F, 0.48F, 0.60F, -0.45F, 1.2F);
         break;
     case TouchIconId::compass_look:
-        p.ring(0.0F, 0.0F, 0.62F, 0.95F, 18);
+        p.ring(0.0F, 0.0F, 0.62F, 0.95F);
         p.tri(0.0F, -0.48F, -0.18F, 0.04F, 0.18F, 0.04F);
         p.line(-0.14F, 0.06F, 0.0F, 0.46F, 0.85F);
         p.line(0.14F, 0.06F, 0.0F, 0.46F, 0.85F);
@@ -513,7 +620,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(-0.42F, 0.58F, 0.42F, 0.58F, 1.0F);
         break;
     case TouchIconId::map_follow:
-        p.ring(0.0F, 0.0F, 0.45F, 1.0F, 16);
+        p.ring(0.0F, 0.0F, 0.45F, 1.0F);
         p.dot(0.0F, 0.0F, 0.16F);
         p.chevron(0.0F, -0.68F, 0.0F, -1.0F, 0.22F);
         break;
@@ -539,7 +646,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         // Crisp minimalist "10" glyph.
         p.line(-0.42F, -0.45F, -0.42F, 0.48F, 1.15F);
         p.line(-0.56F, -0.28F, -0.42F, -0.45F, 0.95F);
-        p.ring(0.24F, 0.0F, 0.38F, 1.05F, 14);
+        p.ring(0.24F, 0.0F, 0.38F, 1.05F);
         break;
     case TouchIconId::cancel_x:
         p.line(-0.48F, -0.48F, 0.48F, 0.48F, 1.2F);
@@ -550,9 +657,9 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(-0.68F, 0.40F, 0.68F, 0.40F, 0.95F);
         p.line(-0.68F, -0.38F, -0.68F, 0.40F, 0.95F);
         p.line(0.68F, -0.38F, 0.68F, 0.40F, 0.95F);
-        p.dot(-0.38F, -0.10F, 0.08F, 8);
-        p.dot(0.0F, -0.10F, 0.08F, 8);
-        p.dot(0.38F, -0.10F, 0.08F, 8);
+        p.dot(-0.38F, -0.10F, 0.08F);
+        p.dot(0.0F, -0.10F, 0.08F);
+        p.dot(0.38F, -0.10F, 0.08F);
         p.line(-0.34F, 0.18F, 0.34F, 0.18F, 0.9F);
         break;
     case TouchIconId::chat_bubble:
@@ -574,7 +681,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         break;
     case TouchIconId::sun_blessing:
         // Radiant sun / faith glyph.
-        p.ring(0.0F, 0.0F, 0.32F, 1.0F, 14);
+        p.ring(0.0F, 0.0F, 0.32F, 1.0F);
         for (int i = 0; i < 8; ++i) {
             const float a = static_cast<float>(i) * (touch_icon_detail::kIconPi * 0.25F);
             p.line(std::cos(a) * 0.48F, std::sin(a) * 0.48F, std::cos(a) * 0.76F, std::sin(a) * 0.76F, 0.9F);
@@ -629,7 +736,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         break;
     case TouchIconId::helm_anchor:
         // Ship helm / anchor cross.
-        p.ring(0.0F, -0.46F, 0.16F, 0.9F, 10);
+        p.ring(0.0F, -0.46F, 0.16F, 0.9F);
         p.line(0.0F, -0.28F, 0.0F, 0.62F, 1.1F);
         p.line(-0.40F, -0.08F, 0.40F, -0.08F, 1.0F);
         p.line(-0.52F, 0.28F, 0.0F, 0.65F, 1.05F);
@@ -663,9 +770,9 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(-0.38F, 0.62F, 0.38F, 0.62F, 1.0F);
         break;
     case TouchIconId::skull_necro:
-        p.ring(0.0F, -0.14F, 0.46F, 1.0F, 16);
-        p.dot(-0.18F, -0.16F, 0.11F, 8);
-        p.dot(0.18F, -0.16F, 0.11F, 8);
+        p.ring(0.0F, -0.14F, 0.46F, 1.0F);
+        p.dot(-0.18F, -0.16F, 0.11F);
+        p.dot(0.18F, -0.16F, 0.11F);
         p.line(-0.22F, 0.34F, -0.22F, 0.60F, 0.95F);
         p.line(0.0F, 0.34F, 0.0F, 0.60F, 0.95F);
         p.line(0.22F, 0.34F, 0.22F, 0.60F, 0.95F);
@@ -680,12 +787,12 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.0F, -0.38F, 0.0F, 0.62F, 0.9F);
         break;
     case TouchIconId::yin_yang:
-        p.ring(0.0F, 0.0F, 0.62F, 1.0F, 18);
+        p.ring(0.0F, 0.0F, 0.62F, 1.0F);
         p.line(0.0F, -0.60F, 0.16F, -0.18F, 0.9F);
         p.line(0.16F, -0.18F, -0.16F, 0.18F, 0.9F);
         p.line(-0.16F, 0.18F, 0.0F, 0.60F, 0.9F);
-        p.dot(0.0F, -0.30F, 0.10F, 8);
-        p.dot(0.0F, 0.30F, 0.10F, 8);
+        p.dot(0.0F, -0.30F, 0.10F);
+        p.dot(0.0F, 0.30F, 0.10F);
         break;
     case TouchIconId::flame_aura:
         p.tri(0.0F, -0.74F, -0.46F, 0.22F, 0.46F, 0.22F);
@@ -696,7 +803,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.0F, -0.44F, 0.70F, 0.0F, 0.95F);
         p.line(-0.70F, 0.0F, 0.0F, 0.44F, 0.95F);
         p.line(0.0F, 0.44F, 0.70F, 0.0F, 0.95F);
-        p.ring(0.0F, 0.0F, 0.20F, 0.9F, 12);
+        p.ring(0.0F, 0.0F, 0.20F, 0.9F);
         p.line(0.0F, -0.74F, 0.0F, -0.54F, 0.85F);
         break;
     case TouchIconId::fist_martial:
@@ -737,7 +844,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.tri(0.0F, -0.72F, -0.28F, -0.14F, 0.28F, -0.14F);
         break;
     case TouchIconId::purse:
-        p.ring(0.0F, 0.20F, 0.42F, 1.05F, 14);
+        p.ring(0.0F, 0.20F, 0.42F, 1.05F);
         p.line(-0.24F, -0.26F, 0.24F, -0.26F, 1.05F);
         p.line(-0.18F, -0.26F, -0.28F, -0.54F, 0.95F);
         p.line(0.18F, -0.26F, 0.28F, -0.54F, 0.95F);
@@ -757,22 +864,22 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.0F, -0.02F, 0.0F, 0.54F, 0.95F);
         break;
     case TouchIconId::key_item:
-        p.ring(-0.34F, 0.0F, 0.28F, 1.0F, 12);
+        p.ring(-0.34F, 0.0F, 0.28F, 1.0F);
         p.line(-0.04F, 0.0F, 0.64F, 0.0F, 1.05F);
         p.line(0.38F, 0.0F, 0.38F, 0.26F, 1.0F);
         p.line(0.58F, 0.0F, 0.58F, 0.26F, 1.0F);
         break;
     case TouchIconId::heart:
         p.tri(-0.56F, -0.10F, 0.56F, -0.10F, 0.0F, 0.64F);
-        p.dot(-0.28F, -0.20F, 0.30F, 12);
-        p.dot(0.28F, -0.20F, 0.30F, 12);
+        p.dot(-0.28F, -0.20F, 0.30F);
+        p.dot(0.28F, -0.20F, 0.30F);
         break;
     case TouchIconId::bell:
         p.line(-0.50F, 0.34F, 0.50F, 0.34F, 1.1F);
         p.line(-0.42F, 0.34F, -0.26F, -0.44F, 1.0F);
         p.line(0.42F, 0.34F, 0.26F, -0.44F, 1.0F);
         p.line(-0.26F, -0.44F, 0.26F, -0.44F, 1.0F);
-        p.dot(0.0F, 0.56F, 0.12F, 8);
+        p.dot(0.0F, 0.56F, 0.12F);
         break;
     case TouchIconId::lightning:
         p.line(0.18F, -0.68F, -0.28F, 0.04F, 1.15F);
@@ -802,10 +909,10 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(-0.18F, 0.08F, 0.0F, -0.44F, 1.0F);
         p.line(0.0F, -0.44F, 0.18F, 0.08F, 1.0F);
         p.line(0.18F, 0.08F, 0.48F, -0.22F, 1.0F);
-        p.dot(0.0F, -0.66F, 0.10F, 8);
+        p.dot(0.0F, -0.66F, 0.10F);
         break;
     case TouchIconId::cheat_heal:
-        p.ring(0.0F, 0.0F, 0.62F, 0.9F, 18);
+        p.ring(0.0F, 0.0F, 0.62F, 0.9F);
         p.rect(-0.14F, -0.38F, 0.14F, 0.38F);
         p.rect(-0.38F, -0.14F, 0.38F, 0.14F);
         break;
@@ -817,7 +924,7 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.rect(0.08F, -0.14F, 0.66F, 0.06F);
         break;
     case TouchIconId::cheat_ko_one:
-        p.ring(0.0F, 0.0F, 0.58F, 0.9F, 16);
+        p.ring(0.0F, 0.0F, 0.58F, 0.9F);
         p.line(0.14F, -0.42F, -0.16F, 0.04F, 1.05F);
         p.line(-0.16F, 0.04F, 0.14F, 0.04F, 1.05F);
         p.line(0.14F, 0.04F, -0.14F, 0.44F, 1.05F);
@@ -831,10 +938,10 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.46F, 0.02F, 0.16F, 0.64F, 1.05F);
         break;
     case TouchIconId::cheat_slowmo:
-        p.ring(0.0F, 0.0F, 0.62F, 0.95F, 18);
+        p.ring(0.0F, 0.0F, 0.62F, 0.95F);
         p.line(0.0F, 0.0F, 0.0F, -0.42F, 1.05F);
         p.line(0.0F, 0.0F, 0.34F, 0.22F, 1.05F);
-        p.dot(0.0F, 0.0F, 0.10F, 8);
+        p.dot(0.0F, 0.0F, 0.10F);
         break;
     case TouchIconId::cheat_ai_ctrl:
         p.line(-0.48F, -0.34F, 0.48F, -0.34F, 1.0F);
@@ -842,12 +949,12 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(-0.48F, -0.34F, -0.48F, 0.44F, 1.0F);
         p.line(0.48F, -0.34F, 0.48F, 0.44F, 1.0F);
         p.line(0.0F, -0.34F, 0.0F, -0.62F, 0.95F);
-        p.dot(0.0F, -0.66F, 0.10F, 8);
-        p.dot(-0.20F, 0.04F, 0.10F, 8);
-        p.dot(0.20F, 0.04F, 0.10F, 8);
+        p.dot(0.0F, -0.66F, 0.10F);
+        p.dot(-0.20F, 0.04F, 0.10F);
+        p.dot(0.20F, 0.04F, 0.10F);
         break;
     case TouchIconId::cheat_teleport:
-        p.ring(0.0F, -0.22F, 0.30F, 1.0F, 14);
+        p.ring(0.0F, -0.22F, 0.30F, 1.0F);
         p.tri(-0.26F, -0.02F, 0.26F, -0.02F, 0.0F, 0.48F);
         p.line(-0.56F, 0.60F, 0.56F, 0.60F, 0.95F);
         break;
@@ -856,12 +963,12 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.0F, -0.36F, 0.62F, 0.0F, 0.95F);
         p.line(-0.62F, 0.0F, 0.0F, 0.36F, 0.95F);
         p.line(0.0F, 0.36F, 0.62F, 0.0F, 0.95F);
-        p.dot(0.0F, 0.0F, 0.16F, 10);
+        p.dot(0.0F, 0.0F, 0.16F);
         p.line(0.0F, -0.72F, 0.0F, -0.50F, 0.9F);
         p.line(0.0F, 0.50F, 0.0F, 0.72F, 0.9F);
         break;
     case TouchIconId::cheat_gold:
-        p.ring(-0.14F, 0.06F, 0.46F, 1.0F, 16);
+        p.ring(-0.14F, 0.06F, 0.46F, 1.0F);
         p.line(-0.14F, -0.18F, -0.14F, 0.30F, 0.95F);
         p.rect(0.42F, -0.62F, 0.56F, -0.22F);
         p.rect(0.29F, -0.49F, 0.69F, -0.35F);
@@ -911,8 +1018,8 @@ inline void emit_touch_icon(GeometryFrame& frame,
     return TouchIconId::none;
 }
 
-// Compact procedural vector stroke font (uppercase ASCII A-Z, 0-9, +, -, /, .) for crisp small
-// radial-wheel labels and optional button names inside the single Vulkan touch overlay draw call.
+// Compact procedural vector stroke font (uppercase ASCII A-Z, 0-9, +, -, /, .) with feathered
+// (anti-aliased) strokes for small radial-wheel labels and optional button names inside the single Vulkan touch overlay draw call.
 inline void emit_touch_label(GeometryFrame& frame,
                              std::size_t base_vtx,
                              std::string_view text,
@@ -928,40 +1035,12 @@ inline void emit_touch_label(GeometryFrame& frame,
     const float cw = char_h * 0.56F;
     const float gap = char_h * 0.22F;
     const float total_w = static_cast<float>(n) * cw + static_cast<float>(n > 0 ? n - 1U : 0U) * gap;
-    const float stroke = std::max(1.25F, char_h * 0.14F);
+    const float stroke = std::max(1.6F, char_h * 0.16F);  // feathered, so it can be heavier
     const float x_start = cx - total_w * 0.5F;
     const float y_top = cy - char_h * 0.5F;
 
-    auto seg = [&](float x0, float y0, float x1, float y1) {
-        const float dx = x1 - x0;
-        const float dy = y1 - y0;
-        const float len = std::sqrt(dx * dx + dy * dy);
-        if (len < 1e-4F) return;
-        const float nx = (-dy / len) * (stroke * 0.5F);
-        const float ny = (dx / len) * (stroke * 0.5F);
-        auto push = [&](float px, float py) -> std::int32_t {
-            GeometryVertex v{};
-            v.x = px;
-            v.y = py;
-            v.r = r;
-            v.g = g;
-            v.b = b;
-            v.a = a;
-            const auto idx = static_cast<std::int32_t>(frame.vertices.size() - base_vtx);
-            frame.vertices.push_back(v);
-            return idx;
-        };
-        const std::int32_t v0 = push(x0 + nx, y0 + ny);
-        const std::int32_t v1 = push(x0 - nx, y0 - ny);
-        const std::int32_t v2 = push(x1 - nx, y1 - ny);
-        const std::int32_t v3 = push(x1 + nx, y1 + ny);
-        frame.indices.push_back(v0);
-        frame.indices.push_back(v1);
-        frame.indices.push_back(v2);
-        frame.indices.push_back(v0);
-        frame.indices.push_back(v2);
-        frame.indices.push_back(v3);
-    };
+    FeatherPen pen{frame, base_vtx, r, g, b, a};
+    auto seg = [&](float x0, float y0, float x1, float y1) { pen.stroke(x0, y0, x1, y1, stroke); };
 
     // Normalized [0..1] x [0..1] strokes per glyph.
     for (std::size_t i = 0U; i < n; ++i) {

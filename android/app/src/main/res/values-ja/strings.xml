@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">ホーム</string>
+    <string name="tab_modules">モジュール</string>
+    <string name="tab_settings">設定</string>
+    <string name="tab_advanced">詳細</string>
+</resources>

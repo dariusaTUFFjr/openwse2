@@ -11,7 +11,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.wse2.android.AppLanguage
+import org.wse2.android.R
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -112,7 +115,7 @@ class Wave2To4UnitTest {
         assertTrue(SaveManager.backupBytesUsed(filesDir) > 0L)
 
         // Restore .bak1 (which holds v3: level 16, day 15)
-        val (ok, _) = SaveManager.restoreBackup(slot.backups.first().file, slot.file)
+        val (ok, _) = SaveManager.restoreBackup(slot.backups.first().file, slot.file, RuntimeEnvironment.getApplication())
         assertTrue(ok)
         val afterRestore = SaveManager.inspectSaveFile(slot.file)
         assertTrue(afterRestore.valid)
@@ -142,7 +145,7 @@ class Wave2To4UnitTest {
         assertEquals(1, slot.backups.size)
         assertEquals("Ymira", slot.header.playerName)
 
-        val (ok, _) = SaveManager.restoreBackup(slot.backups.first().file, slot.file)
+        val (ok, _) = SaveManager.restoreBackup(slot.backups.first().file, slot.file, RuntimeEnvironment.getApplication())
         assertTrue(ok)
         assertTrue(target.isFile)
         assertEquals(7, SaveManager.inspectSaveFile(target).playerLevel)
@@ -431,5 +434,35 @@ class Wave2To4UnitTest {
             hasAlphaKeys = false
         )
         assertTrue(builtInPad.hasController)
+    }
+
+    @Test
+    fun appLanguage_orderPersistsAndWrapsLocale() {
+        assertEquals(
+            listOf("", "en", "ru", "zh-CN", "es", "pt-BR", "de", "ja"),
+            AppLanguage.OPTIONS.map { it.tag }
+        )
+        assertEquals("Русский", AppLanguage.OPTIONS[2].nativeLabel)
+
+        val app = RuntimeEnvironment.getApplication()
+        AppLanguage.setTag(app, "")
+        assertEquals("", AppLanguage.getTag(app))
+
+        AppLanguage.setTag(app, "ru")
+        assertEquals("ru", AppLanguage.getTag(app))
+        val wrappedRu = AppLanguage.wrap(app)
+        assertEquals("ru", wrappedRu.resources.configuration.locales[0].language)
+        assertEquals("Главная", wrappedRu.getString(R.string.tab_home))
+        assertEquals("Главная", AppLanguage.getString(app, R.string.tab_home))
+
+        AppLanguage.setTag(app, "zh-CN")
+        assertEquals("zh-CN", AppLanguage.getTag(app))
+        val wrappedZh = AppLanguage.wrap(app)
+        assertEquals("zh", wrappedZh.resources.configuration.locales[0].language)
+        assertEquals("CN", wrappedZh.resources.configuration.locales[0].country)
+
+        // Unknown tags normalize back to system default.
+        AppLanguage.setTag(app, "xx-INVALID")
+        assertEquals("", AppLanguage.getTag(app))
     }
 }

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_dialog_title">Gerenciador de Saves (%1$s)</string>
+    <string name="saves_import_sav">Importar .sav</string>
+    <string name="saves_mirror_title">Espelho SAF com sincronização automática</string>
+    <string name="saves_mirror_unconfigured">Não configurado. Escolha uma pasta (Syncthing, Drive, cartão SD) para espelhar saves automaticamente.</string>
+    <string name="saves_mirror_active">Espelhando em: %1$s</string>
+    <string name="saves_mirror_pick">Escolher espelho</string>
+    <string name="saves_mirror_sync_now">Sincronizar</string>
+    <string name="saves_mirror_turn_off">Desativar</string>
+    <string name="saves_empty_for_module">Nenhum jogo salvo encontrado para %1$s ainda. Saves gravados no jogo aparecem aqui com backups rotativos automáticos.</string>
+    <string name="saves_slot_headline">%1$s · Dia %2$d (Nv %3$d)</string>
+    <string name="saves_slot_sub_deleted">%1$s · excluído · %2$d backup(s) para restaurar</string>
+    <string name="saves_slot_sub_normal">%1$s · %2$d KB · %3$s</string>
+    <string name="saves_slot_sub_with_backups">%1$s · %2$d KB · %3$s · %4$d backup(s)</string>
+    <string name="saves_restore_bak">Restaurar .bak%1$d</string>
+    <string name="saves_confirm_delete_title">Excluir %1$s?</string>
+    <string name="saves_confirm_delete_text">O save é movido para seus backups, permitindo restaurá-lo aqui até você liberar os backups de saves em Avançado.</string>
+
+    <string name="saves_status_loading">Carregando saves…</string>
+    <string name="saves_status_syncing">Sincronizando saves para %1$s…</string>
+    <string name="saves_status_mirror_off">Espelho automático de saves desativado.</string>
+    <string name="saves_status_pick_mirror_first">Escolha primeiro uma pasta de espelho.</string>
+    <string name="saves_status_mirror_sync_failed">Falha ao sincronizar espelho de saves: %1$s</string>
+    <string name="saves_status_deleted_kept">%1$s excluído. Ele é mantido como backup até você liberar os backups de saves.</string>
+    <string name="saves_status_delete_failed">Não foi possível excluir %1$s.</string>
+
+    <string name="saves_err_backup_missing">O arquivo de backup não existe mais.</string>
+    <string name="saves_err_backup_header">Falha na verificação do cabeçalho do backup: %1$s</string>
+    <string name="saves_err_backup_read">Não foi possível ler o backup: %1$s</string>
+    <string name="saves_restored_from">%1$s restaurado a partir de %2$s.</string>
+    <string name="saves_err_write_failed">Falha ao gravar %1$s.</string>
+    <string name="saves_err_file_missing">O arquivo de save não existe.</string>
+    <string name="saves_err_dest_open">Não foi possível abrir o arquivo de destino.</string>
+    <string name="saves_exported_ok">%1$s exportado (%2$d KB).</string>
+    <string name="saves_err_export_failed">Falha na exportação: %1$s</string>
+    <string name="saves_err_read_selected">Não foi possível ler o arquivo selecionado.</string>
+    <string name="saves_err_open_file">Não foi possível abrir o arquivo: %1$s</string>
+    <string name="saves_err_refused_import">Importação recusada: %1$s</string>
+    <string name="saves_imported_ok">%1$s importado (Dia %2$d) em %3$s.</string>
+    <string name="saves_mirror_no_saves">Ainda não há saves do WSE2.</string>
+    <string name="saves_mirror_permission_missing">Permissão ausente para a pasta de espelho.</string>
+    <string name="saves_mirror_mkdir_failed">Não foi possível criar a pasta WSE2_Saves.</string>
+    <string name="saves_mirror_synced_count">%1$d save(s) sincronizado(s) com o espelho.</string>
+    <string name="saves_mirror_up_to_date">Os saves já estão atualizados.</string>
+
+    <string name="zip_status_verifying">Verificando hashes SHA-256 em %1$s…</string>
+    <string name="zip_status_progress">Verificadas e importadas %1$d partes de código, %2$d texturas…</string>
+    <string name="zip_status_progress_parts">Verificadas e importadas %1$d partes de %2$s…</string>
+    <string name="zip_status_done">Verificadas e importadas %1$d partes de código, %2$d texturas.</string>
+    <string name="zip_err_open">Não foi possível abrir %1$s.</string>
+</resources>

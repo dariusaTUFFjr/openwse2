@@ -2,6 +2,7 @@ package org.wse2.android
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -27,6 +28,10 @@ import org.wse2.android.launcher.R4StartupRunner
 import org.wse2.android.launcher.theme.Wse2Theme
 
 class WseLauncherActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
 
     private val viewModel: LauncherViewModel by lazy {
         ViewModelProvider(this)[LauncherViewModel::class.java]
@@ -181,6 +186,7 @@ class WseLauncherActivity : ComponentActivity() {
             viewModel.selectTab(LauncherTab.entries[savedTab])
         }
         viewModel.updateMaxDisplayRefreshHz(maxDisplayRefreshHz())
+        viewModel.refreshLocalizedStrings()
         if (savedInstanceState == null) showR4ReportIfAsked(intent)
         // A run the system ended with the whole app goes on by itself.
         R4StartupRunner.get(application).resumeIfInterrupted()

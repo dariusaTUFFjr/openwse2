@@ -13,6 +13,10 @@ import org.libsdl.app.SDLActivity
 
 class WseActivity : SDLActivity() {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
+
     // SDLActivity's default list ends in "main" (libmain.so), which this APK does not
     // ship: the engine and its SDL_main live in libwse2.so.
     override fun getLibraries(): Array<String> = arrayOf("SDL3", "wse2")

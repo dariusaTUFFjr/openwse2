@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">已安装 %1$d 个</string>
+    <string name="modules_install_folder">安装文件夹</string>
+    <string name="modules_no_folder_selected">未选择 Warband 文件夹</string>
+    <string name="modules_scanning_short">正在扫描 %1$s…</string>
+    <string name="modules_scanning_detail">正在 %1$s 中扫描 Modules/*/module.ini…</string>
+    <string name="modules_empty_title_with_folder">未找到剧本</string>
+    <string name="modules_empty_title_no_folder">选择您的 Warband 文件夹</string>
+    <string name="modules_empty_default">选择一个 Warband 文件夹以查找剧本。</string>
+    <string name="modules_empty_rescan">未加载到剧本。点击“重新扫描”以扫描此文件夹。</string>
+    <string name="modules_empty_none_in_tree">在所选目录中未找到任何 Modules/*/module.ini 文件夹。</string>
+
+    <string name="modules_scripts_present">存在</string>
+    <string name="modules_scripts_missing">缺失</string>
+    <string name="modules_install_files_missing">缺少 %1$d 个文件</string>
+    <string name="modules_install_check_failed">检查失败</string>
+    <string name="modules_selected_section">当前剧本</string>
+    <string name="modules_metric_path">路径</string>
+    <string name="modules_metric_install_check">安装检查</string>
+    <string name="modules_metric_brf_resources">BRF 资源</string>
+    <string name="modules_brf_resources_value">%1$d 公共 + %2$d 剧本</string>
+    <string name="modules_view_missing_files">查看缺失文件</string>
+    <string name="modules_play_module">启动 %1$s</string>
+</resources>
