@@ -68,6 +68,9 @@ struct VulkanD3d9Config {
     // Diagnostics: per kind of draw, its draws, triangles and the pixels that passed the depth
     // test (an occlusion query around every draw; draws are not merged). `take_draw_census()`.
     bool draw_census = false;
+    // Diagnostics: a file read every 60 frames that holds a number, bits: 1 = shadow-map reads
+    // skipped (a test: no shadows), 2 = depth pre-pass, 4 = blending off where it is ONE, ZERO, ADD.
+    std::string perf_mode_file;
     // R6 full-resolution touch overlay pass (drawn after FSR/RCAS/FXAA so icons stay razor-sharp).
     std::function<bool(GeometryFrame& out_frame, std::uint32_t width, std::uint32_t height)>
         build_touch_overlay{};

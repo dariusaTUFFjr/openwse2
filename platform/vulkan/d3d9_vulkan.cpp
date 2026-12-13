@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -523,6 +524,7 @@ struct VkProcs {
     PFN_vkCmdResetQueryPool cmd_reset_query_pool = nullptr;
     PFN_vkCmdBeginQuery cmd_begin_query = nullptr;  // the draw census only
     PFN_vkCmdEndQuery cmd_end_query = nullptr;
+    PFN_vkCmdExecuteCommands cmd_execute_commands = nullptr;  // the depth pre-pass only
     PFN_vkCmdWriteTimestamp cmd_write_timestamp = nullptr;
 
 #ifdef __ANDROID__
@@ -649,6 +651,7 @@ struct VkProcs {
         rd("vkCmdWriteTimestamp", cmd_write_timestamp);
         rd("vkCmdBeginQuery", cmd_begin_query);
         rd("vkCmdEndQuery", cmd_end_query);
+        rd("vkCmdExecuteCommands", cmd_execute_commands);
 
 #ifdef __ANDROID__
         ri("vkCreateAndroidSurfaceKHR", create_android_surface);
@@ -1039,6 +1042,7 @@ struct PipelineKey {
     std::uint8_t samples = 1;  // rasterization samples: the render pass's (MSAA)
     std::uint8_t ps_fog = 0;   // D3D9 vertex fog after a ps_1_x/2_x pixel shader (wse_fog)
     std::uint8_t ps_sat = 0;   // clamp the pixel shader's colour outputs to [0,1] (wse_sat)
+    std::uint8_t depth_only = 0;  // the depth pre-pass: vertex shader only, no colour
     std::uint32_t bgra_swz_mask = 0;  // vertex shader inputs per VertexFix (bit = input register)
     std::uint32_t u8_fix_mask = 0;
     std::uint32_t s16_fix_mask = 0;
@@ -1096,7 +1100,8 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.src_alpha) << 33) | (static_cast<std::uint64_t>(k.dst_alpha) << 37) |
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
             (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53) |
-            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat) << 62);
+            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat) << 62) |
+            (static_cast<std::uint64_t>(k.depth_only) << 63);
         hash_mix(h, packed);
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
@@ -1245,6 +1250,36 @@ struct VulkanD3d9Backend::Impl {
     std::uint32_t census_frames = 0U;       // frames whose queries were read
     bool census_precise = false;
 
+    // Perf modes (`VulkanD3d9Config::perf_mode_file`, read every 60 frames): bit 1 shadow-map reads
+    // skipped (a test), bit 2 depth pre-pass, bit 4 blending off where it is ONE, ZERO, ADD.
+    std::uint32_t perf_mode = 0U;
+    std::uint32_t perf_poll = 0U;
+    std::uint64_t pre_draw_count = 0U;  // depth pre-pass draws since the last pass summary
+    // Depth pre-pass: a render pass with depth records into two secondary command buffers.
+    // `pre_cmd` gets a depth-only copy of every draw that qualifies (depth test LESS_EQUAL with
+    // writes, no blending, alpha test or discard) and runs first; the main one (`frame_cmd` while
+    // the pass lasts, `pre_primary` holding the frame's own) draws those without writing depth, so
+    // only the nearest surface is shaded. The picture is the same.
+    bool pre_active = false;
+    VkCommandBuffer pre_primary = VK_NULL_HANDLE;
+    VkCommandBuffer pre_cmd = VK_NULL_HANDLE;
+    VkPipeline pre_pip = VK_NULL_HANDLE;  // the prepared draw's depth-only pipeline, or none
+    VkPipeline pre_b_pip = VK_NULL_HANDLE;
+    VkViewport pre_b_vp{};
+    VkRect2D pre_b_sci{};
+    bool pre_has_vp = false, pre_has_sci = false, pre_has_bias = false, pre_b_dummy = false;
+    float pre_b_bias = 0.0F, pre_b_slope = 0.0F;
+    std::array<std::uint32_t, 2> pre_b_ubo{UINT32_MAX, UINT32_MAX};
+    std::array<VkBuffer, 16> pre_b_vbs{};
+    std::array<VkDeviceSize, 16> pre_b_vb_offs{};
+    VkBuffer pre_b_ib = VK_NULL_HANDLE;
+    VkDeviceSize pre_b_ib_off = 0U;
+    VkIndexType pre_b_ib_type = VK_INDEX_TYPE_UINT16;
+    VkViewport pre_vp{};  // the prepared draw's dynamic state
+    VkRect2D pre_sci{};
+    float pre_bias = 0.0F, pre_slope = 0.0F;
+    bool pre_use_bias = false;
+
     // Frames in flight. `frame_cmd`, `frame_fence`, `up_cmd`, `ubo_ring`, `dyn_geom_ring`,
     // `stage_ring`, `ubo_desc_set` and `retired_bufs` always hold the current slot's; the other
     // slots are parked in `slots` and swapped in by `advance_frame_slot()`.
@@ -1269,6 +1304,8 @@ struct VulkanD3d9Backend::Impl {
         VkQueryPool occ_pool = VK_NULL_HANDLE;  // the draw census's occlusion queries
         std::uint32_t occ_n = 0U;
         std::vector<CensusRow*> occ_rows;
+        std::vector<VkCommandBuffer> sec;  // secondary command buffers (the depth pre-pass)
+        std::uint32_t sec_n = 0U;
 #ifdef __ANDROID__
         // Safe to reuse once this slot's fence has signaled: the submit that waited on it is done.
         VkSemaphore sc_acquire = VK_NULL_HANDLE;
@@ -1376,6 +1413,8 @@ struct VulkanD3d9Backend::Impl {
         VkShaderModule mod = VK_NULL_HANDLE;
         d3d9sh::Shader info;
         std::uint16_t shadow_samplers = 0U;  // translated with these samplers as shadow maps
+        bool no_shadow = false;  // perf test (perf mode bit 1): shadow-map reads are 1 (lit)
+        bool kills = false;      // texkill or a depth write: never in the depth pre-pass
         std::uint16_t sampler_mask = 0U;  // bit i set iff info.samplers[i] != 0
         bool valid = false;
     };
@@ -1605,6 +1644,8 @@ struct VulkanD3d9Backend::Impl {
         std::uint64_t ps_hash = 0U;  // the pixel shader translation (a shadow-map variant has its own)
         PipelineKey key{};
         VkPipeline pip = VK_NULL_HANDLE;
+        VkPipeline pre_pip = VK_NULL_HANDLE;
+        bool pre_active = false;
     } last_pipeline;
     struct SamplerSetHit {
         std::uint64_t gen = 0, frame = 0, sampler_gen = 0;
@@ -1645,6 +1686,89 @@ struct VulkanD3d9Backend::Impl {
         last_ps_valid_b = false;
         last_vs_const_gen = 0U;
         last_ps_const_gen = 0U;
+    }
+
+    // A secondary command buffer of the current frame slot, begun inside render pass `rp`.
+    VkCommandBuffer begin_secondary(VkRenderPass rp, VkFramebuffer fb) {
+        FrameSlot& s = slots[cur_slot];
+        if (s.sec_n == s.sec.size()) {
+            VkCommandBufferAllocateInfo cbai{};
+            cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            cbai.commandPool = h.command_pool;
+            cbai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+            cbai.commandBufferCount = 1U;
+            VkCommandBuffer cb = VK_NULL_HANDLE;
+            if (vk.allocate_cmd_buffers(h.device, &cbai, &cb) != VK_SUCCESS || cb == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+            s.sec.push_back(cb);
+        }
+        const VkCommandBuffer cb = s.sec[s.sec_n++];
+        VkCommandBufferInheritanceInfo inh{};
+        inh.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
+        inh.renderPass = rp;
+        inh.subpass = 0U;
+        inh.framebuffer = fb;
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT | VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        bi.pInheritanceInfo = &inh;
+        if (vk.begin_cmd_buffer(cb, &bi) != VK_SUCCESS) return VK_NULL_HANDLE;
+        return cb;
+    }
+
+    // The depth pre-pass's copy of the prepared draw's state (`pre_pip` set).
+    void record_pre_binds(const std::array<std::uint32_t, 2>& ubo_offs, std::uint16_t present_mask,
+                          const std::array<VkBuffer, 16>& bufs, const std::array<VkDeviceSize, 16>& offs) {
+        const VkCommandBuffer pc = pre_cmd;
+        if (pre_b_pip != pre_pip) {
+            vk.cmd_bind_pipeline(pc, VK_PIPELINE_BIND_POINT_GRAPHICS, pre_pip);
+            pre_b_pip = pre_pip;
+        }
+        if (!pre_has_vp || std::memcmp(&pre_b_vp, &pre_vp, sizeof(pre_vp)) != 0) {
+            vk.cmd_set_viewport(pc, 0U, 1U, &pre_vp);
+            pre_b_vp = pre_vp;
+            pre_has_vp = true;
+        }
+        if (!pre_has_sci || std::memcmp(&pre_b_sci, &pre_sci, sizeof(pre_sci)) != 0) {
+            vk.cmd_set_scissor(pc, 0U, 1U, &pre_sci);
+            pre_b_sci = pre_sci;
+            pre_has_sci = true;
+        }
+        if (pre_use_bias && (!pre_has_bias || pre_b_bias != pre_bias || pre_b_slope != pre_slope)) {
+            vk.cmd_set_depth_bias(pc, pre_bias, 0.0F, pre_slope);
+            pre_b_bias = pre_bias;
+            pre_b_slope = pre_slope;
+            pre_has_bias = true;
+        }
+        if (pre_b_ubo != ubo_offs) {
+            vk.cmd_bind_desc_sets(pc, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0U, 1U, &ubo_desc_set, 2U,
+                                  ubo_offs.data());
+            pre_b_ubo = ubo_offs;
+        }
+        for (std::uint16_t pm = present_mask; pm != 0U;) {
+            const std::uint32_t s = static_cast<std::uint32_t>(std::countr_zero(pm));
+            pm &= static_cast<std::uint16_t>(pm - 1U);
+            if (pre_b_vbs[s] != bufs[s] || pre_b_vb_offs[s] != offs[s]) {
+                vk.cmd_bind_vertex_buffers(pc, s, 1U, &bufs[s], &offs[s]);
+                pre_b_vbs[s] = bufs[s];
+                pre_b_vb_offs[s] = offs[s];
+            }
+        }
+        if (!pre_b_dummy) {
+            const VkDeviceSize zero_off = 0U;
+            vk.cmd_bind_vertex_buffers(pc, kDummyVertexBinding, 1U, &dummy_vb, &zero_off);
+            pre_b_dummy = true;
+        }
+    }
+    void pre_draw_indexed(VkBuffer ib, VkDeviceSize ib_off, VkIndexType ib_type, std::uint32_t n,
+                          std::uint32_t inst, std::uint32_t first, std::int32_t base) {
+        if (pre_b_ib != ib || pre_b_ib_off != ib_off || pre_b_ib_type != ib_type) {
+            vk.cmd_bind_index_buffer(pre_cmd, ib, ib_off, ib_type);
+            pre_b_ib = ib;
+            pre_b_ib_off = ib_off;
+            pre_b_ib_type = ib_type;
+        }
+        vk.cmd_draw_indexed(pre_cmd, n, inst, first, base, 0U);
+        ++pre_draw_count;
     }
 
     // The draw census around one draw (`census_row` is its kind).
@@ -6014,6 +6138,16 @@ void main() {
         // A fresh command buffer has nothing bound. A successful submit already reset the
         // caches; a failed one (end or submit error) did not.
         reset_bound_state();
+        slots[cur_slot].sec_n = 0U;
+        if (!config.perf_mode_file.empty() && ++perf_poll >= 60U) {
+            perf_poll = 0U;
+            std::uint32_t m = 0U;
+            if (std::ifstream f(config.perf_mode_file); f) f >> m;
+            if (m != perf_mode) {
+                perf_mode = m;
+                ++draw_cache_gen;
+            }
+        }
         if (slots[cur_slot].occ_pool != VK_NULL_HANDLE) {
             vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].occ_pool, 0U, kCensusQueries);
             slots[cur_slot].occ_n = 0U;
@@ -6060,6 +6194,17 @@ void main() {
 
     void end_render_pass_locked() {
         if (!render_pass_active) return;
+        if (pre_active) {
+            flush_pending_draw();
+            vk.end_cmd_buffer(pre_cmd);
+            vk.end_cmd_buffer(frame_cmd);
+            const std::array<VkCommandBuffer, 2> secs{pre_cmd, frame_cmd};
+            frame_cmd = pre_primary;
+            vk.cmd_execute_commands(frame_cmd, 2U, secs.data());
+            pre_active = false;
+            pre_pip = VK_NULL_HANDLE;
+            reset_bound_state();
+        }
         vk.cmd_end_render_pass(frame_cmd);
         render_pass_active = false;
         mark_pass_end();
@@ -6862,7 +7007,31 @@ void main() {
         rpbi.pClearValues = cv.data();
         mark_pass_start(active_rt == 0U ? pass_key(PassKind::Screen)
                                         : pass_key(PassKind::Target, ct.width, ct.height));
-        vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        VkCommandBuffer pre = VK_NULL_HANDLE, main = VK_NULL_HANDLE;
+        if ((perf_mode & 2U) != 0U && has_depth && vk.cmd_execute_commands != nullptr) {
+            pre = begin_secondary(rp, fb);
+            main = pre != VK_NULL_HANDLE ? begin_secondary(rp, fb) : VK_NULL_HANDLE;
+            if (main == VK_NULL_HANDLE) {
+                if (pre != VK_NULL_HANDLE) vk.end_cmd_buffer(pre);
+                pre = VK_NULL_HANDLE;
+            }
+        }
+        vk.cmd_begin_render_pass(frame_cmd, &rpbi,
+                                 pre != VK_NULL_HANDLE ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS
+                                                       : VK_SUBPASS_CONTENTS_INLINE);
+        if (pre != VK_NULL_HANDLE) {
+            pre_active = true;
+            pre_primary = frame_cmd;
+            pre_cmd = pre;
+            frame_cmd = main;
+            reset_bound_state();
+            pre_b_pip = VK_NULL_HANDLE;
+            pre_has_vp = pre_has_sci = pre_has_bias = pre_b_dummy = false;
+            pre_b_ubo = {UINT32_MAX, UINT32_MAX};
+            pre_b_vbs.fill(VK_NULL_HANDLE);
+            pre_b_vb_offs.fill(0U);
+            pre_b_ib = VK_NULL_HANDLE;
+        }
         ++draw_stats.render_passes;
         render_pass_active = true;
         if (active_rt == 0U) {
@@ -7325,6 +7494,10 @@ void main() {
             cba.alphaBlendOp = cba.colorBlendOp;
         }
         cba.colorWriteMask = static_cast<VkColorComponentFlags>(key.color_mask & 0xFU);
+        if (key.depth_only != 0U) {
+            cba.blendEnable = VK_FALSE;
+            cba.colorWriteMask = 0U;
+        }
 
         VkPipelineColorBlendStateCreateInfo cb{};
         cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -7344,7 +7517,7 @@ void main() {
 
         VkGraphicsPipelineCreateInfo gp{};
         gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        gp.stageCount = 2U;
+        gp.stageCount = key.depth_only != 0U ? 1U : 2U;
         gp.pStages = stages.data();
         gp.pVertexInputState = &vi;
         gp.pInputAssemblyState = &ia;
@@ -7379,6 +7552,31 @@ void main() {
         out << cs.info.glsl;
     }
 
+    // Perf test: every sampling call on a shadow sampler (sN, N in `mask`) becomes 1.0 (lit).
+    static void strip_shadow_reads(std::string& g, std::uint16_t mask) {
+        for (std::uint32_t n = 0; n < 16U; ++n) {
+            if (((mask >> n) & 1U) == 0U) continue;
+            const std::string arg = "(s" + std::to_string(n) + ",";
+            for (std::size_t p = g.find(arg); p != std::string::npos; p = g.find(arg, p)) {
+                std::size_t s = p;
+                while (s > 0U && (std::isalnum(static_cast<unsigned char>(g[s - 1U])) != 0 || g[s - 1U] == '_')) --s;
+                if (s == p) {
+                    ++p;
+                    continue;
+                }
+                int depth = 0;
+                std::size_t e = p;
+                for (; e < g.size(); ++e) {
+                    if (g[e] == '(') ++depth;
+                    if (g[e] == ')' && --depth == 0) break;
+                }
+                if (e >= g.size()) break;
+                g.replace(s, e + 1U - s, "1.0");
+                p = s + 3U;
+            }
+        }
+    }
+
     bool compile_shader_if_needed(CompiledShader& cs) {
         if (cs.attempted) return cs.valid;
         cs.attempted = true;
@@ -7386,6 +7584,13 @@ void main() {
         if (!d3d9sh::translate(cs.bytecode, cs.info, cs.shadow_samplers)) {
             last_error = "d3d9sh::translate failed: " + cs.info.error;
             return false;
+        }
+        if (cs.no_shadow) strip_shadow_reads(cs.info.glsl, cs.shadow_samplers);
+        if (cs.is_pixel) {
+            const std::string& g = cs.info.glsl;
+            cs.kills = g.find("0.0) discard;") != std::string::npos ||
+                       g.find("(0.0)))) discard;") != std::string::npos ||
+                       g.find("gl_FragDepth") != std::string::npos;
         }
         if (!config.shader_dump_dir.empty()) dump_shader(cs);
         cs.sampler_mask = 0U;
@@ -7485,14 +7690,16 @@ void main() {
     // The pixel shader `base` (hash `base_hash`) translated with `mask` samplers as shadow maps,
     // and its hash; `base` itself when that translation fails.
     std::pair<const CompiledShader*, std::uint64_t> shadow_variant(const CompiledShader& base, std::uint64_t base_hash,
-                                                                   std::uint16_t mask) {
-        const std::uint64_t vh = base_hash ^ (0xD1B54A32D192ED03ULL * mask);
+                                                                   std::uint16_t mask, bool no_shadow) {
+        const std::uint64_t vh =
+            base_hash ^ (0xD1B54A32D192ED03ULL * mask) ^ (no_shadow ? 0x6A09E667F3BCC909ULL : 0ULL);
         auto it = shader_by_hash.find(vh);
         if (it == shader_by_hash.end()) {
             CompiledShader v{};
             v.bytecode = base.bytecode;
             v.is_pixel = true;
             v.shadow_samplers = mask;
+            v.no_shadow = no_shadow;
             it = shader_by_hash.emplace(vh, std::move(v)).first;
         }
         if (!compile_shader_if_needed(it->second)) return {&base, base_hash};
@@ -7523,7 +7730,8 @@ void main() {
         const CompiledShader& vs = *last_shaders.vs;
         const std::uint16_t ps_shadow = shadow_mask(st, *last_shaders.ps);
         const auto [ps_ptr, ps_hash] = ps_shadow == 0U ? std::pair{last_shaders.ps, last_shaders.ps_hash}
-                                                       : shadow_variant(*last_shaders.ps, last_shaders.ps_hash, ps_shadow);
+                                                       : shadow_variant(*last_shaders.ps, last_shaders.ps_hash, ps_shadow,
+                                                                                     (perf_mode & 1U) != 0U);
         const CompiledShader& ps = *ps_ptr;
         const VertexDeclObj* decl = nullptr;
         if (st.decl != 0U) {
@@ -7599,6 +7807,7 @@ void main() {
         if (!ensure_render_pass_active()) return false;
 
         VkPipeline pip = VK_NULL_HANDLE;
+        VkPipeline pre_draw_pip = VK_NULL_HANDLE;
         std::uint8_t eff_alpha_func = 0U;
         const std::uint16_t vs_bool_mask = bool_spec(vs.info, st.vs_const);
         const std::uint16_t ps_bool_mask = bool_spec(ps.info, st.ps_const);
@@ -7610,8 +7819,10 @@ void main() {
             last_pipeline.depth_fmt == rp_depth_fmt &&
             last_pipeline.samples == rp_samples && last_pipeline.ps_hash == ps_hash &&
             last_pipeline.vs_bool_mask == vs_bool_mask &&
-            last_pipeline.ps_bool_mask == ps_bool_mask && last_pipeline.ps_cmp_spec == ps_cmp_spec) {
+            last_pipeline.ps_bool_mask == ps_bool_mask && last_pipeline.ps_cmp_spec == ps_cmp_spec &&
+            last_pipeline.pre_active == pre_active) {
             pip = last_pipeline.pip;
+            pre_draw_pip = last_pipeline.pre_pip;
             eff_alpha_func = last_pipeline.alpha_func;
         } else {
             // Vertex shader inputs fetched in a stand-in format (VertexFix) where the device lacks
@@ -7674,7 +7885,9 @@ void main() {
                                            (static_cast<std::uint32_t>(pkey.depth_func) << 2U) |
                                            (static_cast<std::uint32_t>(pkey.blend_enable) << 6U) |
                                            (static_cast<std::uint32_t>(pkey.alpha_func) << 7U) |
-                                           (static_cast<std::uint32_t>(pkey.color_mask) << 10U);
+                                           (static_cast<std::uint32_t>(pkey.color_mask) << 10U) |
+                                           (static_cast<std::uint32_t>(pkey.src_blend & 0x1FU) << 14U) |
+                                           (static_cast<std::uint32_t>(pkey.dst_blend & 0x1FU) << 19U);
                 census_row = &census[CensusKey{pkey.vs_hash, pkey.ps_hash, bits, rp_width}];
             }
             pkey.bgra_swz_mask = bgra_swz_mask;
@@ -7692,6 +7905,20 @@ void main() {
                 }
             }
             if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
+            if ((perf_mode & 4U) != 0U && pkey.blend_enable != 0U && pkey.src_blend == 2U && pkey.dst_blend == 1U &&
+                pkey.blend_op == 1U &&
+                (pkey.sep_alpha == 0U || (pkey.src_alpha == 2U && pkey.dst_alpha == 1U && pkey.op_alpha == 1U))) {
+                pkey.blend_enable = 0U;  // ONE, ZERO, ADD: the source as it is
+            }
+            if (pre_active && pkey.depth_enable != 0U && pkey.depth_write != 0U && pkey.depth_func == 4U &&
+                pkey.blend_enable == 0U && pkey.alpha_func == 0U && pkey.fill_mode == 3U && !ps.kills &&
+                vs.sampler_mask == 0U) {
+                PipelineKey dk = pkey;
+                dk.depth_only = 1U;
+                dk.color_mask = 0U;
+                pre_draw_pip = get_pipeline(dk, vs, ps, decl);
+                if (pre_draw_pip != VK_NULL_HANDLE) pkey.depth_write = 0U;  // LESS_EQUAL against the pre-pass
+            }
 
             if (last_pipeline.gen == draw_cache_gen && last_pipeline.key == pkey) {
                 pip = last_pipeline.pip;
@@ -7715,7 +7942,10 @@ void main() {
             last_pipeline.vs_bool_mask = vs_bool_mask;
             last_pipeline.ps_bool_mask = ps_bool_mask;
             last_pipeline.ps_cmp_spec = ps_cmp_spec;
+            last_pipeline.pre_pip = pre_draw_pip;
+            last_pipeline.pre_active = pre_active;
         }
+        pre_pip = pre_draw_pip;
         if (out_pip != nullptr) *out_pip = pip;
         if (pip != bound_pipeline) {
             flush_pending_draw();
@@ -7736,6 +7966,7 @@ void main() {
         vvp.height = static_cast<float>(vph);
         vvp.minDepth = st.viewport.min_z;
         vvp.maxDepth = st.viewport.max_z;
+        pre_vp = vvp;
         if (!has_bound_vp || std::memcmp(&bound_vp, &vvp, sizeof(vvp)) != 0) {
             flush_pending_draw();
             vk.cmd_set_viewport(frame_cmd, 0U, 1U, &vvp);
@@ -7755,6 +7986,7 @@ void main() {
         } else {
             sci = {{static_cast<std::int32_t>(st.viewport.x), static_cast<std::int32_t>(st.viewport.y)}, {vpw, vph}};
         }
+        pre_sci = sci;
         if (!has_bound_sci || std::memcmp(&bound_sci, &sci, sizeof(sci)) != 0) {
             flush_pending_draw();
             vk.cmd_set_scissor(frame_cmd, 0U, 1U, &sci);
@@ -7764,6 +7996,7 @@ void main() {
             ++draw_stats.state_binds_skipped;
         }
 
+        pre_use_bias = false;
         if (vk.cmd_set_depth_bias != nullptr) {
             float slope = 0.0F, bias = 0.0F;
             std::memcpy(&slope, &st.rs[175], 4);
@@ -7774,6 +8007,9 @@ void main() {
             bias *= (rp_depth_fmt == VK_FORMAT_D16_UNORM || rp_depth_fmt == VK_FORMAT_D16_UNORM_S8_UINT) ? 65536.0F
                     : (rp_depth_fmt == VK_FORMAT_D32_SFLOAT || rp_depth_fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) ? 8388608.0F
                                                                                                            : 16777216.0F;
+            pre_use_bias = true;
+            pre_bias = bias;
+            pre_slope = slope;
             if (!has_bound_bias || bound_bias != bias || bound_slope != slope) {
                 flush_pending_draw();
                 vk.cmd_set_depth_bias(frame_cmd, bias, 0.0F, slope);
@@ -8004,6 +8240,7 @@ void main() {
             bound_dummy_vb = true;
             ++draw_stats.vb_binds;
         }
+        if (pre_pip != VK_NULL_HANDLE) record_pre_binds(dyn_offs, present_mask, stream_bufs, stream_offs);
         return true;
     }
 };
@@ -8938,6 +9175,10 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
     }
 
     if (!impl_->ensure_render_pass_active()) return;
+    if (impl_->pre_active && (clr_d || clr_s)) {  // the pre-pass runs before the pass's draws: a new pass
+        impl_->end_render_pass_locked();
+        if (!impl_->ensure_render_pass_active()) return;
+    }
     std::array<VkClearAttachment, 2> atts{};
     std::uint32_t att_cnt = 0;
     if (clr_c) {
@@ -8978,8 +9219,13 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
         }
     }
     if (!vk_rects.empty()) {
-        impl_->vk.cmd_clear_attachments(impl_->frame_cmd, att_cnt, atts.data(),
-                                        static_cast<std::uint32_t>(vk_rects.size()), vk_rects.data());
+        const auto nr = static_cast<std::uint32_t>(vk_rects.size());
+        if (impl_->pre_active && (clr_d || clr_s)) {  // depth in the pre-pass (it runs first), colour in the main
+            if (clr_c) impl_->vk.cmd_clear_attachments(impl_->frame_cmd, 1U, &atts[0], nr, vk_rects.data());
+            impl_->vk.cmd_clear_attachments(impl_->pre_cmd, 1U, &atts[att_cnt - 1U], nr, vk_rects.data());
+        } else {
+            impl_->vk.cmd_clear_attachments(impl_->frame_cmd, att_cnt, atts.data(), nr, vk_rects.data());
+        }
     }
 }
 
@@ -9005,6 +9251,9 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
     std::uint64_t vb_hash = 0U;
     if (!impl_->prepare_draw(state, prim_type, inst_count, &pip, &smp, &vs_off, &ps_off, &vb_hash)) return;
     const VkIndexType ib_type = is_u32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+    if (impl_->pre_pip != VK_NULL_HANDLE) {
+        impl_->pre_draw_indexed(ib, ib_off, ib_type, index_count, inst_count, start_index, base_vertex);
+    }
     const bool skinned = impl_->last_shaders.vs != nullptr && impl_->last_shaders.vs->info.uses_rel_c;
 
     auto& pd = impl_->pending_draw;
@@ -9055,6 +9304,10 @@ void VulkanD3d9Backend::draw_primitive(const D3d9DrawState& state, std::uint32_t
     std::uint32_t inst_count = 1U;
     if (!impl_->prepare_draw(state, prim_type, inst_count)) return;
     impl_->flush_pending_draw();
+    if (impl_->pre_pip != VK_NULL_HANDLE) {
+        impl_->vk.cmd_draw(impl_->pre_cmd, vert_count, inst_count, start_vertex, 0U);
+        ++impl_->pre_draw_count;
+    }
     const std::uint64_t tris = triangle_count_for_prims(prim_type, prim_count, inst_count);
     impl_->census_begin();
     impl_->vk.cmd_draw(impl_->frame_cmd, vert_count, inst_count, start_vertex, 0U);
@@ -9318,12 +9571,17 @@ VulkanD3d9Backend::DrawStats VulkanD3d9Backend::draw_stats() const noexcept {
 std::string VulkanD3d9Backend::take_gpu_pass_summary() {
     std::vector<std::pair<std::uint32_t, Impl::PassGpuStats>> rows;
     std::uint32_t frames = 0U;
+    std::uint32_t perf_mode = 0U;
+    std::uint64_t pre_draws = 0U;
     {
         const std::lock_guard<std::mutex> lock(impl_->api_mutex);
         rows.assign(impl_->pass_gpu_sum.begin(), impl_->pass_gpu_sum.end());
         frames = impl_->pass_frames;
         impl_->pass_gpu_sum.clear();
         impl_->pass_frames = 0U;
+        perf_mode = impl_->perf_mode;
+        pre_draws = impl_->pre_draw_count;
+        impl_->pre_draw_count = 0U;
     }
     if (frames == 0U) return {};
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
@@ -9335,6 +9593,10 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
         return std::string(buf);
     };
     std::string line = "gpu passes: frames=" + std::to_string(frames);
+    if (perf_mode != 0U) {
+        line += " mode=" + std::to_string(perf_mode) + " pre_draws_pf=" +
+                fixed(static_cast<double>(pre_draws) / static_cast<double>(frames), 1);
+    }
     for (std::size_t i = 0; i < rows.size() && i < 12U; ++i) {
         const std::uint32_t key = rows[i].first;
         const auto kind = static_cast<PassKind>(key >> 28U);
@@ -9376,10 +9638,11 @@ std::string VulkanD3d9Backend::take_draw_census() {
         const auto& [k, r] = rows[i];
         const std::uint32_t bits = std::get<2>(k);
         std::snprintf(buf, sizeof(buf),
-                      "census: px_pf=%.0f draws_pf=%.1f tris_pf=%.0f rt=%u z=%u zw=%u zf=%u blend=%u atest=%u mask=%x vs=%016llx ps=%016llx\n",
+                      "census: px_pf=%.0f draws_pf=%.1f tris_pf=%.0f rt=%u z=%u zw=%u zf=%u blend=%u atest=%u mask=%x sb=%u db=%u vs=%016llx ps=%016llx\n",
                       static_cast<double>(r.samples) / f, static_cast<double>(r.draws) / f,
                       static_cast<double>(r.tris) / f, std::get<3>(k), bits & 1U, (bits >> 1U) & 1U, (bits >> 2U) & 0xFU,
-                      (bits >> 6U) & 1U, (bits >> 7U) & 7U, (bits >> 10U) & 0xFU,
+                      (bits >> 6U) & 1U, (bits >> 7U) & 7U, (bits >> 10U) & 0xFU, (bits >> 14U) & 0x1FU,
+                      (bits >> 19U) & 0x1FU,
                       static_cast<unsigned long long>(std::get<0>(k)), static_cast<unsigned long long>(std::get<1>(k)));
         out += buf;
     }

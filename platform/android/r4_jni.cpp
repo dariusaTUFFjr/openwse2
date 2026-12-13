@@ -1587,6 +1587,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         cfg.texture_cache_dir = tex_cache_dir.string();
     }
     cfg.max_texture_size = static_cast<std::uint32_t>(std::max<jint>(0, max_texture_size));
+    cfg.perf_mode_file = (work / "perfmode").string();  // perf test modes, see VulkanD3d9Config
     // Diagnostics, `<work>/drawcensus.enable`: pixels, draws and triangles per kind of draw.
     {
         std::error_code cec;
