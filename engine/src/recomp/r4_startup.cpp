@@ -492,6 +492,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
              p.name == "?getSkinningTransform@rglBone@@QEAAAEBVrglTransform@@XZ" ||
              p.name == "?rglCheckQuadCapsuleIntersection@@YAXPEBVrglQuad@@PEBVrglCapsule@@HPEAUrglIntersectionPoint@@AEAH@Z" ||
              p.name == "?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z" ||
+             p.name == "?aiCollectPossibleTargets@mbParty@@QEAAXPEAHAEAHH@Z" ||
+             p.name == "?getRawIndex@?$rglHashVector@VmbParty@@@@QEBA?BHH@Z" ||
              // the text box focus hooks (`StartupOptions::on_text_focus`)
              p.name == "?obtainFocus@rglTextBoxWidget@@UEAAXXZ" || p.name == "?loseFocus@rglTextBoxWidget@@UEAAXXZ")) {
             hooked_vas.insert(pva);
@@ -1637,6 +1639,8 @@ int run_startup(StartupOptions& o) {
         // exe's own bytes in game_native_test.cpp): battle terrain noise, the world map's quad
         // lookup, mission triggers, animation keys, frustum culling, transforms, map collisions and the
         // map parties' target search.
+        // Every name here must also be in `hooked_vas` (translation above), or callers in the same
+        // batch keep calling the translated copy.
         const std::pair<const char*, GuestFn> game_fns[] = {
             {"?rglPerlin@@YA?AVrglVector4@@MAEBV1@@Z", &game_native::rgl_perlin_fn},
             {"?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z", &game_native::rgl_perlin_octave_fn},
