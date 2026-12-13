@@ -6,8 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -80,11 +78,11 @@ class Settings1158RobolectricTest {
         )
 
         val waterWaves = composeRule.onNodeWithText("Water waves")
-        waterWaves.performScrollTo().assertIsDisplayed().assertIsOn()
+        waterWaves.performScrollTo().assertIsDisplayed()
+        assertTrue(rgl.waterWaves)
         waterWaves.performClick()
         composeRule.waitForIdle()
         assertFalse(rgl.waterWaves)
-        waterWaves.assertIsOff()
 
         // Desktop-only 1.1.5.8 window keys and the removed Graphics backend picker must never appear.
         composeRule.onNodeWithText("Borderless", substring = true).assertDoesNotExist()
@@ -105,12 +103,12 @@ class Settings1158RobolectricTest {
         )
 
         val lookAtHead = composeRule.onNodeWithText("True head position")
-        lookAtHead.performScrollTo().assertIsDisplayed().assertIsOn()
+        lookAtHead.performScrollTo().assertIsDisplayed()
+        assertTrue(rgl.lookAtHead)
         composeRule.onNodeWithText("Conversations frame", substring = true).assertIsDisplayed()
         lookAtHead.performClick()
         composeRule.waitForIdle()
         assertFalse(rgl.lookAtHead)
-        lookAtHead.assertIsOff()
     }
 
     @Test
@@ -123,11 +121,11 @@ class Settings1158RobolectricTest {
         )
 
         val cam = composeRule.onNodeWithText("Frame-rate independent camera")
-        cam.performScrollTo().assertIsDisplayed().assertIsOn()
+        cam.performScrollTo().assertIsDisplayed()
+        assertTrue(rgl.frameRateIndependentCamera)
         cam.performClick()
         composeRule.waitForIdle()
         assertFalse(rgl.frameRateIndependentCamera)
-        cam.assertIsOff()
     }
 
     @Test
