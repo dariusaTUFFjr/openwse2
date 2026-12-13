@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">Iniciando una prueba breve del juego (no se muestra nada en pantalla)…</string>
     <string name="r4_status_restarted_once">\nReiniciado una vez porque el teléfono se quedó con poca memoria.</string>
     <string name="r4_status_restarted_many">\nReiniciado %1$d veces porque el teléfono se quedó con poca memoria.</string>
+    <string name="advanced_clear_pgo_confirm_title">¿Borrar el perfil de rendimiento?</string>
+    <string name="advanced_clear_pgo_confirm_text">El juego de este teléfono se preparó en el PC con este perfil. Sin él, el próximo inicio vuelve a preparar el juego en el teléfono, lo que tarda mucho, y el juego va más lento hasta que se prepare de nuevo en el PC.</string>
 </resources>

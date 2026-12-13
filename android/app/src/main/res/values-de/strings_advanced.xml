@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">Starte einen kurzen Test des Spiels (es wird nichts auf dem Bildschirm angezeigt)…</string>
     <string name="r4_status_restarted_once">\nEinmal neu gestartet, nachdem der Arbeitsspeicher knapp wurde.</string>
     <string name="r4_status_restarted_many">\n%1$d-mal neu gestartet, nachdem der Arbeitsspeicher knapp wurde.</string>
+    <string name="advanced_clear_pgo_confirm_title">Leistungsprofil löschen?</string>
+    <string name="advanced_clear_pgo_confirm_text">Das Spiel auf diesem Handy wurde mit diesem Profil am PC vorbereitet. Ohne das Profil wird das Spiel beim nächsten Start auf dem Handy neu vorbereitet, was lange dauert, und es läuft langsamer, bis es wieder am PC vorbereitet wird.</string>
 </resources>

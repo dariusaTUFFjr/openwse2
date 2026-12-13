@@ -1449,7 +1449,7 @@ private:
             MethodStat* stat = stat_for(full);
             rt_.add_callable(va, [this, m, iname = std::string(iface.name), name, stat](CpuState& s) {
                 const TimeInto timed{stat, &shim_ticks_};
-                com_calls_.fetch_add(1U, std::memory_order_relaxed);
+                TimeInto::bump(com_calls_, 1U);
                 const std::uint64_t self = s.gpr[1];
                 Obj* o = obj(self);
                 if (o == nullptr) {
@@ -1613,13 +1613,18 @@ private:
         MethodStat* st;
         std::atomic<std::uint64_t>* total;
         std::uint64_t t0 = shim_clock_ticks();
+        // Statistics only: a load and a store, not an atomic add (an atomic read-modify-write per
+        // D3D9 call was ~3% of the render thread). Calls from two threads at once may lose a count.
+        static void bump(std::atomic<std::uint64_t>& a, std::uint64_t v) noexcept {
+            a.store(a.load(std::memory_order_relaxed) + v, std::memory_order_relaxed);
+        }
         ~TimeInto() {
             const std::uint64_t dt = shim_clock_ticks() - t0;
             if (st != nullptr) {
-                st->ticks.fetch_add(dt, std::memory_order_relaxed);
-                st->calls.fetch_add(1U, std::memory_order_relaxed);
+                bump(st->ticks, dt);
+                bump(st->calls, 1U);
             }
-            if (total != nullptr) total->fetch_add(dt, std::memory_order_relaxed);
+            if (total != nullptr) bump(*total, dt);
         }
     };
     std::map<int, Table> tables_;

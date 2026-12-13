@@ -85,6 +85,7 @@ fun AdvancedScreen(
         treeUri != null &&
         !state.scanState.inProgress
     var showLicencesDialog by remember { mutableStateOf(false) }
+    var showClearPgoConfirm by remember { mutableStateOf(false) }
     var showCrashReportDialog by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf<ConfirmClear?>(null) }
     var showDevTools by rememberSaveable { mutableStateOf(false) }
@@ -553,7 +554,7 @@ fun AdvancedScreen(
                             },
                             showDivider = true,
                             enabled = !r4State.running,
-                            onClick = onClearPgoProfile
+                            onClick = { showClearPgoConfirm = true }
                         )
                         val saveProfile = rememberLauncherForActivityResult(
                             ActivityResultContracts.CreateDocument("text/plain")
@@ -657,6 +658,19 @@ fun AdvancedScreen(
                 onDismissR4Report()
             },
             onDismissRequest = onDismissR4Report
+        )
+    }
+
+    if (showClearPgoConfirm) {
+        WseDialog(
+            title = stringResource(R.string.advanced_clear_pgo_confirm_title),
+            text = stringResource(R.string.advanced_clear_pgo_confirm_text),
+            confirm = WseDialogAction(stringResource(R.string.common_clear)) {
+                showClearPgoConfirm = false
+                onClearPgoProfile()
+            },
+            dismiss = WseDialogAction(stringResource(R.string.common_cancel)) { showClearPgoConfirm = false },
+            onDismissRequest = { showClearPgoConfirm = false }
         )
     }
 

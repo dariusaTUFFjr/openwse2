@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">Starting a short test of the game (nothing is shown on screen)…</string>
     <string name="r4_status_restarted_once">\nRestarted once after the phone ran low on memory.</string>
     <string name="r4_status_restarted_many">\nRestarted %1$d times after the phone ran low on memory.</string>
+    <string name="advanced_clear_pgo_confirm_title">Clear performance profile?</string>
+    <string name="advanced_clear_pgo_confirm_text">The game on this phone was prepared on the PC with this profile. Without it, the next start prepares the game again on the phone, which takes long, and the game runs slower until it is prepared on the PC again.</string>
 </resources>

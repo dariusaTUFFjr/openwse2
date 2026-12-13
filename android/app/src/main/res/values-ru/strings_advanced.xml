@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">Запуск короткого теста игры (на экране ничего не отображается)…</string>
     <string name="r4_status_restarted_once">\nПерезапущено 1 раз после нехватки памяти на телефоне.</string>
     <string name="r4_status_restarted_many">\nПерезапусков из-за нехватки памяти: %1$d.</string>
+    <string name="advanced_clear_pgo_confirm_title">Очистить профиль производительности?</string>
+    <string name="advanced_clear_pgo_confirm_text">Игра на этом телефоне подготовлена на ПК с этим профилем. Без него при следующем запуске игра снова будет готовиться на телефоне, что займёт много времени, и она будет работать медленнее, пока её снова не подготовят на ПК.</string>
 </resources>

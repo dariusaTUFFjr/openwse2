@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">正在启动简短的游戏测试（屏幕上不会显示画面）…</string>
     <string name="r4_status_restarted_once">\n因手机内存不足已重启 1 次。</string>
     <string name="r4_status_restarted_many">\n因手机内存不足已重启 %1$d 次。</string>
+    <string name="advanced_clear_pgo_confirm_title">清除性能分析数据？</string>
+    <string name="advanced_clear_pgo_confirm_text">此手机上的游戏是在电脑上用这份数据准备的。清除后，下次启动时会在手机上重新准备游戏，耗时较长，并且在电脑上重新准备之前游戏会运行得更慢。</string>
 </resources>

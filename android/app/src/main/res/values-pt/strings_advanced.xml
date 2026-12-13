@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">Iniciando um teste rápido do jogo (nada é exibido na tela)…</string>
     <string name="r4_status_restarted_once">\nReiniciado uma vez após o celular ficar com pouca memória.</string>
     <string name="r4_status_restarted_many">\nReiniciado %1$d vezes após o celular ficar com pouca memória.</string>
+    <string name="advanced_clear_pgo_confirm_title">Limpar o perfil de desempenho?</string>
+    <string name="advanced_clear_pgo_confirm_text">O jogo neste telemóvel foi preparado no PC com este perfil. Sem ele, o próximo arranque volta a preparar o jogo no telemóvel, o que demora muito, e o jogo fica mais lento até ser preparado de novo no PC.</string>
 </resources>

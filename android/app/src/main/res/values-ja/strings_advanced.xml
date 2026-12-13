@@ -166,4 +166,6 @@
     <string name="r4_status_starting_test">ゲームの短時間テストを開始中（画面には表示されません）…</string>
     <string name="r4_status_restarted_once">\n端末のメモリ不足により1回再起動しました。</string>
     <string name="r4_status_restarted_many">\n端末のメモリ不足により%1$d回再起動しました。</string>
+    <string name="advanced_clear_pgo_confirm_title">パフォーマンスプロファイルを消去しますか？</string>
+    <string name="advanced_clear_pgo_confirm_text">このスマホのゲームは、このプロファイルを使ってPCで準備されています。消去すると、次回の起動時にスマホでゲームの準備をやり直すため時間がかかり、PCで再度準備するまでゲームの動作が遅くなります。</string>
 </resources>
