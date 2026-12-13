@@ -126,9 +126,7 @@ fun LauncherApp(
     val view = LocalView.current
     val focusManager = LocalFocusManager.current
     DisposableEffect(focusManager) {
-        LauncherFocusBridge.onEnter = {
-            focusManager.moveFocus(FocusDirection.Enter) || focusManager.moveFocus(FocusDirection.Next)
-        }
+        LauncherFocusBridge.onEnter = { focusManager.moveFocus(FocusDirection.Next) }
         onDispose { LauncherFocusBridge.onEnter = null }
     }
     DisposableEffect(r4State.running) {
