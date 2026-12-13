@@ -36,6 +36,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <system_error>
 #include <thread>
 #include <time.h>
@@ -520,6 +521,8 @@ struct VkProcs {
     PFN_vkDestroyQueryPool destroy_query_pool = nullptr;
     PFN_vkGetQueryPoolResults get_query_pool_results = nullptr;
     PFN_vkCmdResetQueryPool cmd_reset_query_pool = nullptr;
+    PFN_vkCmdBeginQuery cmd_begin_query = nullptr;  // the draw census only
+    PFN_vkCmdEndQuery cmd_end_query = nullptr;
     PFN_vkCmdWriteTimestamp cmd_write_timestamp = nullptr;
 
 #ifdef __ANDROID__
@@ -644,6 +647,8 @@ struct VkProcs {
         rd("vkGetQueryPoolResults", get_query_pool_results);
         rd("vkCmdResetQueryPool", cmd_reset_query_pool);
         rd("vkCmdWriteTimestamp", cmd_write_timestamp);
+        rd("vkCmdBeginQuery", cmd_begin_query);
+        rd("vkCmdEndQuery", cmd_end_query);
 
 #ifdef __ANDROID__
         ri("vkCreateAndroidSurfaceKHR", create_android_surface);
@@ -1226,6 +1231,20 @@ struct VulkanD3d9Backend::Impl {
     }
     std::vector<RetiredBuf> retired_bufs;
 
+    // Draw census (`VulkanD3d9Config::draw_census`): per kind of draw (shaders, depth, blend and
+    // alpha-test state, target width), its draws, triangles and the samples that passed the
+    // depth/stencil test (an occlusion query around each draw).
+    struct CensusRow {
+        std::uint64_t draws = 0, tris = 0, samples = 0;
+    };
+    using CensusKey = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t>;
+    static constexpr std::uint32_t kCensusQueries = 4096U;  // per frame slot
+    std::map<CensusKey, CensusRow> census;  // never erased: the slots hold pointers to its rows
+    CensusRow* census_row = nullptr;        // the kind of the draw being prepared
+    std::uint32_t census_q = UINT32_MAX;    // its open query
+    std::uint32_t census_frames = 0U;       // frames whose queries were read
+    bool census_precise = false;
+
     // Frames in flight. `frame_cmd`, `frame_fence`, `up_cmd`, `ubo_ring`, `dyn_geom_ring`,
     // `stage_ring`, `ubo_desc_set` and `retired_bufs` always hold the current slot's; the other
     // slots are parked in `slots` and swapped in by `advance_frame_slot()`.
@@ -1247,6 +1266,9 @@ struct VulkanD3d9Backend::Impl {
         std::uint32_t pass_ts_n = 0U;                               // pass timestamps written
         std::array<std::uint32_t, kMaxPassTimestamps> pass_ts_key{};  // `pass_key` of each
         std::array<std::uint32_t, kMaxPassTimestamps> pass_ts_draws{};  // draws each recorded
+        VkQueryPool occ_pool = VK_NULL_HANDLE;  // the draw census's occlusion queries
+        std::uint32_t occ_n = 0U;
+        std::vector<CensusRow*> occ_rows;
 #ifdef __ANDROID__
         // Safe to reuse once this slot's fence has signaled: the submit that waited on it is done.
         VkSemaphore sc_acquire = VK_NULL_HANDLE;
@@ -1623,6 +1645,24 @@ struct VulkanD3d9Backend::Impl {
         last_ps_valid_b = false;
         last_vs_const_gen = 0U;
         last_ps_const_gen = 0U;
+    }
+
+    // The draw census around one draw (`census_row` is its kind).
+    void census_begin() {
+        census_q = UINT32_MAX;
+        if (!config.draw_census || census_row == nullptr) return;
+        FrameSlot& s = slots[cur_slot];
+        if (s.occ_pool == VK_NULL_HANDLE || s.occ_n >= kCensusQueries) return;
+        census_q = s.occ_n++;
+        s.occ_rows[census_q] = census_row;
+        vk.cmd_begin_query(frame_cmd, s.occ_pool, census_q, census_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0U);
+    }
+    void census_end(std::uint64_t tris) {
+        if (!config.draw_census || census_row == nullptr) return;
+        ++census_row->draws;
+        census_row->tris += tris;
+        if (census_q != UINT32_MAX) vk.cmd_end_query(frame_cmd, slots[cur_slot].occ_pool, census_q);
+        census_q = UINT32_MAX;
     }
 
     void flush_pending_draw() noexcept {
@@ -3183,6 +3223,11 @@ struct VulkanD3d9Backend::Impl {
                     vk.destroy_query_pool(h.device, s.query_pool, nullptr);
                     s.query_pool = VK_NULL_HANDLE;
                 }
+                if (s.occ_pool != VK_NULL_HANDLE && vk.destroy_query_pool != nullptr) {
+                    vk.destroy_query_pool(h.device, s.occ_pool, nullptr);
+                    s.occ_pool = VK_NULL_HANDLE;
+                }
+                s.occ_n = 0U;
                 s.has_timestamps = false;
                 if (s.fence != VK_NULL_HANDLE) vk.destroy_fence(h.device, s.fence, nullptr);
                 s.fence = VK_NULL_HANDLE;
@@ -3456,6 +3501,15 @@ struct VulkanD3d9Backend::Impl {
             }
             s.has_timestamps = false;
             s.pass_ts_n = 0U;
+        }
+        if (FrameSlot& s = slots[cur_slot]; s.occ_n != 0U) {
+            std::vector<std::uint64_t> res(s.occ_n);
+            if (vk.get_query_pool_results(h.device, s.occ_pool, 0U, s.occ_n, res.size() * sizeof(std::uint64_t),
+                                          res.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                for (std::uint32_t i = 0; i < s.occ_n; ++i) s.occ_rows[i]->samples += res[i];
+                ++census_frames;
+            }
+            s.occ_n = 0U;
         }
         ubo_ring.cursor = 0U;
         ubo_ring.flushed = 0U;
@@ -5691,6 +5745,20 @@ void main() {
             return false;
         }
 
+        if (config.draw_census && vk.create_query_pool != nullptr && vk.get_query_pool_results != nullptr &&
+            vk.cmd_reset_query_pool != nullptr && vk.cmd_begin_query != nullptr && vk.cmd_end_query != nullptr) {
+            census_precise = phys_features.occlusionQueryPrecise == VK_TRUE;
+            for (FrameSlot& s : slots) {
+                VkQueryPoolCreateInfo qpci{};
+                qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                qpci.queryType = VK_QUERY_TYPE_OCCLUSION;
+                qpci.queryCount = kCensusQueries;
+                if (vk.create_query_pool(h.device, &qpci, nullptr, &s.occ_pool) != VK_SUCCESS) s.occ_pool = VK_NULL_HANDLE;
+                s.occ_rows.assign(kCensusQueries, nullptr);
+                s.occ_n = 0U;
+            }
+        }
+
         // Probe GPU timestamp query support.
         timestamp_queries_supported = false;
         timestamp_period_ns = phys_props.limits.timestampPeriod;
@@ -5946,6 +6014,10 @@ void main() {
         // A fresh command buffer has nothing bound. A successful submit already reset the
         // caches; a failed one (end or submit error) did not.
         reset_bound_state();
+        if (slots[cur_slot].occ_pool != VK_NULL_HANDLE) {
+            vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].occ_pool, 0U, kCensusQueries);
+            slots[cur_slot].occ_n = 0U;
+        }
         if (slots[cur_slot].query_pool != VK_NULL_HANDLE && !frame_has_start_ts &&
             vk.cmd_reset_query_pool != nullptr && vk.cmd_write_timestamp != nullptr) {
             vk.cmd_reset_query_pool(frame_cmd, slots[cur_slot].query_pool, 0U, kPassQueryCount);
@@ -7597,6 +7669,14 @@ void main() {
             eff_alpha_func =
                 (st.rs[15] != 0U && st.rs[25] >= 1U && st.rs[25] <= 7U) ? static_cast<std::uint8_t>(st.rs[25]) : 0U;
             pkey.alpha_func = eff_alpha_func;
+            if (config.draw_census) {
+                const std::uint32_t bits = pkey.depth_enable | (pkey.depth_write << 1U) |
+                                           (static_cast<std::uint32_t>(pkey.depth_func) << 2U) |
+                                           (static_cast<std::uint32_t>(pkey.blend_enable) << 6U) |
+                                           (static_cast<std::uint32_t>(pkey.alpha_func) << 7U) |
+                                           (static_cast<std::uint32_t>(pkey.color_mask) << 10U);
+                census_row = &census[CensusKey{pkey.vs_hash, pkey.ps_hash, bits, rp_width}];
+            }
             pkey.bgra_swz_mask = bgra_swz_mask;
             pkey.u8_fix_mask = u8_fix_mask;
             pkey.s16_fix_mask = s16_fix_mask;
@@ -8928,7 +9008,7 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
     const bool skinned = impl_->last_shaders.vs != nullptr && impl_->last_shaders.vs->info.uses_rel_c;
 
     auto& pd = impl_->pending_draw;
-    if (prim_type == 4U && inst_count == 1U) {
+    if (prim_type == 4U && inst_count == 1U && !impl_->config.draw_census) {  // the census counts each draw
         if (pd.active && pd.pipeline == pip && pd.sampler_set == smp && pd.vs_off == vs_off &&
             pd.ps_off == ps_off && pd.ib == ib && pd.ib_off == ib_off && pd.ib_type == ib_type &&
             pd.vb_hash == vb_hash && pd.base_vertex == base_vertex &&
@@ -8953,9 +9033,11 @@ void VulkanD3d9Backend::draw_indexed(const D3d9DrawState& state, std::uint32_t p
     } else {
         ++impl_->draw_stats.state_binds_skipped;
     }
-    impl_->vk.cmd_draw_indexed(impl_->frame_cmd, index_count, inst_count, start_index, base_vertex, 0U);
-    ++impl_->draw_stats.draws;
     const std::uint64_t tris = triangle_count_for_prims(prim_type, prim_count, inst_count);
+    impl_->census_begin();
+    impl_->vk.cmd_draw_indexed(impl_->frame_cmd, index_count, inst_count, start_index, base_vertex, 0U);
+    impl_->census_end(tris);
+    ++impl_->draw_stats.draws;
     impl_->draw_stats.triangles += tris;
     if (skinned) {
         ++impl_->draw_stats.skinned_draws;
@@ -8973,9 +9055,11 @@ void VulkanD3d9Backend::draw_primitive(const D3d9DrawState& state, std::uint32_t
     std::uint32_t inst_count = 1U;
     if (!impl_->prepare_draw(state, prim_type, inst_count)) return;
     impl_->flush_pending_draw();
-    impl_->vk.cmd_draw(impl_->frame_cmd, vert_count, inst_count, start_vertex, 0U);
-    ++impl_->draw_stats.draws;
     const std::uint64_t tris = triangle_count_for_prims(prim_type, prim_count, inst_count);
+    impl_->census_begin();
+    impl_->vk.cmd_draw(impl_->frame_cmd, vert_count, inst_count, start_vertex, 0U);
+    impl_->census_end(tris);
+    ++impl_->draw_stats.draws;
     impl_->draw_stats.triangles += tris;
     if (impl_->last_shaders.vs != nullptr && impl_->last_shaders.vs->info.uses_rel_c) {
         ++impl_->draw_stats.skinned_draws;
@@ -9265,6 +9349,41 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
         }
     }
     return line;
+}
+
+std::string VulkanD3d9Backend::take_draw_census() {
+    std::vector<std::pair<Impl::CensusKey, Impl::CensusRow>> rows;
+    std::uint32_t frames = 0U;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+        frames = impl_->census_frames;
+        if (frames == 0U) return {};
+        for (auto& [k, r] : impl_->census) {
+            if (r.draws != 0U) rows.emplace_back(k, r);
+            r = Impl::CensusRow{};
+        }
+        impl_->census_frames = 0U;
+    }
+    std::uint64_t total = 0U;
+    for (const auto& kr : rows) total += kr.second.samples;
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.samples > b.second.samples; });
+    const double f = static_cast<double>(frames);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "draw census: frames=%u kinds=%zu px_pf=%.0f precise=%d\n", frames, rows.size(),
+                  static_cast<double>(total) / f, impl_->census_precise ? 1 : 0);
+    std::string out = buf;
+    for (std::size_t i = 0; i < rows.size() && i < 40U; ++i) {
+        const auto& [k, r] = rows[i];
+        const std::uint32_t bits = std::get<2>(k);
+        std::snprintf(buf, sizeof(buf),
+                      "census: px_pf=%.0f draws_pf=%.1f tris_pf=%.0f rt=%u z=%u zw=%u zf=%u blend=%u atest=%u mask=%x vs=%016llx ps=%016llx\n",
+                      static_cast<double>(r.samples) / f, static_cast<double>(r.draws) / f,
+                      static_cast<double>(r.tris) / f, std::get<3>(k), bits & 1U, (bits >> 1U) & 1U, (bits >> 2U) & 0xFU,
+                      (bits >> 6U) & 1U, (bits >> 7U) & 7U, (bits >> 10U) & 0xFU,
+                      static_cast<unsigned long long>(std::get<0>(k)), static_cast<unsigned long long>(std::get<1>(k)));
+        out += buf;
+    }
+    return out;
 }
 
 std::string VulkanD3d9Backend::take_gpu_frame_passes() {

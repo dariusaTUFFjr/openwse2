@@ -1919,6 +1919,7 @@ bool VulkanDriverLoader::probe_and_create_device(VulkanDriverProbeResult& out) {
     enabled.textureCompressionETC2 = features.textureCompressionETC2;
     enabled.samplerAnisotropy = features.samplerAnisotropy;
     enabled.fillModeNonSolid = features.fillModeNonSolid;
+    enabled.occlusionQueryPrecise = features.occlusionQueryPrecise;  // exact counts (the draw census)
     impl_->sampler_anisotropy = (features.samplerAnisotropy == VK_TRUE);
     impl_->fill_mode_non_solid = (features.fillModeNonSolid == VK_TRUE);
     impl_->graphics_queue_family = chosen_q_family;

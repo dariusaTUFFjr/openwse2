@@ -984,6 +984,8 @@ void log_d3d_top_line() {
             if (!passes.empty()) report(passes + "\n");
             const std::string order = bk->take_gpu_frame_passes();
             if (!order.empty()) report(order + "\n");
+            const std::string census = bk->take_draw_census();
+            if (!census.empty()) report(census);
         }
     }
     if (rows.empty()) return;
@@ -1585,6 +1587,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         cfg.texture_cache_dir = tex_cache_dir.string();
     }
     cfg.max_texture_size = static_cast<std::uint32_t>(std::max<jint>(0, max_texture_size));
+    // Diagnostics, `<work>/drawcensus.enable`: pixels, draws and triangles per kind of draw.
+    {
+        std::error_code cec;
+        if (std::filesystem::exists(work / "drawcensus.enable", cec)) {
+            cfg.draw_census = true;
+            report("draw census: on\n");
+        }
+    }
     // Diagnostics, `<work>/shaderdump.enable`: every translated shader's GLSL into <work>/shaders.
     {
         std::error_code sec;

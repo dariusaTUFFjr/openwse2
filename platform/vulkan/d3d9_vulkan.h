@@ -65,6 +65,9 @@ struct VulkanD3d9Config {
     float target_fps = 60.0F;
     float sharpness = 0.0F;          // 0 = off; RCAS strength in FSR stops (e.g. 0.2)
     bool fxaa = false;
+    // Diagnostics: per kind of draw, its draws, triangles and the pixels that passed the depth
+    // test (an occlusion query around every draw; draws are not merged). `take_draw_census()`.
+    bool draw_census = false;
     // R6 full-resolution touch overlay pass (drawn after FSR/RCAS/FXAA so icons stay razor-sharp).
     std::function<bool(GeometryFrame& out_frame, std::uint32_t width, std::uint32_t height)>
         build_touch_overlay{};
@@ -221,6 +224,9 @@ public:
     // the last measured frame's passes in order, with work+gap ms and draws each (empty when none
     // was measured since the last call).
     [[nodiscard]] std::string take_gpu_frame_passes();
+    // With `VulkanD3d9Config::draw_census`: "draw census: ..." and one "census: ..." line per kind
+    // of draw (most covered pixels first) since the last call; empty otherwise.
+    [[nodiscard]] std::string take_draw_census();
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;
     [[nodiscard]] std::string active_presentation_path() const;
