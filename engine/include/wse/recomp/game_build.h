@@ -61,6 +61,25 @@ struct Build {
     std::uint64_t pool_in_batch_off;
     std::uint64_t pool_span;
 
+    // mbParty::aiCollectPossibleTargets (game_native_party.h): the function, its callees, the
+    // globals and .rdata constants it reads.
+    std::uint64_t party_ai_collect;
+    std::uint64_t party_get_raw_index;     // rglHashVector<mbParty>::getRawIndex
+    std::uint64_t party_is_valid;          // mbGame::isValidParty
+    std::uint64_t party_detectability;     // mbParty::getDetectability
+    std::uint64_t party_get_skill;         // mbParty::getSkill
+    std::uint64_t party_is_night;          // mbGame::isNight
+    std::uint64_t party_execute_script;    // mbGame::executeMappedScript(int, int, int)
+    std::uint64_t party_game_slot;         // the global mbGame*
+    std::uint64_t party_script_result;     // the script result global (an int64)
+    std::uint64_t party_k_skill;           // 0.1
+    std::uint64_t party_k_one;             // 1.0
+    std::uint64_t party_k_range;           // 6.5
+    std::uint64_t party_k_night;           // 0.5
+    std::uint64_t party_k_det_big;         // 3.0
+    std::uint64_t party_k_det_scale;       // 0.02
+    std::uint64_t party_k_det_add;         // 0.4
+
     // Return addresses the inner calls of the collision functions push (x86 frames reproduced):
     // the call sites are at the same offsets in both builds.
     std::uint64_t ret_quad_capsule_to_segment() const { return quad_capsule + 0x38D; }
@@ -76,7 +95,10 @@ inline constexpr Build kV1156{
     0x1402B6720ULL, 0x1403197D0ULL, 0x140258680ULL, 0x140258690ULL,
     0x140619970ULL, 0x140618D70ULL, 0x140668888ULL, 0x140735C00ULL,
     false,
-    0x1406251E0ULL, 0, 0x7C, 0x80, 0x84, 0x88};
+    0x1406251E0ULL, 0, 0x7C, 0x80, 0x84, 0x88,
+    0x1401C1460ULL, 0x140085710ULL, 0x1400DC800ULL, 0x1401C2FD0ULL, 0x1401BB220ULL, 0x1400DC230ULL, 0x1400DBFD0ULL,
+    0x140620070ULL, 0x140663BE0ULL,
+    0x140577390ULL, 0x1405776ACULL, 0x1406183D8ULL, 0x14057755CULL, 0x1405778E8ULL, 0x1405772D4ULL, 0x140577500ULL};
 
 inline constexpr Build kV1158{
     "1.1.5.8", 0x6B1A8927U, 0x7F5000U,
@@ -85,7 +107,10 @@ inline constexpr Build kV1158{
     0x1402CC6C0ULL, 0x140335060ULL, 0x1402605D0ULL, 0x1402605E0ULL,
     0x1406319A0ULL, 0x140630DA0ULL, 0x140680B38ULL, 0x14074DF28ULL,
     true,
-    0x14063D340ULL, 0x7C, 0x80, 0x84, 0x88, 0x90};
+    0x14063D340ULL, 0x7C, 0x80, 0x84, 0x88, 0x90,
+    0x1401C79E0ULL, 0x1400861E0ULL, 0x1400E08F0ULL, 0x1401C9550ULL, 0x1401C17A0ULL, 0x1400E0320ULL, 0x1400E00C0ULL,
+    0x1406381A0ULL, 0x14067BE90ULL,
+    0x14058CE44ULL, 0x14058D164ULL, 0x140630454ULL, 0x14058D010ULL, 0x14058D3B8ULL, 0x14058CD88ULL, 0x14058CFB0ULL};
 
 inline constexpr const Build* kBuilds[] = {&kV1156, &kV1158};
 

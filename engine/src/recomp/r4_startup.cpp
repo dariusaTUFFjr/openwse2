@@ -49,6 +49,7 @@
 #include "wse/recomp/game_native_collide.h"
 #include "wse/recomp/game_build.h"
 #include "wse/recomp/game_native_misc.h"
+#include "wse/recomp/game_native_party.h"
 #include "wse/recomp/game_native_transform.h"
 #include "wse/recomp/script_block.h"
 #include "wse/recomp/script_fast_path.h"
@@ -1634,7 +1635,8 @@ int run_startup(StartupOptions& o) {
         out("native C runtime: %s\n", crt_on.empty() ? "none" : crt_on.c_str());
         // Host versions of hot game functions, bit-identical to the x86 code (proven against the
         // exe's own bytes in game_native_test.cpp): battle terrain noise, the world map's quad
-        // lookup, mission triggers, animation keys, frustum culling, transforms and map collisions.
+        // lookup, mission triggers, animation keys, frustum culling, transforms, map collisions and the
+        // map parties' target search.
         const std::pair<const char*, GuestFn> game_fns[] = {
             {"?rglPerlin@@YA?AVrglVector4@@MAEBV1@@Z", &game_native::rgl_perlin_fn},
             {"?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z", &game_native::rgl_perlin_octave_fn},
@@ -1647,7 +1649,9 @@ int run_startup(StartupOptions& o) {
             {"?transformRotationToParent@rglTransform@@QEBA?AV1@AEBV1@@Z", &game_native::transform_rotation_to_parent_fn},
             {"?getSkinningTransform@rglBone@@QEAAAEBVrglTransform@@XZ", &game_native::get_skinning_transform_fn},
             {"?rglCheckQuadCapsuleIntersection@@YAXPEBVrglQuad@@PEBVrglCapsule@@HPEAUrglIntersectionPoint@@AEAH@Z", &game_native::quad_capsule_fn},
-            {"?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z", &game_native::shortest_segment_fn}};
+            {"?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z", &game_native::shortest_segment_fn},
+            {"?aiCollectPossibleTargets@mbParty@@QEAAXPEAHAEAHH@Z", &game_native::ai_collect_possible_targets_fn},
+            {"?getRawIndex@?$rglHashVector@VmbParty@@@@QEBA?BHH@Z", &game_native::party_raw_index_fn}};
         std::size_t game_on = 0;
         for (const auto& [name, fn] : game_fns) {
             if (build == nullptr) break;

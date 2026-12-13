@@ -2,6 +2,7 @@
 // bytes on x86-64 Linux, plus CI-safe pairs. Their own translation unit: inside recomp_test.cpp the
 // compiler ran out of memory in WSL (clang killed at 3.6 GB, 2026-12-12).
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include "wse/recomp/game_build.h"
 #include "wse/recomp/game_native_collide.h"
 #include "wse/recomp/game_native_misc.h"
+#include "wse/recomp/game_native_party.h"
 #include "wse/recomp/game_native_perlin.h"
 #include "wse/recomp/game_native_quad.h"
 #include "wse/recomp/game_native_transform.h"
@@ -711,6 +713,7 @@ void run_all() {
 #include "game_native_misc_test.inc"
 #include "game_native_collide_test.inc"
 #include "game_native_build_test.inc"
+#include "game_native_party_test.inc"
 }
 
 }  // namespace
