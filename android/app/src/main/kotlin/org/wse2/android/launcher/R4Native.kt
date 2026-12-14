@@ -209,4 +209,8 @@ object R4Native {
     /** Controller editor bindings ("attack=RT;jump=A;...;swap_sticks=0"), see [GamepadBindings]. */
     @JvmStatic
     external fun nativeSetGamepadBindings(spec: String)
+
+    /** Releases idle allocator pages back to Android under memory pressure (`mallopt(M_PURGE)`). */
+    @JvmStatic
+    external fun nativeTrimMemory()
 }

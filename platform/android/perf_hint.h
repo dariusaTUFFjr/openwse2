@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace wse::platform::android_perf {
 
@@ -29,11 +30,16 @@ public:
 
     void report_actual(std::int64_t work_ns) noexcept;
     void update_target(std::int64_t target_frame_ns) noexcept;
+    // Adds the calling thread's TID (e.g. Vulkan render thread) to this session so ADPF manages
+    // both simulation and rendering threads together. Idempotent.
+    bool add_current_thread() noexcept;
 
 private:
-    explicit PerformanceHintSession(void* session) noexcept;
+    PerformanceHintSession(void* session, std::int32_t initial_tid, std::int64_t target_ns) noexcept;
 
     void* session_ = nullptr;
+    std::vector<std::int32_t> tids_;
+    std::int64_t target_ns_ = 0;
 };
 
 // Fallback for pre-API 33 or failed session creation: sets current thread niceness
@@ -56,6 +62,7 @@ public:
 
     void report_actual(std::int64_t /*work_ns*/) noexcept {}
     void update_target(std::int64_t /*target_frame_ns*/) noexcept {}
+    bool add_current_thread() noexcept { return false; }
 
 private:
     PerformanceHintSession() = default;

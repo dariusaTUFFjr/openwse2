@@ -34,6 +34,7 @@ using CreateSessionFn = APerformanceHintSession* (*)(APerformanceHintManager*,
                                                      std::int64_t);
 using ReportActualFn = int (*)(APerformanceHintSession*, std::int64_t);
 using UpdateTargetFn = int (*)(APerformanceHintSession*, std::int64_t);
+using SetThreadsFn = int (*)(APerformanceHintSession*, const std::int32_t*, std::size_t);
 using CloseSessionFn = void (*)(APerformanceHintSession*);
 
 struct PerfHintApi {
@@ -42,6 +43,7 @@ struct PerfHintApi {
     CreateSessionFn create_session = nullptr;
     ReportActualFn report_actual = nullptr;
     UpdateTargetFn update_target = nullptr;
+    SetThreadsFn set_threads = nullptr;  // optional, API 34+
     CloseSessionFn close_session = nullptr;
     bool available = false;
 };
@@ -82,6 +84,7 @@ template <typename Fn>
             out = PerfHintApi{};
             return out;
         }
+        (void)load_symbol(out.lib, "APerformanceHint_setThreads", out.set_threads);
         out.available = true;
         return out;
     }();
@@ -117,10 +120,12 @@ std::unique_ptr<PerformanceHintSession> PerformanceHintSession::create(
     if (session == nullptr) {
         return nullptr;
     }
-    return std::unique_ptr<PerformanceHintSession>(new PerformanceHintSession(session));
+    return std::unique_ptr<PerformanceHintSession>(new PerformanceHintSession(session, tid, clamped_ns));
 }
 
-PerformanceHintSession::PerformanceHintSession(void* session) noexcept : session_(session) {}
+PerformanceHintSession::PerformanceHintSession(void* session, std::int32_t initial_tid,
+                                               std::int64_t target_ns) noexcept
+    : session_(session), tids_{initial_tid}, target_ns_(target_ns) {}
 
 PerformanceHintSession::~PerformanceHintSession() {
     if (session_ != nullptr) {
@@ -149,9 +154,46 @@ void PerformanceHintSession::update_target(std::int64_t target_frame_ns) noexcep
     }
     const PerfHintApi& api = get_perf_hint_api();
     if (api.available && api.update_target != nullptr) {
-        (void)api.update_target(static_cast<APerformanceHintSession*>(session_),
-                                clamp_duration_ns(target_frame_ns));
+        target_ns_ = clamp_duration_ns(target_frame_ns);
+        (void)api.update_target(static_cast<APerformanceHintSession*>(session_), target_ns_);
     }
+}
+
+bool PerformanceHintSession::add_current_thread() noexcept {
+    if (session_ == nullptr) {
+        return false;
+    }
+    const pid_t raw_tid = ::gettid();
+    if (raw_tid <= 0) {
+        return false;
+    }
+    const auto tid = static_cast<std::int32_t>(raw_tid);
+    for (std::int32_t existing : tids_) {
+        if (existing == tid) {
+            return false;
+        }
+    }
+    const PerfHintApi& api = get_perf_hint_api();
+    if (!api.available) {
+        return false;
+    }
+    tids_.push_back(tid);
+    if (api.set_threads != nullptr &&
+        api.set_threads(static_cast<APerformanceHintSession*>(session_), tids_.data(), tids_.size()) == 0) {
+        return true;
+    }
+    // API 33 fallback: recreate the session with all tracked TIDs.
+    APerformanceHintManager* mgr = api.get_manager();
+    if (mgr != nullptr) {
+        APerformanceHintSession* next = api.create_session(mgr, tids_.data(), tids_.size(), target_ns_);
+        if (next != nullptr) {
+            api.close_session(static_cast<APerformanceHintSession*>(session_));
+            session_ = next;
+            return true;
+        }
+    }
+    tids_.pop_back();
+    return false;
 }
 
 bool raise_current_thread_priority() noexcept {

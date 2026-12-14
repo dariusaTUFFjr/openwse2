@@ -1641,7 +1641,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             (void)wse::platform::android_perf::raise_current_thread_priority();
         }
     }
-    cfg.on_frame_presented = [hud, drv_label](std::uint64_t frame, double inst_fps, double avg_fps,
+    auto adpf_render_registered = std::make_shared<std::atomic<bool>>(false);
+    cfg.on_frame_presented = [hud, drv_label, adpf_render_registered](std::uint64_t frame, double inst_fps, double avg_fps,
                                               std::string_view present_path) {
         if (hud && !g_notified_first_frame.exchange(true)) {
             hud->ui_action("first_frame");
@@ -1651,6 +1652,13 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         {
             const std::lock_guard<std::mutex> lock(g_vk_m);
             bk = g_vk_backend;
+            if (!adpf_render_registered->exchange(true)) {
+                if (g_adpf_session) {
+                    (void)g_adpf_session->add_current_thread();
+                } else {
+                    (void)wse::platform::android_perf::raise_current_thread_priority();
+                }
+            }
             if (bk) {
                 cur_ft = bk->last_frame_timings();
                 if (g_adpf_session && cur_ft.cpu_ms > 0.0) {
@@ -1666,6 +1674,10 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         if (bk && frame >= kMenuStartFrame && !g_saved_menu_cache.exchange(true)) {
             bk->flush_pipeline_cache();
             g_cache_saved_pips = bk->cached_pipeline_count();
+#if defined(__ANDROID__) && defined(M_PURGE)
+            // Reclaim Scudo allocator slack accumulated during startup/BRF/texture load.
+            (void)mallopt(M_PURGE, 0);
+#endif
         }
         if (bk && frame >= kMenuStartFrame) {
             const std::size_t pips = bk->cached_pipeline_count();
@@ -2577,4 +2589,10 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     if (!line.empty()) {
         report(line.back() == '\n' ? line : (line + "\n"));
     }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeTrimMemory(JNIEnv*, jclass) {
+#if defined(__ANDROID__) && defined(M_PURGE)
+    (void)mallopt(M_PURGE, 0);
+#endif
 }
