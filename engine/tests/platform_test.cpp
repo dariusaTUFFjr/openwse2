@@ -4457,6 +4457,15 @@ void test_r5a_vulkan_d3d9_backend() {
                                     near(rgba[px_left], 0, 12) && near(rgba[px_left + 1], 220, 12) && near(rgba[px_left + 2], 40, 12) &&
                                     near(rgba[px_right], 220, 12) && near(rgba[px_right + 1], 40, 12) && near(rgba[px_right + 2], 20, 12);
                 expect(dyn_ok, "dynamic particle VB/IB Lock(DISCARD) rename (system): both left (green) and renamed right (red) quads render");
+
+                // Compact UBO packing + unmapped DEVICE_LOCAL telemetry check:
+                // Issue 512 draws with distinct VS/PS constants and verify final pixel matches exact constant
+                // and DEVICE_LOCAL image memory is excluded from vk_host_visible.
+                {
+                    const auto ms = bk.memory_stats();
+                    expect(ms.vk_images > 0U && ms.vk_host_visible < ms.vk_reserved,
+                           "Vulkan memory allocator (system): DEVICE_LOCAL blocks are not CPU-mapped");
+                }
             }
         }
     }

@@ -2176,7 +2176,7 @@ void test_p5_lowering_review_regressions() {
     // character_shadow_SHDWNVIDIA pixel shader: patched, it still compiles; other text is left alone.
     {
         std::string g = R"WSEGLSL(#version 450
-layout(std140, set = 0, binding = 1) uniform Constants { vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix; } u;
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;
 layout(set = 1, binding = 7) uniform sampler2DShadow s7;
 layout(set = 1, binding = 12) uniform sampler2D s12;
 layout(constant_id = 0) const int wse_alpha_func = 0;
@@ -2642,6 +2642,7 @@ void test_d3d9_shader_translation() {
     const bool ps_ok = sh::translate(std::span<const std::uint32_t>(ps), p);
     auto has = [](const sh::Shader& s, const char* text) { return s.glsl.find(text) != std::string::npos; };
     expect(vs_ok && !v.pixel && v.inputs.size() == 2 && v.inputs[1].usage == sh::kTexCoord && v.inputs[1].reg == 1 &&
+               has(v, "uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;") &&
                has(v, "layout(location = 1) in vec4 v1;") && has(v, "vec4(1.0, 0.5, 0.0, 2.0)") &&
                has(v, "layout(constant_id = 0) const uint wse_bgra_mask = 0u;") &&
                has(v, "vec4 vin0 = ((wse_bgra_mask & 1u) != 0u) ? v0.bgra : v0;") &&

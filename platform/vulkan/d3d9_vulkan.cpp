@@ -63,7 +63,7 @@ constexpr std::uint32_t kDummyVertexBinding = 15U;
 // The packed position stream of a skinned stream 0 (`PositionStreamLayout`), when the draw leaves
 // D3D9 stream 14 unused.
 constexpr std::uint32_t kPosStreamBinding = 14U;
-constexpr VkDeviceSize kInitialUboRingBytes = 8ULL * 1024ULL * 1024ULL;    // 8 MiB, doubles as needed
+constexpr VkDeviceSize kInitialUboRingBytes = 2ULL * 1024ULL * 1024ULL;    // 2 MiB, doubles as needed, shrinks when quiet
 constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // unused by draws since the 2026-11-22 pass
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
 // frame N+1 while the GPU draws frame N. Each slot owns its command buffers, fence and host rings.
@@ -141,12 +141,14 @@ constexpr VkDeviceSize kSharedImageBlockBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr std::size_t kRetiredImagesFlush = 256U;
 
 struct StageUboData {
+    float posfix[4];
     float c[256][4];
     std::int32_t i[16][4];
     std::int32_t b[16][4];
-    float posfix[4];
 };
 static_assert(sizeof(StageUboData) == 4624U, "StageUboData must match d3d9_shader.h std140 block");
+static_assert(offsetof(StageUboData, posfix) == 0U, "posfix must be at offset 0 for compact UBO packing");
+static_assert(offsetof(StageUboData, c) == 16U, "c[0] must follow posfix at offset 16");
 
 // Writes `path` through a temporary file and a rename, so a process killed mid-write leaves the
 // old file whole. An empty `data` writes nothing.
@@ -729,7 +731,12 @@ public:
             return false;
         }
         const VkMemoryPropertyFlags flags = props_.memoryTypes[ti].propertyFlags;
-        const bool host_vis = (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0U;
+        // Only map blocks whose caller asked for HOST_VISIBLE: on unified-memory mobile GPUs,
+        // DEVICE_LOCAL memory types also expose HOST_VISIBLE, and mapping every texture/RT/VB
+        // block wastes hundreds of MiB of CPU virtual mappings and kernel page tables.
+        const bool host_vis =
+            ((req_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0U) &&
+            ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0U);
         const bool coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0U;
         VkDeviceSize align = std::max<VkDeviceSize>(1U, reqs.alignment);
         VkDeviceSize size = reqs.size;
@@ -743,7 +750,8 @@ public:
         if (try_shared) {
             for (std::size_t bi = 0; bi < blocks_.size(); ++bi) {
                 Block& b = blocks_[bi];
-                if (b.memory == VK_NULL_HANDLE || b.dedicated || b.type_index != ti || b.is_image != is_image) {
+                if (b.memory == VK_NULL_HANDLE || b.dedicated || b.type_index != ti || b.is_image != is_image ||
+                    b.host_vis != host_vis) {
                     continue;
                 }
                 if (carve(bi, b, size, align, out)) return true;
@@ -3636,8 +3644,40 @@ struct VulkanD3d9Backend::Impl {
             }
             s.occ_n = 0U;
         }
+        // Shrink grown UBO and dynamic-geometry rings back to their initial sizes after
+        // `kStagingShrinkFrames` quiet frames (the GPU finished this slot's work above, so
+        // `ubo_desc_set` can be updated in place without allocating from `ubo_desc_pool`).
+        if (ubo_ring.cap > kInitialUboRingBytes && ubo_ring.cursor < ubo_ring.cap / 4U) {
+            if (++ubo_ring.quiet >= kStagingShrinkFrames) {
+                RingBuf shrunk{};
+                if (create_host_ring(shrunk, kInitialUboRingBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) {
+                    destroy_ring(ubo_ring);
+                    ubo_ring = shrunk;
+                    update_ubo_desc_set(ubo_desc_set, ubo_ring.buf);
+                } else {
+                    ubo_ring.quiet = 0U;
+                }
+            }
+        } else {
+            ubo_ring.quiet = 0U;
+        }
         ubo_ring.cursor = 0U;
         ubo_ring.flushed = 0U;
+        if (dyn_geom_ring.cap > kInitialDynGeomBytes && dyn_geom_ring.cursor < dyn_geom_ring.cap / 4U) {
+            if (++dyn_geom_ring.quiet >= kStagingShrinkFrames) {
+                RingBuf shrunk{};
+                if (create_host_ring(shrunk, kInitialDynGeomBytes,
+                                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                     &last_error)) {
+                    destroy_ring(dyn_geom_ring);
+                    dyn_geom_ring = shrunk;
+                } else {
+                    dyn_geom_ring.quiet = 0U;
+                }
+            }
+        } else {
+            dyn_geom_ring.quiet = 0U;
+        }
         dyn_geom_ring.cursor = 0U;
         // A staging ring a loading burst grew (doubling up to 64 MiB per slot, 128 MiB in all)
         // was kept for the rest of the run. Once this slot's frames used under a quarter of it
@@ -5179,17 +5219,7 @@ void main() {
         return true;
     }
 
-    bool bind_ubo_desc_set(VkBuffer ubo_buf, VkDescriptorSet& out_set, std::string* err = nullptr) {
-        VkDescriptorSetAllocateInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        ai.descriptorPool = ubo_desc_pool;
-        ai.descriptorSetCount = 1U;
-        ai.pSetLayouts = &dsl_ubo;
-        VkDescriptorSet ds = VK_NULL_HANDLE;
-        if (vk.allocate_desc_sets(h.device, &ai, &ds) != VK_SUCCESS) {
-            set_err(err, "vkAllocateDescriptorSets(ubo) failed");
-            return false;
-        }
+    void update_ubo_desc_set(VkDescriptorSet ds, VkBuffer ubo_buf) {
         VkDescriptorBufferInfo bi{};
         bi.buffer = ubo_buf;
         bi.offset = 0;
@@ -5204,69 +5234,81 @@ void main() {
             w[i].pBufferInfo = &bi;
         }
         vk.update_desc_sets(h.device, 2U, w.data(), 0U, nullptr);
+    }
+
+    bool bind_ubo_desc_set(VkBuffer ubo_buf, VkDescriptorSet& out_set, std::string* err = nullptr) {
+        VkDescriptorSetAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = ubo_desc_pool;
+        ai.descriptorSetCount = 1U;
+        ai.pSetLayouts = &dsl_ubo;
+        VkDescriptorSet ds = VK_NULL_HANDLE;
+        if (vk.allocate_desc_sets(h.device, &ai, &ds) != VK_SUCCESS) {
+            set_err(err, "vkAllocateDescriptorSets(ubo) failed");
+            return false;
+        }
+        update_ubo_desc_set(ds, ubo_buf);
         out_set = ds;
         return true;
     }
 
-    bool alloc_single_ubo(VkDeviceSize& out_off) {
-        if (ubo_ring.cursor + ubo_stride > ubo_ring.cap) {
-            flush_pending_draw();
-            if (ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > ubo_ring.flushed) {
-                alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
-                ubo_ring.flushed = ubo_ring.cursor;
-            }
-            const VkDeviceSize new_cap = std::max(ubo_ring.cap * 2U, align_up(ubo_stride * 2U, 1024ULL * 1024ULL));
-            RingBuf next{};
-            if (!create_host_ring(next, new_cap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) return false;
-            if (ubo_ring.buf != VK_NULL_HANDLE) retired_bufs.push_back({ubo_ring.buf, ubo_ring.mem});
-            ubo_ring = next;
-            if (!bind_ubo_desc_set(ubo_ring.buf, ubo_desc_set, &last_error)) return false;
-            has_last_vs_ubo = false;
-            has_last_ps_ubo = false;
-            last_vs_valid_c = 0U;
-            last_ps_valid_c = 0U;
-            last_vs_valid_i = false;
-            last_vs_valid_b = false;
-            last_ps_valid_i = false;
-            last_ps_valid_b = false;
-            last_vs_const_gen = 0U;
-            last_ps_const_gen = 0U;
-            bound_ubo_offs = {UINT32_MAX, UINT32_MAX};
+    // Compact per-stage UBO slice stride: posfix is at offset 0 followed by c[0..c_regs-1], i, b,
+    // so draws only advance `ubo_ring.cursor` by the live prefix rounded up to `min_ubo_align`.
+    // Every returned dynamic offset still satisfies `off + sizeof(StageUboData) <= ubo_ring.cap`.
+    [[nodiscard]] VkDeviceSize ubo_slice_bytes(std::uint32_t c_regs, bool uses_i, bool uses_b) const noexcept {
+        VkDeviceSize live = offsetof(StageUboData, c) + static_cast<VkDeviceSize>(c_regs) * 16U;
+        if (uses_i) live = std::max<VkDeviceSize>(live, offsetof(StageUboData, i) + sizeof(StageUboData::i));
+        if (uses_b) live = std::max<VkDeviceSize>(live, offsetof(StageUboData, b) + sizeof(StageUboData::b));
+        return std::max<VkDeviceSize>(align_up(live, min_ubo_align), min_ubo_align);
+    }
+
+    bool grow_ubo_ring_locked(VkDeviceSize min_need) {
+        flush_pending_draw();
+        if (ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > ubo_ring.flushed) {
+            alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
+            ubo_ring.flushed = ubo_ring.cursor;
         }
-        out_off = ubo_ring.cursor;
-        ubo_ring.cursor += ubo_stride;
+        const VkDeviceSize new_cap = std::max(ubo_ring.cap * 2U, align_up(min_need * 2U, 1024ULL * 1024ULL));
+        RingBuf next{};
+        if (!create_host_ring(next, new_cap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) return false;
+        if (ubo_ring.buf != VK_NULL_HANDLE) retired_bufs.push_back({ubo_ring.buf, ubo_ring.mem});
+        ubo_ring = next;
+        if (!bind_ubo_desc_set(ubo_ring.buf, ubo_desc_set, &last_error)) return false;
+        has_last_vs_ubo = false;
+        has_last_ps_ubo = false;
+        last_vs_valid_c = 0U;
+        last_ps_valid_c = 0U;
+        last_vs_valid_i = false;
+        last_vs_valid_b = false;
+        last_ps_valid_i = false;
+        last_ps_valid_b = false;
+        last_vs_const_gen = 0U;
+        last_ps_const_gen = 0U;
+        bound_ubo_offs = {UINT32_MAX, UINT32_MAX};
         return true;
     }
 
-    bool alloc_ubo_pair(VkDeviceSize& vs_off, VkDeviceSize& ps_off) {
-        const VkDeviceSize need = ubo_stride * 2U;
-        if (ubo_ring.cursor + need > ubo_ring.cap) {
-            flush_pending_draw();
-            if (ubo_ring.buf != VK_NULL_HANDLE && ubo_ring.cursor > ubo_ring.flushed) {
-                alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
-                ubo_ring.flushed = ubo_ring.cursor;
-            }
-            const VkDeviceSize new_cap = std::max(ubo_ring.cap * 2U, align_up(need, 1024ULL * 1024ULL));
-            RingBuf next{};
-            if (!create_host_ring(next, new_cap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) return false;
-            if (ubo_ring.buf != VK_NULL_HANDLE) retired_bufs.push_back({ubo_ring.buf, ubo_ring.mem});
-            ubo_ring = next;
-            if (!bind_ubo_desc_set(ubo_ring.buf, ubo_desc_set, &last_error)) return false;
-            has_last_vs_ubo = false;
-            has_last_ps_ubo = false;
-            last_vs_valid_c = 0U;
-            last_ps_valid_c = 0U;
-            last_vs_valid_i = false;
-            last_vs_valid_b = false;
-            last_ps_valid_i = false;
-            last_ps_valid_b = false;
-            last_vs_const_gen = 0U;
-            last_ps_const_gen = 0U;
-            bound_ubo_offs = {UINT32_MAX, UINT32_MAX};
+    bool alloc_single_ubo(VkDeviceSize step, VkDeviceSize& out_off) {
+        const VkDeviceSize step_al = std::max<VkDeviceSize>(align_up(step, min_ubo_align), min_ubo_align);
+        const VkDeviceSize tail = std::max<VkDeviceSize>(step_al, sizeof(StageUboData));
+        if (ubo_ring.cursor + tail > ubo_ring.cap) {
+            if (!grow_ubo_ring_locked(tail)) return false;
+        }
+        out_off = ubo_ring.cursor;
+        ubo_ring.cursor += step_al;
+        return true;
+    }
+
+    bool alloc_ubo_pair(VkDeviceSize vs_step, VkDeviceSize ps_step, VkDeviceSize& vs_off, VkDeviceSize& ps_off) {
+        const VkDeviceSize vs_al = std::max<VkDeviceSize>(align_up(vs_step, min_ubo_align), min_ubo_align);
+        const VkDeviceSize ps_al = std::max<VkDeviceSize>(align_up(ps_step, min_ubo_align), min_ubo_align);
+        const VkDeviceSize tail = vs_al + std::max<VkDeviceSize>(ps_al, sizeof(StageUboData));
+        if (ubo_ring.cursor + tail > ubo_ring.cap) {
+            if (!grow_ubo_ring_locked(tail)) return false;
         }
         vs_off = ubo_ring.cursor;
-        ps_off = ubo_ring.cursor + ubo_stride;
-        ubo_ring.cursor += need;
+        ps_off = ubo_ring.cursor + vs_al;
+        ubo_ring.cursor += vs_al + ps_al;
         return true;
     }
 
@@ -5801,10 +5843,10 @@ void main() {
 
         // UBO descriptor pool (allows growth reallocations).
         {
-            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 64U};
+            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 512U};
             VkDescriptorPoolCreateInfo pci{};
             pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-            pci.maxSets = 32U;
+            pci.maxSets = 256U;
             pci.poolSizeCount = 1U;
             pci.pPoolSizes = &ps;
             if (vk.create_desc_pool(h.device, &pci, nullptr, &ubo_desc_pool) != VK_SUCCESS) {
@@ -8076,7 +8118,10 @@ void main() {
                     std::memcmp(last_ps_ubo.posfix, ps_pf, sizeof(ps_pf)) == 0;
             }
         }
-        if ((vs_same != ps_same) && ubo_ring.cursor + ubo_stride > ubo_ring.cap) {
+        const VkDeviceSize vs_step = ubo_slice_bytes(vs_c_regs, vs.info.uses_int_c, vs.info.uses_bool_c);
+        const VkDeviceSize ps_step = ubo_slice_bytes(ps_c_regs, ps.info.uses_int_c, ps.info.uses_bool_c);
+        if ((vs_same != ps_same) &&
+            ubo_ring.cursor + std::max<VkDeviceSize>(vs_same ? ps_step : vs_step, sizeof(StageUboData)) > ubo_ring.cap) {
             // Growing ubo_ring allocates a new buffer and descriptor set; re-upload both stages.
             vs_same = false;
             ps_same = false;
@@ -8084,14 +8129,14 @@ void main() {
 
         VkDeviceSize vs_off = last_vs_off, ps_off = last_ps_off;
         if (!vs_same && !ps_same) {
-            if (!alloc_ubo_pair(vs_off, ps_off)) return false;
+            if (!alloc_ubo_pair(vs_step, ps_step, vs_off, ps_off)) return false;
         } else {
-            if (!vs_same && !alloc_single_ubo(vs_off)) return false;
-            if (!ps_same && !alloc_single_ubo(ps_off)) return false;
+            if (!vs_same && !alloc_single_ubo(vs_step, vs_off)) return false;
+            if (!ps_same && !alloc_single_ubo(ps_step, ps_off)) return false;
         }
         if (!vs_same) {
             auto* dst = static_cast<std::uint8_t*>(ubo_ring.mem.mapped) + vs_off;
-            if (vs_c_regs > 0U) std::memcpy(dst, st.vs_const.c.data(), vs_c_regs * 16U);
+            if (vs_c_regs > 0U) std::memcpy(dst + offsetof(StageUboData, c), st.vs_const.c.data(), vs_c_regs * 16U);
             draw_stats.ubo_bytes_vs += vs_c_regs * 16U;
             if (vs.info.uses_int_c) std::memcpy(dst + offsetof(StageUboData, i), st.vs_const.i.data(), sizeof(last_vs_ubo.i));
             if (vs.info.uses_bool_c) std::memcpy(dst + offsetof(StageUboData, b), st.vs_const.b.data(), sizeof(last_vs_ubo.b));
@@ -8117,7 +8162,7 @@ void main() {
         }
         if (!ps_same) {
             auto* dst = static_cast<std::uint8_t*>(ubo_ring.mem.mapped) + ps_off;
-            if (ps_c_regs > 0U) std::memcpy(dst, st.ps_const.c.data(), ps_c_regs * 16U);
+            if (ps_c_regs > 0U) std::memcpy(dst + offsetof(StageUboData, c), st.ps_const.c.data(), ps_c_regs * 16U);
             if (ps.info.uses_int_c) std::memcpy(dst + offsetof(StageUboData, i), st.ps_const.i.data(), sizeof(last_ps_ubo.i));
             if (ps.info.uses_bool_c) std::memcpy(dst + offsetof(StageUboData, b), st.ps_const.b.data(), sizeof(last_ps_ubo.b));
             std::memcpy(dst + offsetof(StageUboData, posfix), ps_pf, sizeof(ps_pf));
