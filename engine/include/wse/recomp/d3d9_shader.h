@@ -778,8 +778,6 @@ private:
                         if (s_.major < 3) {
                             epilogue += "    if (wse_fog != 0u) oC0.rgb = mix(u.posfix.xzw, oC0.rgb, clamp(wse_vfog.x, 0.0, 1.0));\n";
                         }
-                        // Bit 1 of wse_sat: D3DFMT_A8 render target backed by R8_UNORM (store alpha in R).
-                        epilogue += "    if ((wse_sat & 2u) != 0u) oC0.r = oC0.a;\n";
                     }
                     epilogue += "    out_oC" + std::to_string(n) + " = wse_sat != 0u ? clamp(oC" + std::to_string(n) +
                                 ", 0.0, 1.0) : oC" + std::to_string(n) + ";\n";

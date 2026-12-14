@@ -1101,10 +1101,9 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.src_alpha) << 33) | (static_cast<std::uint64_t>(k.dst_alpha) << 37) |
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
             (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53) |
-            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat & 1U) << 62) |
+            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat) << 62) |
             (static_cast<std::uint64_t>(k.depth_only) << 63);
         hash_mix(h, packed);
-        hash_mix(h, static_cast<std::uint64_t>(k.ps_sat));
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.vs_bool_mask) << 32) | (static_cast<std::uint64_t>(k.ps_bool_mask) << 16) |
@@ -1417,6 +1416,7 @@ struct VulkanD3d9Backend::Impl {
         std::uint16_t shadow_samplers = 0U;  // translated with these samplers as shadow maps
         bool no_shadow = false;  // perf test (perf mode bit 1): shadow-map reads are 1 (lit)
         bool kills = false;      // texkill or a depth write: never in the depth pre-pass
+        bool monochrome_out = false;  // writes equal RGBA channels (e.g. render_character_shadow)
         std::uint16_t sampler_mask = 0U;  // bit i set iff info.samplers[i] != 0
         bool valid = false;
     };
@@ -1486,6 +1486,8 @@ struct VulkanD3d9Backend::Impl {
         bool can_blit_mips = false;  // created with TRANSFER_SRC + blittable format for vkCmdBlitImage mips
         bool mips_dirty = false;     // mip 0 was written since mips 1..(levels-1) were last generated
         bool depth_tex = false;      // D3DUSAGE_DEPTHSTENCIL: a depth image, drawn into, sampled as a shadow map
+        bool force_rgba8 = false;    // A8/L8 RT promoted to RGBA8 after non-monochrome/blended use
+        bool has_r8_draws = false;   // R8_UNORM RT has live draws since last full clear
     };
     // Ids of the depth textures sampled as shadow maps (not INTZ): few, so a draw checks its
     // samplers against them cheaply.
@@ -1505,6 +1507,8 @@ struct VulkanD3d9Backend::Impl {
         MemAlloc mem{};
         VkImageView view = VK_NULL_HANDLE;  // attachment view: the own image, or one level/face of the parent
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;  // own image only (a texture level uses the texture's)
+        bool force_rgba8 = false;
+        bool has_r8_draws = false;
     };
     std::unordered_map<std::uint64_t, SurfaceObj> surfaces;
     // What the current (or next) render pass draws into: `D3d9DrawState::render_target` and
@@ -1512,7 +1516,7 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t active_rt = 0, active_ds = 0;
     // The open render pass's attachment formats and size (pipelines, viewports and clears use them).
     VkFormat rp_color_fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    std::uint8_t rp_saturate = 0U;  // wse_sat flags: bit 0 clamp UNORM-in-SFLOAT, bit 1 A8-in-R8 alpha->R
+    bool rp_saturate = false;  // the active colour target is a UNORM format held in a float image
     VkFormat rp_depth_fmt = VK_FORMAT_UNDEFINED;
     std::uint32_t rp_samples = 1U;
     std::uint32_t rp_width = 0, rp_height = 0;
@@ -1640,7 +1644,7 @@ struct VulkanD3d9Backend::Impl {
         VkFormat color_fmt = VK_FORMAT_UNDEFINED;
         VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
         std::uint8_t alpha_func = 0;
-        std::uint8_t saturate = 0U;
+        bool saturate = false;
         std::uint32_t samples = 1U;
         std::uint16_t vs_bool_mask = 0U, ps_bool_mask = 0U, ps_cmp_spec = 0U;
         std::uint64_t ps_hash = 0U;  // the pixel shader translation (a shadow-map variant has its own)
@@ -6230,14 +6234,18 @@ void main() {
         std::uint32_t width = 0, height = 0, levels = 1, layers = 1;
         VkImageLayout* layout = nullptr;
         std::uint32_t samples = 1U;
-        std::uint8_t saturate = 0U;  // see rp_saturate
+        bool saturate = false;  // see rp_saturate
     };
 
     // D3DFORMAT of a render target or depth-stencil surface -> Vulkan format (`depth` set for depth).
-    VkFormat target_format(std::uint32_t fmt, bool& depth) const {
+    // On Windows D3D9, D3DXCreateTexture silently promotes D3DFMT_A8 (28) / D3DFMT_L8 (50) render
+    // targets to A8R8G8B8 (which is why character_shadow* reads both .r and .a from s12). We keep
+    // them in R8_UNORM + {R,R,R,R} while every clear/draw is strictly monochrome-equivalent to
+    // A8R8G8B8, and promote to R8G8B8A8_UNORM (`force_rgba8`) on any colored/asymmetric/DST_ALPHA use.
+    VkFormat target_format(std::uint32_t fmt, bool& depth, bool force_rgba8 = false) const {
         depth = false;
         switch (fmt) {
-        case 28: case 50: return VK_FORMAT_R8_UNORM;     // D3DFMT_A8, D3DFMT_L8 (mandatory Vulkan 1.0 color target)
+        case 28: case 50: return force_rgba8 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8_UNORM;
         case 111: return VK_FORMAT_R16_SFLOAT;           // D3DFMT_R16F
         case 112: return VK_FORMAT_R16G16_SFLOAT;        // D3DFMT_G16R16F
         case 36: return rgba16_target_fmt;               // D3DFMT_A16B16G16R16 (16-bit UNORM)
@@ -6253,10 +6261,12 @@ void main() {
         }
     }
     // Sampling view swizzle: D3D9 returns 1 for the channels a format lacks (R16F reads (r, 1, 1, 1)).
-    static VkComponentMapping sample_swizzle(std::uint32_t fmt) {
+    // Monochrome-promoted A8/L8 RTs stored in R8_UNORM replicate R across all 4 channels so both .r
+    // and .a match Windows D3D9's A8R8G8B8 promotion; once promoted to RGBA8, identity is used.
+    static VkComponentMapping sample_swizzle(std::uint32_t fmt, VkFormat vk_fmt = VK_FORMAT_UNDEFINED) {
         VkComponentMapping m{VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                              VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
-        if (fmt == 28 || fmt == 50) {
+        if ((fmt == 28 || fmt == 50) && vk_fmt == VK_FORMAT_R8_UNORM) {
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
         }
         if (fmt == 111 || fmt == 114) m.g = m.b = m.a = VK_COMPONENT_SWIZZLE_ONE;
@@ -6397,7 +6407,7 @@ void main() {
 
     bool make_target_texture(TextureObj& t) {
         bool depth = false;
-        const VkFormat fmt = target_format(t.d3d_fmt, depth);
+        const VkFormat fmt = target_format(t.d3d_fmt, depth, t.force_rgba8);
         if (depth) return false;
         destroy_texture_gpu(t);
         bool linear_ok = false;
@@ -6434,7 +6444,7 @@ void main() {
         ivci.image = t.img;
         ivci.viewType = (t.kind == 1) ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
         ivci.format = fmt;
-        ivci.components = sample_swizzle(t.d3d_fmt);
+        ivci.components = sample_swizzle(t.d3d_fmt, fmt);
         ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, t.levels, 0U, layers};
         if (vk.create_image_view(h.device, &ivci, nullptr, &t.view) != VK_SUCCESS) {
             destroy_texture_gpu(t);
@@ -6573,13 +6583,159 @@ void main() {
                saturates(t.d3d_fmt, t.vk_fmt)};
         return true;
     }
-    // Output flags passed via `wse_sat`: bit 0 clamps UNORM-in-SFLOAT targets to [0,1]; bit 1
-    // routes `oC0.a` into `oC0.r` for `D3DFMT_A8` (28) targets stored in `VK_FORMAT_R8_UNORM`.
-    static std::uint8_t saturates(std::uint32_t d3d_fmt, VkFormat vk_fmt) {
-        std::uint8_t f = 0U;
-        if (d3d_fmt == 36U && vk_fmt == VK_FORMAT_R16G16B16A16_SFLOAT) f |= 1U;
-        if (d3d_fmt == 28U && vk_fmt == VK_FORMAT_R8_UNORM) f |= 2U;
-        return f;
+    // D3D9 clamps what is written to a UNORM target; a float image standing in for one does not.
+    static bool saturates(std::uint32_t d3d_fmt, VkFormat vk_fmt) {
+        return d3d_fmt == 36U && vk_fmt == VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
+
+    static bool blend_reads_dst_alpha(std::uint32_t f) noexcept {
+        return f == 7U || f == 8U || f == 11U;  // DESTALPHA, INVDESTALPHA, SRCALPHASAT
+    }
+
+    // True when drawing `st`/`ps` into a 1-channel R8_UNORM stand-in could differ from Windows
+    // D3D9's A8R8G8B8 promotion (colored output, fog, partial write mask, DST_ALPHA, or separate
+    // colour/alpha blend equations).
+    static bool r8_draw_needs_rgba8(const wse::recomp::D3d9DrawState& st, const CompiledShader& ps) noexcept {
+        if (!ps.monochrome_out) return true;
+        if (st.rs[28] != 0U && st.rs[35] == 0U && ps.info.major < 3) return true;
+        const std::uint32_t cm = st.rs[168] & 0xFU;
+        if (cm != 0xFU && cm != 0U) return true;
+        if (st.rs[27] != 0U) {
+            const std::uint32_t sb = st.rs[19], db = st.rs[20], op = st.rs[171];
+            const bool noop = sb == 2U && db == 1U && op == 1U &&
+                              (st.rs[206] == 0U || (st.rs[207] == 2U && st.rs[208] == 1U && st.rs[209] == 1U));
+            if (!noop) {
+                if (blend_reads_dst_alpha(sb) || blend_reads_dst_alpha(db)) return true;
+                if (st.rs[206] != 0U && (st.rs[207] != sb || st.rs[208] != db || st.rs[209] != op)) return true;
+            }
+        }
+        return false;
+    }
+
+    // Promotes an R8_UNORM A8/L8 render target in-place to R8G8B8A8_UNORM (identity swizzle),
+    // expanding any already-drawn monochrome R8 pixels to (v,v,v,v) so nothing is lost.
+    void promote_r8_target_to_rgba8(std::uint64_t rt_id) {
+        if (rt_id == 0U || !gpu_ready) return;
+        const auto sit = surfaces.find(rt_id);
+        if (sit == surfaces.end() || sit->second.depth) return;
+        SurfaceObj& s = sit->second;
+        if (s.parent_tex == 0U) {
+            if (s.vk_fmt != VK_FORMAT_R8_UNORM) return;
+            flush_pending_draw();
+            end_render_pass_locked();
+            flush_frame_if_recording();
+            wait_all_locked();
+            destroy_target_framebuffers();
+            destroy_surface_gpu(s);
+            s.force_rgba8 = true;
+            s.has_r8_draws = false;
+            s.vk_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+            (void)create_surface_image(s);
+            return;
+        }
+        const auto tit = textures.find(s.parent_tex);
+        if (tit == textures.end() || tit->second.vk_fmt != VK_FORMAT_R8_UNORM) return;
+        TextureObj& t = tit->second;
+        flush_pending_draw();
+        end_render_pass_locked();
+        std::vector<std::uint8_t> expanded_rgba;
+        if (t.has_r8_draws && !pending_clear_color && t.img != VK_NULL_HANDLE &&
+            t.layout != VK_IMAGE_LAYOUT_UNDEFINED && t.width > 0U && t.height > 0U) {
+            const std::size_t n_px = static_cast<std::size_t>(t.width) * t.height;
+            if (ensure_readback(n_px, &last_error)) {
+                const VkCommandBuffer cmd = begin_upload_locked(true);
+                if (cmd != VK_NULL_HANDLE) {
+                    VkImageMemoryBarrier bar{};
+                    bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                    bar.oldLayout = t.layout;
+                    bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    bar.image = t.img;
+                    bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
+                    bar.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    bar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                            0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
+                    VkBufferImageCopy reg{};
+                    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
+                    reg.imageExtent = {t.width, t.height, 1U};
+                    vk.cmd_copy_image_to_buffer(cmd, t.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_buf, 1U, &reg);
+                    VkMemoryBarrier hb{};
+                    hb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                    vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                            0U, 1U, &hb, 0U, nullptr, 0U, nullptr);
+                    if (submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, true) && readback_mem.mapped != nullptr) {
+                        alloc.invalidate(readback_mem, 0U, n_px);
+                        const auto* src = static_cast<const std::uint8_t*>(readback_mem.mapped);
+                        expanded_rgba.resize(n_px * 4U);
+                        for (std::size_t i = 0; i < n_px; ++i) {
+                            const std::uint8_t v = src[i];
+                            expanded_rgba[i * 4U + 0U] = v;
+                            expanded_rgba[i * 4U + 1U] = v;
+                            expanded_rgba[i * 4U + 2U] = v;
+                            expanded_rgba[i * 4U + 3U] = v;
+                        }
+                    }
+                }
+            }
+        }
+        flush_frame_if_recording();
+        retire_texture_image_locked(t);
+        t.force_rgba8 = true;
+        t.has_r8_draws = false;
+        (void)make_target_texture(t);
+        if (!expanded_rgba.empty() && t.img != VK_NULL_HANDLE) {
+            VkBuffer sbuf = VK_NULL_HANDLE;
+            VkDeviceSize soff = 0U;
+            if (stage_bytes(expanded_rgba, sbuf, soff)) {
+                const VkCommandBuffer cmd = begin_upload_locked(false);
+                if (cmd != VK_NULL_HANDLE) {
+                    VkImageMemoryBarrier bar{};
+                    bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                    bar.oldLayout = t.layout;
+                    bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    bar.image = t.img;
+                    bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
+                    bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                            0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
+                    VkBufferImageCopy reg{};
+                    reg.bufferOffset = soff;
+                    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
+                    reg.imageExtent = {t.width, t.height, 1U};
+                    vk.cmd_copy_buffer_to_image(cmd, sbuf, t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &reg);
+                    bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                    vk.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                            shader_read_stages | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                            0U, 0U, nullptr, 0U, nullptr, 1U, &bar);
+                    t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
+            }
+        }
+    }
+
+    void mark_r8_target_drawn(std::uint64_t rt_id, bool drawn) {
+        if (rt_id == 0U) return;
+        const auto sit = surfaces.find(rt_id);
+        if (sit == surfaces.end() || sit->second.depth) return;
+        if (sit->second.parent_tex == 0U) {
+            if (sit->second.vk_fmt == VK_FORMAT_R8_UNORM) sit->second.has_r8_draws = drawn;
+            return;
+        }
+        const auto tit = textures.find(sit->second.parent_tex);
+        if (tit != textures.end() && tit->second.vk_fmt == VK_FORMAT_R8_UNORM) {
+            tit->second.has_r8_draws = drawn;
+        }
     }
 
     // Depth target `id` (0 = the automatic depth surface, `kNoDepthStencil` = none).
@@ -7638,6 +7794,15 @@ void main() {
             cs.kills = g.find("0.0) discard;") != std::string::npos ||
                        g.find("(0.0)))) discard;") != std::string::npos ||
                        g.find("gl_FragDepth") != std::string::npos;
+            // True for WSE2's render_character_shadow* (constant (1,1,1,1) output) and equivalent
+            // monochrome broadcast shaders, which are bit-identical in R8_UNORM + {R,R,R,R}.
+            const bool mono_pat =
+                g.find("    oC0.xyzw = ((vec4(1.0, 0.0, 0.0, 0.0)).xxxx).xyzw;\n") != std::string::npos ||
+                g.find("    r0.xyzw = ((vec4(1.0, 0.0, 0.0, 0.0)).xxxx).xyzw;\n    oC0.xyzw = ((r0)).xyzw;\n") !=
+                    std::string::npos;
+            const std::size_t oc_first = g.find("    oC0.");
+            const bool single_oc = oc_first != std::string::npos && g.find("    oC0.", oc_first + 1U) == std::string::npos;
+            cs.monochrome_out = mono_pat && single_oc;
             // Hoist after computing `cs.kills`: early alpha test is gated by `wse_alpha_func != 0`,
             // so opaque draws (`wse_alpha_func == 0`) must not be marked as killing fragments.
             (void)d3d9sh::hoist_alpha_test_before_shadow(cs.info.glsl);
@@ -7854,6 +8019,12 @@ void main() {
             }
             vs_read_sync_pending = false;
         }
+        if (active_rt != 0U) {
+            Target ct_chk{};
+            if (color_target(active_rt, ct_chk) && ct_chk.fmt == VK_FORMAT_R8_UNORM && r8_draw_needs_rgba8(st, ps)) {
+                promote_r8_target_to_rgba8(active_rt);
+            }
+        }
         const bool draw_uses_depth = st.rs[7] != 0U || st.rs[14] != 0U;
         if (render_pass_active && rp_depth_fmt == VK_FORMAT_UNDEFINED && draw_uses_depth) {
             Target ct{}, dt{};
@@ -7864,6 +8035,7 @@ void main() {
             }
         }
         if (!ensure_render_pass_active(draw_uses_depth)) return false;
+        if (active_rt != 0U && rp_color_fmt == VK_FORMAT_R8_UNORM) mark_r8_target_drawn(active_rt, true);
 
         VkPipeline pip = VK_NULL_HANDLE;
         VkPipeline pre_draw_pip = VK_NULL_HANDLE;
@@ -7917,7 +8089,7 @@ void main() {
             pkey.instance_mask = inst_mask;
             pkey.stream_present_mask = present_mask;
             pkey.color_fmt = rp_color_fmt;
-            pkey.ps_sat = rp_saturate;
+            pkey.ps_sat = rp_saturate ? 1U : 0U;
             pkey.depth_fmt = rp_depth_fmt;
             pkey.samples = static_cast<std::uint8_t>(rp_samples);
             pkey.prim_type = static_cast<std::uint8_t>(prim_type);
@@ -9208,12 +9380,15 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
     const bool has_depth = impl_->depth_target(impl_->active_ds, dt) && dt.width >= ct.width &&
                            dt.height >= ct.height && dt.samples == ct.samples;
     const std::uint32_t tw = ct.width, th = ct.height;
-    const float r = (ct.saturate & 2U) != 0U ? static_cast<float>((argb >> 24) & 0xFFU) / 255.0F
-                                             : static_cast<float>((argb >> 16) & 0xFFU) / 255.0F;
+    const float r = static_cast<float>((argb >> 16) & 0xFFU) / 255.0F;
     const float g = static_cast<float>((argb >> 8) & 0xFFU) / 255.0F;
     const float b = static_cast<float>(argb & 0xFFU) / 255.0F;
     const float a = static_cast<float>((argb >> 24) & 0xFFU) / 255.0F;
     const bool clr_c = (flags & 1U) != 0U;
+    if (clr_c && impl_->active_rt != 0U && ct.fmt == VK_FORMAT_R8_UNORM && (r != g || r != b || r != a)) {
+        impl_->promote_r8_target_to_rgba8(impl_->active_rt);
+        (void)impl_->color_target(impl_->active_rt, ct);
+    }
     const bool clr_d = (flags & 2U) != 0U && has_depth;
     const bool clr_s = (flags & 4U) != 0U && has_depth && has_stencil_aspect(dt.fmt);
 
@@ -9227,6 +9402,9 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
         if (clr_c) {
             impl_->clear_color_val = {r, g, b, a};
             impl_->pending_clear_color = true;
+            if (impl_->active_rt != 0U && ct.fmt == VK_FORMAT_R8_UNORM) {
+                impl_->mark_r8_target_drawn(impl_->active_rt, r != 0.0F);
+            }
         }
         if (clr_d || clr_s) {
             const bool held_same_ds = impl_->held_bb_clear.depth && impl_->held_bb_clear.ds == impl_->active_ds;
