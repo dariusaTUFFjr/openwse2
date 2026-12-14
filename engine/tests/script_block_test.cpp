@@ -268,13 +268,15 @@ struct Gen {
             out.push_back({3, {}});
         } else if (c < 60 && depth < 4 && loops < 2) {
             ++loops;
-            const int kind = r.below(10);
+            const int kind = r.below(12);
             if (kind < 4) {
                 out.push_back({6, {lvalue(), bound(), bound()}});
             } else if (kind < 6) {
                 out.push_back({7, {lvalue(), bound(), bound()}});
             } else if (kind < 9) {
                 out.push_back({11, {r.chance(90) ? (kLocal | static_cast<std::uint64_t>(r.below(8))) : (kReg | 3U)}});
+            } else if (kind < 11) {
+                out.push_back({12, {r.chance(90) ? (kLocal | static_cast<std::uint64_t>(r.below(8))) : (kReg | 4U)}});
             } else {
                 out.push_back({17, r.chance(50) ? std::vector<std::uint64_t>{kLocal | 5U}
                                                 : std::vector<std::uint64_t>{kLocal | 5U, static_cast<std::uint64_t>(r.below(3))}});
@@ -342,6 +344,9 @@ struct World {
     std::vector<std::int64_t> globals;
     std::vector<std::uint8_t> call_stack;
     std::vector<std::uint8_t> game;
+    std::vector<std::uint8_t> mission;
+    std::vector<std::uint8_t> agents;
+    std::vector<std::uint64_t> agent_chunks;
     std::vector<std::uint8_t> parties;
     std::vector<std::uint64_t> party_chunks;
     std::vector<std::uint8_t> players;
@@ -389,6 +394,18 @@ struct World {
         put<std::int32_t>(hv + 0x138F0, max_id + 1);
         players.assign(8U * 0x408U, 0);
         for (int k : {1, 2, 4}) put<std::int32_t>(va_of(players.data()) + static_cast<std::uint64_t>(k) * 0x408U, 2);
+        // Mission agents: 20 slots spanning 2 chunks of 16, with inactive holes (tests try_for_agents).
+        mission.assign(0x100, 0);
+        agents.assign(32U * static_cast<std::size_t>(g_L.agent_size), 0);
+        agent_chunks = {va_of(agents.data()), va_of(agents.data()) + 16U * static_cast<std::size_t>(g_L.agent_size)};
+        const std::uint64_t m = va_of(mission.data());
+        put<std::uint64_t>(g_L.mission, m);
+        put<std::int32_t>(m + 8, 20);
+        put<std::int32_t>(m + 0xC, 20);
+        put<std::uint64_t>(m + 0x28, va_of(agent_chunks.data()));
+        for (int k : {0, 2, 5, 15, 16, 19}) {
+            put<std::int32_t>(va_of(agents.data()) + static_cast<std::uint64_t>(k) * g_L.agent_size + 8, 1);
+        }
     }
 };
 
@@ -437,6 +454,7 @@ void run_build(const std::string& exe_path) {
             if (n == "?g_skipStatement@@3HA") return ref.skip_statement;
             if (n == "?g_scriptError@@3_NA") return ref.script_error;
             if (n == "?g_game@@3PEAVmbGame@@EA") return ref.game;
+            if (n == "?g_mission@@3PEAVmbMission@@EA") return ref.mission;
             if (n == "?g_curCallStack@@3PEAVmbCallStack@@EA") return ref.cur_call_stack;
             if (n == "?bShowSimulationStats@General@rglConfig@@2_NA") return ref.show_sim_stats;
             if (n == "?g_simulationStats@@3VmbSimulationStats@@A") return ref.sim_stats;
@@ -691,6 +709,7 @@ void run_build(const std::string& exe_path) {
             ++orig_calls;
             win64_return(*s, 1);
         };
+        put<std::uint8_t>(g_L.profiling, 0);
         put<std::int32_t>(g_L.pool_index(), World::kPool);
         put<std::uint64_t>(g_L.cur_call_stack, 0);
         CpuState st{};
