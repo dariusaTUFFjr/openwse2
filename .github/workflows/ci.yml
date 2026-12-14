@@ -296,7 +296,7 @@ jobs:
           )
           echo "Gradle props: ${extra_props[*]}"
 
-          gradle -p android assembleDebug --no-daemon "${extra_props[@]}"
+          gradle -p android assembleDebug assembleRelease --no-daemon "${extra_props[@]}"
 
       - name: Check debug APK contents
         run: |
@@ -325,6 +325,14 @@ jobs:
         with:
           name: wse2-android-selftest-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      # The APK players get (GitHub releases): not debuggable, R8-optimized, same signing key.
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: wse2-android-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
       # The APK's libraries are stripped, so a simpleperf profile on the phone shows bare offsets.

@@ -529,7 +529,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val notes = StringBuilder()
             if (tree != null) {
                 notes.append("game log: ").append(GameLog.copyToFolder(app, tree)).append('\n')
-                if (recordPgo) {
+                // The speed profile whenever there is one (a release build cannot be read with
+                // run-as, and cache rebuilds use it).
+                if (recordPgo || UserStorage.pgoProfileFile(app.filesDir).isFile) {
                     notes.append("speed profile: ").append(
                         GameLog.copyProfileToFolder(app, tree)
                     ).append('\n')
@@ -540,6 +542,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     reportFile.appendText(notes.toString())
                 } catch (_: Throwable) {
                 }
+            }
+            // The run's report next to the game log: a release build cannot be read with run-as,
+            // and a player can send it from a file manager.
+            if (tree != null) {
+                GameLog.copyFileToFolder(app, tree, reportFile, GameLog.REPORT_NAME, "no report")
             }
             val text = try {
                 reportFile.takeIf { it.isFile }?.readText() ?: ""

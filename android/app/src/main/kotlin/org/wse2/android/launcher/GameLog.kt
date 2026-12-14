@@ -16,6 +16,7 @@ import java.io.File
 object GameLog {
     const val NAME = "rgl_log.txt"
     const val PROFILE_NAME = "wse_pgo.txt"
+    const val REPORT_NAME = "wse2_report.txt"
 
     fun file(filesDir: File): File = File(UserStorage.userDir(filesDir), "install/$NAME")
 

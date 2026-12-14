@@ -235,8 +235,13 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
+        // What players get (GitHub releases): not debuggable, so Android fully compiles the app and
+        // uses Compose's speed profiles. Signed with the same key as the debug builds, so it
+        // installs over them and keeps the app's data.
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
