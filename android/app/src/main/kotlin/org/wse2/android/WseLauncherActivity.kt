@@ -226,6 +226,7 @@ class WseLauncherActivity : ComponentActivity() {
         viewModel.refreshLocalizedStrings()
         if (savedInstanceState == null) showR4ReportIfAsked(intent)
         if (savedInstanceState == null) askAllFilesAccessOnceForPickedFolder()
+        preferFastestDisplayMode()
         // A run the system ended with the whole app goes on by itself.
         R4StartupRunner.get(application).resumeIfInterrupted()
 
@@ -424,6 +425,24 @@ class WseLauncherActivity : ComponentActivity() {
             type = "image/*"
         }
         pickButtonIconLauncher.launch(intent)
+    }
+
+    // The launcher asks for the screen's fastest mode at its current size (120 Hz on the reference
+    // phone, which otherwise ran the launcher at 60 Hz): every scroll and transition gets twice
+    // the frames. The game sets its own rate.
+    @Suppress("DEPRECATION")
+    private fun preferFastestDisplayMode() {
+        val d: Display = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay)
+            ?: return
+        val cur = d.mode
+        val best = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        val attrs = window.attributes
+        if (attrs.preferredDisplayModeId != best.modeId) {
+            attrs.preferredDisplayModeId = best.modeId
+            window.attributes = attrs
+        }
     }
 
     // Highest refresh rate among the display's modes (60 when unknown).

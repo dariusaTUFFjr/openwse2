@@ -183,8 +183,8 @@ android {
         applicationId = "org.wse2.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.1.5"
+        versionCode = 7
+        versionName = "0.1.6"
         buildConfigField("String", "GIT_COMMIT", "\"$appGitCommit\"")
 
         ndk {
@@ -229,7 +229,10 @@ android {
 
     buildTypes {
         debug {
-            isMinifyEnabled = false
+            // Still debuggable (run-as reads the game's reports), but R8-optimized: see
+            // proguard-rules.pro.
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
