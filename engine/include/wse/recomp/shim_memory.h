@@ -38,6 +38,7 @@ extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void* address, std
 extern "C" __declspec(dllimport) int __stdcall VirtualFree(void* address, std::size_t size, unsigned long type);
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 namespace wse::recomp::shim {
@@ -88,14 +89,44 @@ inline void host_release(void* p, std::size_t n) noexcept {
     (void)munmap(p, n);
 #endif
 }
-// Returns decommitted anonymous pages to the OS so they leave RssAnon/VmSwap instead of being
-// dirtied by memset(0); Linux/Android guarantees zero-filled pages on subsequent reads.
+// Returns whole host pages inside `[p, p + n)` to the OS via MADV_DONTNEED and zeroes any
+// unaligned head/tail with memset. Crucial on 16 KiB-page Android devices where Windows 4 KiB
+// VirtualFree(MEM_DECOMMIT) ranges can share a host page with live committed neighbors.
+inline void host_decommit_pages(void* p, std::size_t n, std::size_t page_size) noexcept {
+    if (n == 0) return;
+#if !defined(_WIN32)
+    if (page_size >= 4096U && (page_size & (page_size - 1U)) == 0U) {
+        const auto start = reinterpret_cast<std::uintptr_t>(p);
+        const auto end = start + n;
+        const std::uintptr_t mask = static_cast<std::uintptr_t>(page_size - 1U);
+        const std::uintptr_t aligned_start = (start + mask) & ~mask;
+        const std::uintptr_t aligned_end = end & ~mask;
+        if (aligned_start >= start && aligned_start < aligned_end) {
+            if (aligned_start > start) std::memset(p, 0, aligned_start - start);
+            const std::size_t mid = aligned_end - aligned_start;
+            if (::madvise(reinterpret_cast<void*>(aligned_start), mid, MADV_DONTNEED) != 0) {
+                std::memset(reinterpret_cast<void*>(aligned_start), 0, mid);
+            }
+            if (end > aligned_end) std::memset(reinterpret_cast<void*>(aligned_end), 0, end - aligned_end);
+            return;
+        }
+    }
+#else
+    (void)page_size;
+#endif
+    std::memset(p, 0, n);
+}
 inline void host_decommit(void* p, std::size_t n) noexcept {
     if (n == 0) return;
 #if !defined(_WIN32)
-    if (::madvise(p, n, MADV_DONTNEED) == 0) return;
-#endif
+    static const std::size_t kHostPage = []() noexcept -> std::size_t {
+        const long ps = ::sysconf(_SC_PAGESIZE);
+        return ps >= 4096L ? static_cast<std::size_t>(ps) : 4096U;
+    }();
+    host_decommit_pages(p, n, kHostPage);
+#else
     std::memset(p, 0, n);
+#endif
 }
 }  // namespace mem_detail
 

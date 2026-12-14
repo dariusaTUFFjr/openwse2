@@ -5615,6 +5615,33 @@ void test_r4_shim_edge_cases() {
         expect(va_bad && res_ok && reres_fail && vp_res && commit_ok && vp_null && vp_ok && vf_decommit_nonbase0 &&
                    vf_decommit_p1 && vf_errs && commit_free,
                "edge(memory): VirtualAlloc alignment, reserve/commit per page, VirtualProtect, VirtualFree, VirtualQuery");
+        // Page-aligned madvise safety on 16 KiB host pages: decommitting 4 KiB-aligned sub-ranges
+        // must zero [start, end) without touching live neighbor bytes in the same 16 KiB page.
+        {
+            void* raw = sh::mem_detail::host_reserve(65536);
+            auto* b = static_cast<std::uint8_t*>(raw);
+            bool p16_ok = (raw != nullptr);
+            if (p16_ok) {
+                auto all_eq = [](const std::uint8_t* ptr, std::size_t len, std::uint8_t v) {
+                    for (std::size_t i = 0; i < len; ++i) {
+                        if (ptr[i] != v) return false;
+                    }
+                    return true;
+                };
+                // Case A: sub-page 4 KiB range inside a single 16 KiB page.
+                std::memset(b, 0xA5, 65536);
+                sh::mem_detail::host_decommit_pages(b + 4096, 4096, 16384);
+                p16_ok = p16_ok && all_eq(b, 4096, 0xA5) && all_eq(b + 4096, 4096, 0) &&
+                         all_eq(b + 8192, 65536 - 8192, 0xA5);
+                // Case B: unaligned head [4096,16384) + whole 16 KiB middle [16384,32768) + unaligned tail [32768,40960).
+                std::memset(b, 0x5A, 65536);
+                sh::mem_detail::host_decommit_pages(b + 4096, 36864, 16384);
+                p16_ok = p16_ok && all_eq(b, 4096, 0x5A) && all_eq(b + 4096, 36864, 0) &&
+                         all_eq(b + 40960, 65536 - 40960, 0x5A);
+                sh::mem_detail::host_release(raw, 65536);
+            }
+            expect(p16_ok, "edge(memory): host_decommit_pages preserves live neighbors on 16 KiB pages");
+        }
     }
 
     // 5. Files: sharing violations, >4 GiB sizes & seeks, .. and trailing separator, LastError.
