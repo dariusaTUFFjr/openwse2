@@ -88,6 +88,15 @@ inline void host_release(void* p, std::size_t n) noexcept {
     (void)munmap(p, n);
 #endif
 }
+// Returns decommitted anonymous pages to the OS so they leave RssAnon/VmSwap instead of being
+// dirtied by memset(0); Linux/Android guarantees zero-filled pages on subsequent reads.
+inline void host_decommit(void* p, std::size_t n) noexcept {
+    if (n == 0) return;
+#if !defined(_WIN32)
+    if (::madvise(p, n, MADV_DONTNEED) == 0) return;
+#endif
+    std::memset(p, 0, n);
+}
 }  // namespace mem_detail
 
 class Memory {
@@ -477,7 +486,7 @@ private:
                 win64_return(s, 0);
                 return;
             }
-            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(va)), 0, it->second.size);
+            mem_detail::host_decommit(reinterpret_cast<void*>(static_cast<std::uintptr_t>(va)), it->second.size);
             std::fill(it->second.page_state.begin(), it->second.page_state.end(), kMemReserve);
             std::fill(it->second.page_protect.begin(), it->second.page_protect.end(), 0);
             win64_return(s, 1);
@@ -496,7 +505,7 @@ private:
             win64_return(s, 0);
             return;
         }
-        std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(start)), 0, static_cast<std::size_t>(end - start));
+        mem_detail::host_decommit(reinterpret_cast<void*>(static_cast<std::uintptr_t>(start)), static_cast<std::size_t>(end - start));
         const std::size_t p0 = static_cast<std::size_t>((start - r->first) >> 12);
         const std::size_t p1 = static_cast<std::size_t>((end - r->first) >> 12);
         for (std::size_t p = p0; p < p1; ++p) {

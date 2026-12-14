@@ -7675,11 +7675,11 @@ void main() {
         } else {
             cs.valid = true;
         }
-        // Release raw bytecode once compiled to save RAM on mobile. A pixel shader keeps it: a
-        // shadow map bound to one of its samplers needs another translation (`shadow_variant`).
-        if (!cs.is_pixel) {
-            cs.bytecode.clear();
-            cs.bytecode.shrink_to_fit();
+        // Release translated GLSL text and unneeded bytecode once compiled to save host RAM.
+        // Only base pixel shaders (shadow_samplers == 0 && !no_shadow) keep bytecode for `shadow_variant`.
+        std::string().swap(cs.info.glsl);
+        if (!cs.is_pixel || cs.shadow_samplers != 0U || cs.no_shadow) {
+            std::vector<std::uint8_t>().swap(cs.bytecode);
         }
         return cs.valid;
     }

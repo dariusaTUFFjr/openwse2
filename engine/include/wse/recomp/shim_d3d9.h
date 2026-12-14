@@ -1494,7 +1494,16 @@ private:
             b.insert(st->draw.render_target);
             b.insert(st->draw.depth_stencil);
             ops(st->open_sb);
-            for (const auto& [sb, v] : st->state_blocks) { (void)sb; ops(v); }
+            // Drop released state blocks (refs == 0) so they do not permanently pin textures/buffers.
+            for (auto it = st->state_blocks.begin(); it != st->state_blocks.end();) {
+                const Obj* sbo = obj(it->first);
+                if (sbo == nullptr || sbo->refs == 0) {
+                    it = st->state_blocks.erase(it);
+                } else {
+                    ops(it->second);
+                    ++it;
+                }
+            }
         }
         const std::lock_guard<std::mutex> lock(m_);
         for (const auto& [addr, o] : objs_) {

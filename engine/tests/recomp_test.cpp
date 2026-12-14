@@ -6569,7 +6569,8 @@ void test_d3d9_backend_and_preshader() {
             h = 2;
             return true;
         }
-        void destroy_texture(std::uint64_t) override {}
+        std::vector<std::uint64_t> destroyed_textures;
+        void destroy_texture(std::uint64_t id) override { destroyed_textures.push_back(id); }
         std::map<std::uint64_t, std::uint32_t> surface_samples;
         void create_surface(std::uint64_t id, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t,
                             std::uint32_t samples) override {
@@ -7157,6 +7158,25 @@ void test_d3d9_backend_and_preshader() {
                    replay_mock.decls == 1 && replay_mock.shaders == 1 && replay_mock.clears == 1 &&
                    replay_mock.draws == 1 && replay_mock.last_draw.rs[27] == 1 && cb_frame == 1,
                "D3d9CaptureReplayer: reproduces live shim stateblock, delta buffer, draw, and frame readback");
+
+        // Released state blocks must not permanently pin textures/buffers they captured.
+        std::uint64_t pinned_tex = 0, tex_sb = 0;
+        (void)com(s, dev, comi::kIDirect3DDevice9, "CreateTexture", {16, 16, 1, 0, 21, 1, va(&pinned_tex), 0});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "BeginStateBlock", {});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "SetTexture", {0, pinned_tex});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "EndStateBlock", {va(&tex_sb)});
+        (void)com(s, pinned_tex, comi::kIDirect3DTexture9, "Release", {});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "Present", {0, 0, 0, 0});
+        const bool stayed_pinned =
+            std::find(live_mock.destroyed_textures.begin(), live_mock.destroyed_textures.end(), pinned_tex) ==
+            live_mock.destroyed_textures.end();
+        (void)com(s, tex_sb, comi::kIDirect3DStateBlock9, "Release", {});
+        (void)com(s, dev, comi::kIDirect3DDevice9, "Present", {0, 0, 0, 0});
+        const bool swept_after_sb_release =
+            std::find(live_mock.destroyed_textures.begin(), live_mock.destroyed_textures.end(), pinned_tex) !=
+            live_mock.destroyed_textures.end();
+        expect(pinned_tex != 0 && tex_sb != 0 && stayed_pinned && swept_after_sb_release,
+               "shim::D3d9: released state block unpins captured textures for sweep_released()");
 
         // Released objects are freed at the next Present, but not while the device has them bound.
         std::uint64_t tex = 0, lvl = 0;
