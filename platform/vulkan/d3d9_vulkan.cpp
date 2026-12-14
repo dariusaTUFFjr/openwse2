@@ -1101,9 +1101,10 @@ struct PipelineKeyHash {
             (static_cast<std::uint64_t>(k.src_alpha) << 33) | (static_cast<std::uint64_t>(k.dst_alpha) << 37) |
             (static_cast<std::uint64_t>(k.op_alpha) << 41) | (static_cast<std::uint64_t>(k.color_mask) << 45) |
             (static_cast<std::uint64_t>(k.alpha_func) << 49) | (static_cast<std::uint64_t>(k.samples) << 53) |
-            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat) << 62) |
+            (static_cast<std::uint64_t>(k.ps_fog) << 61) | (static_cast<std::uint64_t>(k.ps_sat & 1U) << 62) |
             (static_cast<std::uint64_t>(k.depth_only) << 63);
         hash_mix(h, packed);
+        hash_mix(h, static_cast<std::uint64_t>(k.ps_sat));
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.vs_bool_mask) << 32) | (static_cast<std::uint64_t>(k.ps_bool_mask) << 16) |
@@ -1511,7 +1512,7 @@ struct VulkanD3d9Backend::Impl {
     std::uint64_t active_rt = 0, active_ds = 0;
     // The open render pass's attachment formats and size (pipelines, viewports and clears use them).
     VkFormat rp_color_fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    bool rp_saturate = false;  // the active colour target is a UNORM format held in a float image
+    std::uint8_t rp_saturate = 0U;  // wse_sat flags: bit 0 clamp UNORM-in-SFLOAT, bit 1 A8-in-R8 alpha->R
     VkFormat rp_depth_fmt = VK_FORMAT_UNDEFINED;
     std::uint32_t rp_samples = 1U;
     std::uint32_t rp_width = 0, rp_height = 0;
@@ -1639,7 +1640,7 @@ struct VulkanD3d9Backend::Impl {
         VkFormat color_fmt = VK_FORMAT_UNDEFINED;
         VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
         std::uint8_t alpha_func = 0;
-        bool saturate = false;
+        std::uint8_t saturate = 0U;
         std::uint32_t samples = 1U;
         std::uint16_t vs_bool_mask = 0U, ps_bool_mask = 0U, ps_cmp_spec = 0U;
         std::uint64_t ps_hash = 0U;  // the pixel shader translation (a shadow-map variant has its own)
@@ -6229,13 +6230,14 @@ void main() {
         std::uint32_t width = 0, height = 0, levels = 1, layers = 1;
         VkImageLayout* layout = nullptr;
         std::uint32_t samples = 1U;
-        bool saturate = false;  // see rp_saturate
+        std::uint8_t saturate = 0U;  // see rp_saturate
     };
 
     // D3DFORMAT of a render target or depth-stencil surface -> Vulkan format (`depth` set for depth).
     VkFormat target_format(std::uint32_t fmt, bool& depth) const {
         depth = false;
         switch (fmt) {
+        case 28: case 50: return VK_FORMAT_R8_UNORM;     // D3DFMT_A8, D3DFMT_L8 (mandatory Vulkan 1.0 color target)
         case 111: return VK_FORMAT_R16_SFLOAT;           // D3DFMT_R16F
         case 112: return VK_FORMAT_R16G16_SFLOAT;        // D3DFMT_G16R16F
         case 36: return rgba16_target_fmt;               // D3DFMT_A16B16G16R16 (16-bit UNORM)
@@ -6254,6 +6256,9 @@ void main() {
     static VkComponentMapping sample_swizzle(std::uint32_t fmt) {
         VkComponentMapping m{VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                              VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+        if (fmt == 28 || fmt == 50) {
+            return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
+        }
         if (fmt == 111 || fmt == 114) m.g = m.b = m.a = VK_COMPONENT_SWIZZLE_ONE;
         if (fmt == 112 || fmt == 115) m.b = m.a = VK_COMPONENT_SWIZZLE_ONE;
         if (fmt == 22) m.a = VK_COMPONENT_SWIZZLE_ONE;  // X8R8G8B8
@@ -6568,9 +6573,13 @@ void main() {
                saturates(t.d3d_fmt, t.vk_fmt)};
         return true;
     }
-    // D3D9 clamps what is written to a UNORM target; a float image standing in for one does not.
-    static bool saturates(std::uint32_t d3d_fmt, VkFormat vk_fmt) {
-        return d3d_fmt == 36U && vk_fmt == VK_FORMAT_R16G16B16A16_SFLOAT;
+    // Output flags passed via `wse_sat`: bit 0 clamps UNORM-in-SFLOAT targets to [0,1]; bit 1
+    // routes `oC0.a` into `oC0.r` for `D3DFMT_A8` (28) targets stored in `VK_FORMAT_R8_UNORM`.
+    static std::uint8_t saturates(std::uint32_t d3d_fmt, VkFormat vk_fmt) {
+        std::uint8_t f = 0U;
+        if (d3d_fmt == 36U && vk_fmt == VK_FORMAT_R16G16B16A16_SFLOAT) f |= 1U;
+        if (d3d_fmt == 28U && vk_fmt == VK_FORMAT_R8_UNORM) f |= 2U;
+        return f;
     }
 
     // Depth target `id` (0 = the automatic depth surface, `kNoDepthStencil` = none).
@@ -7905,7 +7914,7 @@ void main() {
             pkey.instance_mask = inst_mask;
             pkey.stream_present_mask = present_mask;
             pkey.color_fmt = rp_color_fmt;
-            pkey.ps_sat = rp_saturate ? 1U : 0U;
+            pkey.ps_sat = rp_saturate;
             pkey.depth_fmt = rp_depth_fmt;
             pkey.samples = static_cast<std::uint8_t>(rp_samples);
             pkey.prim_type = static_cast<std::uint8_t>(prim_type);
@@ -9196,7 +9205,8 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
     const bool has_depth = impl_->depth_target(impl_->active_ds, dt) && dt.width >= ct.width &&
                            dt.height >= ct.height && dt.samples == ct.samples;
     const std::uint32_t tw = ct.width, th = ct.height;
-    const float r = static_cast<float>((argb >> 16) & 0xFFU) / 255.0F;
+    const float r = (ct.saturate & 2U) != 0U ? static_cast<float>((argb >> 24) & 0xFFU) / 255.0F
+                                             : static_cast<float>((argb >> 16) & 0xFFU) / 255.0F;
     const float g = static_cast<float>((argb >> 8) & 0xFFU) / 255.0F;
     const float b = static_cast<float>(argb & 0xFFU) / 255.0F;
     const float a = static_cast<float>((argb >> 24) & 0xFFU) / 255.0F;

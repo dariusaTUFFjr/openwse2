@@ -4568,6 +4568,62 @@ void test_r5a_vulkan_d3d9_backend() {
                 const bool upgrade_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
                                         near(rgba[mid], 0, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 40, 12);
                 expect(upgrade_ok, "mid-pass depthless-to-depth upgrade (system): near green occludes far red after reopening with depth");
+
+                // 8. Native R8_UNORM + {R,R,R,R} view swizzle for D3DFMT_A8 (28) and D3DFMT_L8 (50) RTs:
+                //    (a) D3DFMT_A8 RT cleared to 0x80000000 (R=0, A=128) samples as (128,128,128,128).
+                //    (b) D3DFMT_A8 RT drawn with an alpha-only texture (R=0,G=0,B=0,A=220) stores 220 via wse_sat bit 1.
+                //    (c) D3DFMT_L8 RT drawn with red texture (R=220,G=40,B=20,A=255) stores R=220 and swizzles to grey 220.
+                const std::uint64_t img_before_r8 = bk.memory_stats().vk_images;
+                bk.create_texture(106, 0, 256, 256, 1, 1, 28, 1U);  // D3DFMT_A8
+                bk.create_surface(107, 256, 256, 28, 1U, 106, 0, 0);
+                const std::uint64_t a8_img_bytes = bk.memory_stats().vk_images - img_before_r8;
+                bk.create_texture(108, 0, 64, 64, 1, 1, 50, 1U);    // D3DFMT_L8
+                bk.create_surface(109, 64, 64, 50, 1U, 108, 0, 0);
+
+                // Alpha-only source texture (R=0, G=0, B=0, A=220).
+                bk.create_texture(110, 0, 4, 4, 1, 1, 21, 0U);
+                std::vector<std::uint8_t> alpha_only(4U * 4U * 4U, 0U);
+                for (std::size_t i = 0; i < 16U; ++i) alpha_only[i * 4U + 3U] = 220U;
+                bk.upload_texture_level(110, 0, 0, alpha_only, 4U * 4U);
+
+                D3d9DrawState a8_st = st;
+                a8_st.render_target = 107;
+                a8_st.viewport = {0, 0, 256, 256, 0.0F, 1.0F};
+                a8_st.rs[7] = 0U;
+                a8_st.rs[14] = 0U;
+                bk.clear(a8_st, 1, 0x80000000U, 1.0F, 0, {});  // R=0, A=128
+                D3d9DrawState sample_st = st;
+                sample_st.textures[0] = 106;
+                bk.clear(sample_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sample_st, 4, 0, 0, 4, 0, 2);
+                const bool a8_clr_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                       near(rgba[mid], 128, 12) && near(rgba[mid + 1], 128, 12) && near(rgba[mid + 2], 128, 12);
+
+                a8_st.textures[0] = 110;  // R=0, G=0, B=0, A=220
+                bk.clear(a8_st, 1, 0x00000000U, 1.0F, 0, {});
+                bk.draw_indexed(a8_st, 4, 0, 0, 4, 0, 2);
+                sample_st.textures[0] = 106;
+                bk.clear(sample_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sample_st, 4, 0, 0, 4, 0, 2);
+                const bool a8_draw_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                        near(rgba[mid], 220, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 220, 12);
+
+                D3d9DrawState l8_st = st;
+                l8_st.render_target = 109;
+                l8_st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                l8_st.rs[7] = 0U;
+                l8_st.rs[14] = 0U;
+                l8_st.textures[0] = 14;  // red (R=220, G=40, B=20, A=255)
+                bk.clear(l8_st, 1, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(l8_st, 4, 0, 0, 4, 0, 2);
+                sample_st.textures[0] = 108;
+                bk.clear(sample_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sample_st, 4, 0, 0, 4, 0, 2);
+                const bool l8_draw_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                        near(rgba[mid], 220, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 220, 12);
+                // 256x256 R8_UNORM is 64 KiB (+ alignment/tiling), strictly < 256 KiB of RGBA8_UNORM.
+                expect(a8_img_bytes > 0U && a8_img_bytes < 256U * 256U * 4U && a8_clr_ok && a8_draw_ok && l8_draw_ok,
+                       "R8_UNORM + {R,R,R,R} for D3DFMT_A8/L8 RTs (system): <4x VRAM, A8 alpha clear/draw and L8 luminance draw match");
             }
         }
     }
