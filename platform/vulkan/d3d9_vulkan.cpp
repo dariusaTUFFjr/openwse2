@@ -7638,6 +7638,9 @@ void main() {
             cs.kills = g.find("0.0) discard;") != std::string::npos ||
                        g.find("(0.0)))) discard;") != std::string::npos ||
                        g.find("gl_FragDepth") != std::string::npos;
+            // Hoist after computing `cs.kills`: early alpha test is gated by `wse_alpha_func != 0`,
+            // so opaque draws (`wse_alpha_func == 0`) must not be marked as killing fragments.
+            (void)d3d9sh::hoist_alpha_test_before_shadow(cs.info.glsl);
         }
         if (!config.shader_dump_dir.empty()) dump_shader(cs);
         cs.sampler_mask = 0U;

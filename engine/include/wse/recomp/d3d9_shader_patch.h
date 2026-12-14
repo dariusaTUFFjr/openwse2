@@ -78,4 +78,197 @@ inline bool skip_empty_character_shadow(std::string& g) {
     return true;
 }
 
+namespace alpha_detail {
+
+// True when `slice` contains any line assigning to register `reg` with component `ch` in its write mask.
+inline bool writes_reg_comp(std::string_view slice, std::string_view reg, char ch) {
+    std::size_t pos = 0;
+    while (pos < slice.size()) {
+        std::size_t end = slice.find('\n', pos);
+        if (end == std::string_view::npos) end = slice.size();
+        std::string_view line = slice.substr(pos, end - pos);
+        std::size_t i = 0;
+        while (i < line.size() && line[i] == ' ') ++i;
+        if (line.size() - i > reg.size() + 2U && line.compare(i, reg.size(), reg) == 0 && line[i + reg.size()] == '.') {
+            std::size_t m = i + reg.size() + 1U;
+            bool has_ch = false;
+            while (m < line.size() && (line[m] == 'x' || line[m] == 'y' || line[m] == 'z' || line[m] == 'w')) {
+                if (line[m] == ch) has_ch = true;
+                ++m;
+            }
+            if (has_ch && m + 2U <= line.size() && line[m] == ' ' && line[m + 1U] == '=') return true;
+        }
+        pos = end + 1U;
+    }
+    return false;
+}
+
+// Finds the sole line writing `oC0.<mask containing w> = ...;`. Empty if 0 or >1 such lines exist.
+inline std::size_t find_unique_oc0_w_write(std::string_view g, std::string_view& out_line) {
+    std::size_t found_pos = std::string_view::npos;
+    std::size_t pos = 0;
+    while (pos < g.size()) {
+        std::size_t end = g.find('\n', pos);
+        if (end == std::string_view::npos) end = g.size();
+        std::string_view line = g.substr(pos, end - pos);
+        std::size_t i = 0;
+        while (i < line.size() && line[i] == ' ') ++i;
+        if (line.size() - i > 6U && line.compare(i, 4U, "oC0.") == 0) {
+            std::size_t m = i + 4U;
+            bool has_w = false;
+            while (m < line.size() && (line[m] == 'x' || line[m] == 'y' || line[m] == 'z' || line[m] == 'w')) {
+                if (line[m] == 'w') has_w = true;
+                ++m;
+            }
+            if (has_w && m + 2U <= line.size() && line[m] == ' ' && line[m + 1U] == '=') {
+                if (found_pos != std::string_view::npos) return std::string_view::npos;  // >1 write to oC0.w
+                found_pos = pos;
+                out_line = line;
+            }
+        }
+        pos = end + 1U;
+    }
+    return found_pos;
+}
+
+inline std::string early_quad_alpha_block(const std::string& pre_stmt, const std::string& alpha_expr) {
+    return "    if (wse_alpha_func != 0) {\n" + pre_stmt +
+           "        float wse_ea = " + alpha_expr + ";\n"
+           "        float wse_a8 = floor(clamp(wse_ea, 0.0, 1.0) * 255.0 + 0.5);\n"
+           "        float wse_ar = u.posfix.y;\n"
+           "        bool wse_ok = true;\n"
+           "        if (wse_alpha_func == 1) wse_ok = false;\n"
+           "        else if (wse_alpha_func == 2) wse_ok = wse_a8 < wse_ar;\n"
+           "        else if (wse_alpha_func == 3) wse_ok = wse_a8 == wse_ar;\n"
+           "        else if (wse_alpha_func == 4) wse_ok = wse_a8 <= wse_ar;\n"
+           "        else if (wse_alpha_func == 5) wse_ok = wse_a8 > wse_ar;\n"
+           "        else if (wse_alpha_func == 6) wse_ok = wse_a8 != wse_ar;\n"
+           "        else if (wse_alpha_func == 7) wse_ok = wse_a8 >= wse_ar;\n"
+           "        float wse_k = wse_ok ? 1.0 : 0.0;\n"
+           "        float wse_q = wse_k + abs(dFdxFine(wse_k)) + abs(dFdyFine(wse_k));\n"
+           "        if (!(wse_q + abs(dFdxFine(wse_q)) + abs(dFdyFine(wse_q)) > 0.0)) discard;\n"
+           "    }\n";
+}
+
+}  // namespace alpha_detail
+
+// Shadow-mapped pixel shaders (sampler2DShadow s7) that only apply D3D9 alpha-test in the epilogue
+// otherwise execute bump reads and 9-tap shadow-map PCF reads even on fully transparent quads of
+// alpha-tested flora/props (72.5% Late-ZS kill rate measured on Mali-G68).
+//
+// When the final `oC0.w` is provably computed from diffuse `s9` + vertex inputs/constants with zero
+// intervening overwrites, hoist an exact 8-bit D3D9 alpha test under `if (wse_alpha_func != 0)`
+// using a 2x2 quad-uniform check (`dFdxFine`/`dFdyFine`):
+// - Opaque draws (`wse_alpha_func == 0`): specialization constant folds the block away completely
+//   (Early-ZS and FPK stay 100% intact).
+// - Alpha-tested draws: fully failing 2x2 quads discard before bump/shadow reads; partially passing
+//   quads stay intact so mip derivatives are bit-identical and the epilogue discards failing lanes.
+// - Reuses the hoisted `s9` sample so passing pixels never sample `s9` twice.
+inline bool hoist_alpha_test_before_shadow(std::string& g) {
+    using namespace alpha_detail;
+    if (g.find("wse_ea") != std::string::npos) return false;
+    if (g.find("sampler2DShadow s7;") == std::string::npos) return false;
+    if (g.find("sampler2D s9;") == std::string::npos) return false;
+    if (g.find("if (wse_alpha_func != 0)") == std::string::npos) return false;
+
+    const std::string_view gv(g);
+    const std::size_t shadow_if = gv.find("    if (((wse_bool_mask & 1u) != 0u)) {\n");
+    const std::size_t body_start = gv.find("    int aL0 = 0;\n");
+    if (shadow_if == std::string_view::npos || body_start == std::string_view::npos || shadow_if < body_start) {
+        return false;
+    }
+    const std::size_t insert_top = body_start + std::string_view("    int aL0 = 0;\n").size();
+
+    std::string_view oc_line;
+    const std::size_t oc_pos = find_unique_oc0_w_write(gv, oc_line);
+    if (oc_pos == std::string_view::npos || oc_pos <= shadow_if) return false;
+
+    // Family A: `rN.xyzw = (texture(s9, (v3).xy)).xyzw;` ... `oC0.w = ((rN).wwww * (v1).wwww).w;`
+    // (covers WSE2 16-18 tex PBR/bump/blood shaders).
+    for (int r = 0; r <= 7; ++r) {
+        const std::string rn = "r" + std::to_string(r);
+        const std::string want_oc = "    oC0.w = ((" + rn + ").wwww * (v1).wwww).w;";
+        if (oc_line != want_oc) continue;
+        const std::string s9_stmt = "    " + rn + ".xyzw = (texture(s9, (v3).xy)).xyzw;\n";
+        const std::size_t s9_pos = gv.find(s9_stmt);
+        if (s9_pos == std::string_view::npos || s9_pos <= shadow_if || s9_pos >= oc_pos) return false;
+        if (gv.find(s9_stmt, s9_pos + 1U) != std::string_view::npos) return false;
+        if (writes_reg_comp(gv.substr(s9_pos + s9_stmt.size(), oc_pos - (s9_pos + s9_stmt.size())), rn, 'w')) {
+            return false;
+        }
+        const std::string hoisted =
+            "    vec4 wse_s9 = vec4(0.0);\n" +
+            early_quad_alpha_block("        wse_s9 = texture(s9, (v3).xy);\n", "((wse_s9).w * (v1).w)");
+        const std::string reuse_stmt =
+            "    " + rn + ".xyzw = (wse_alpha_func != 0 ? wse_s9 : texture(s9, (v3).xy)).xyzw;\n";
+        std::string out;
+        out.reserve(g.size() + hoisted.size() + 64U);
+        out.append(g, 0, insert_top);
+        out += hoisted;
+        out.append(g, insert_top, s9_pos - insert_top);
+        out += reuse_stmt;
+        out.append(g, s9_pos + s9_stmt.size(), std::string::npos);
+        g = std::move(out);
+        return true;
+    }
+
+    // Family B: `r2.xyzw = (texture(s9, (v1).xy)).xyzw;` -> `r0.x = ((r2).wwww).x;` ->
+    // `r1.w = ((r0).xxxx * (u.c[11]).xxxx).w;` -> `r1.xyzw = ((r1) * (v0)).xyzw;` -> `oC0.w = ((r1).wwww).w;`
+    if (oc_line == "    oC0.w = ((r1).wwww).w;") {
+        constexpr std::string_view kS9 = "    r2.xyzw = (texture(s9, (v1).xy)).xyzw;\n";
+        constexpr std::string_view kC1 = "    r0.x = ((r2).wwww).x;\n";
+        constexpr std::string_view kC2 =
+            "    r1.w = ((r0).xxxx * (u.c[11]).xxxx).w;\n    r1.xyzw = ((r1) * (v0)).xyzw;\n";
+        const std::size_t p0 = gv.find(kS9);
+        const std::size_t p1 = p0 == std::string_view::npos ? std::string_view::npos : gv.find(kC1, p0 + kS9.size());
+        const std::size_t p2 = p1 == std::string_view::npos ? std::string_view::npos : gv.find(kC2, p1 + kC1.size());
+        if (p0 != std::string_view::npos && p0 > shadow_if && p2 != std::string_view::npos && p2 < oc_pos &&
+            gv.find(kS9, p0 + 1U) == std::string_view::npos &&
+            !writes_reg_comp(gv.substr(p0 + kS9.size(), p1 - (p0 + kS9.size())), "r2", 'w') &&
+            !writes_reg_comp(gv.substr(p1 + kC1.size(), p2 - (p1 + kC1.size())), "r0", 'x') &&
+            !writes_reg_comp(gv.substr(p2 + kC2.size(), oc_pos - (p2 + kC2.size())), "r1", 'w')) {
+            const std::string hoisted =
+                "    vec4 wse_s9 = vec4(0.0);\n" +
+                early_quad_alpha_block("        wse_s9 = texture(s9, (v1).xy);\n",
+                                       "(((wse_s9).w * (u.c[11]).x) * (v0).w)");
+            constexpr std::string_view kReuse =
+                "    r2.xyzw = (wse_alpha_func != 0 ? wse_s9 : texture(s9, (v1).xy)).xyzw;\n";
+            std::string out;
+            out.reserve(g.size() + hoisted.size() + 64U);
+            out.append(g, 0, insert_top);
+            out += hoisted;
+            out.append(g, insert_top, p0 - insert_top);
+            out.append(kReuse);
+            out.append(g, p0 + kS9.size(), std::string::npos);
+            g = std::move(out);
+            return true;
+        }
+    }
+
+    // Family C: `r0.xyzw = (texture(s9, (v1).xy)).xyzw;` -> `r0.xyzw = ((r0) * (u.c[8])).xyzw;` (before s7) ->
+    // `r2.w = ((r0).wwww).w; r1.w = ((v0).wwww).w; r0.xyzw = ((r1) * (r2)).xyzw;` -> `oC0.w = ((r0).wwww).w;`
+    if (oc_line == "    oC0.w = ((r0).wwww).w;") {
+        constexpr std::string_view kC0 = "    r0.xyzw = ((r0) * (u.c[8])).xyzw;\n";
+        constexpr std::string_view kC1 =
+            "    r2.w = ((r0).wwww).w;\n    r1.w = ((v0).wwww).w;\n    r0.xyzw = ((r1) * (r2)).xyzw;\n";
+        const std::size_t p0 = gv.find(kC0);
+        const std::size_t p1 = gv.find(kC1);
+        if (p0 != std::string_view::npos && p0 < shadow_if && p1 != std::string_view::npos && p1 > shadow_if &&
+            p1 < oc_pos &&
+            !writes_reg_comp(gv.substr(p0 + kC0.size(), p1 - (p0 + kC0.size())), "r0", 'w') &&
+            !writes_reg_comp(gv.substr(p1 + kC1.size(), oc_pos - (p1 + kC1.size())), "r0", 'w')) {
+            const std::string hoisted = early_quad_alpha_block("", "((v0).w * (r0).w)");
+            std::string out;
+            out.reserve(g.size() + hoisted.size());
+            out.append(g, 0, shadow_if);
+            out += hoisted;
+            out.append(g, shadow_if, std::string::npos);
+            g = std::move(out);
+            return true;
+        }
+    }
+
+    return false;
+}
+
 }  // namespace wse::recomp::d3d9sh
