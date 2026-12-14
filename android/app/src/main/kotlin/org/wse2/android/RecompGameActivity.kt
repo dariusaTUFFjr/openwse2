@@ -31,7 +31,6 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.TypedValue
-import android.view.Display
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -178,7 +177,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         loadPrefs()
         GameKeepAliveService.start(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        applyDisplayFrameRate(null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -513,7 +511,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
         }
         val surface = holder.surface
-        applyDisplayFrameRate(surface)
         if (started.compareAndSet(false, true)) {
             startGameThread(surface)
         } else if (R4Native.loadError == null) {
@@ -523,7 +520,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (R4Native.loadError == null && width > 0 && height > 0) {
-            applyDisplayFrameRate(holder.surface)
             // Touches arrive in view pixels, which differ from the surface's under a capped size.
             val viewW = surfaceView.width.takeIf { it > 0 } ?: width
             val viewH = surfaceView.height.takeIf { it > 0 } ?: height
@@ -547,41 +543,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_MODERATE && R4Native.loadError == null) {
             R4Native.nativeTrimMemory()
-        }
-    }
-
-    // Match the panel refresh rate and Surface frame rate to `pictureTargetFps` so 60 fps does
-    // not burn display power or judder on a 120 Hz screen.
-    @Suppress("DEPRECATION")
-    private fun applyDisplayFrameRate(surface: Surface?) {
-        val targetHz = pictureTargetFps.coerceIn(30, 120).toFloat()
-        val d: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display
-        } else {
-            windowManager.defaultDisplay
-        }
-        if (d != null) {
-            val cur = d.mode
-            val sameSize = d.supportedModes.filter {
-                it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight
-            }
-            val best = sameSize
-                .filter { it.refreshRate >= targetHz - 0.5f }
-                .minByOrNull { it.refreshRate }
-                ?: sameSize.maxByOrNull { it.refreshRate }
-            if (best != null) {
-                val attrs = window.attributes
-                if (attrs.preferredDisplayModeId != best.modeId) {
-                    attrs.preferredDisplayModeId = best.modeId
-                    window.attributes = attrs
-                }
-            }
-        }
-        if (surface != null && surface.isValid && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                surface.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-            } catch (_: Throwable) {
-            }
         }
     }
 
@@ -1516,7 +1477,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             pic.fxaa,
             pic.targetFps.toFloat()
         )
-        applyDisplayFrameRate(if (::surfaceView.isInitialized) surfaceView.holder.surface else null)
     }
 
     private fun sampleBatteryTelemetry() {

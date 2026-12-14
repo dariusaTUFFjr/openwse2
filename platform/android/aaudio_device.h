@@ -193,9 +193,7 @@ private:
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
         AAudioStreamBuilder_setChannelCount(builder, 2);
         AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(requested.sample_rate));
-        // Standard performance mode (~20 ms HAL buffer) matches our 85-170 ms mixer ring buffer
-        // and avoids 250-500 Hz LOW_LATENCY HAL callback wakeups that burn CPU/power.
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
         AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
         AAudioStreamBuilder_setDataCallback(builder, &AAudioDevice::data_callback, this);
         AAudioStreamBuilder_setErrorCallback(builder, &AAudioDevice::error_callback, this);
