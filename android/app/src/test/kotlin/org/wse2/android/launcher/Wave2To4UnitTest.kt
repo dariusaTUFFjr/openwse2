@@ -359,7 +359,12 @@ class Wave2To4UnitTest {
     @Test
     fun touchIconCatalogExposesAllBuiltInIconsIncludingOldIcons() {
         val keys = TouchIconCatalog.ALL.map { it.key }
-        assertEquals(79, keys.size)
+        assertEquals(79 + TouchIconExtras.ICONS.size, keys.size)
+        assertTrue(TouchIconExtras.ICONS.size >= 100)
+        assertEquals(TouchIconExtras.ICONS.map { it.key }.toSet(), TouchIconExtras.STEPS.keys)
+        for ((key, steps) in TouchIconExtras.STEPS) {
+            assertTrue("Bad steps for $key", steps.isNotEmpty() && steps.size % 7 == 0)
+        }
         assertEquals(keys.size, keys.toSet().size)
         assertEquals(TouchIconCatalog.ALL.size, ControlsEditorCodec.BUILTIN_ICON_CHOICES.size)
         for (legacyKey in listOf("leave", "cancel", "give_all", "up", "down", "left", "right", "select", "orders_more", "keyboard", "chat")) {

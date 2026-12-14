@@ -8243,6 +8243,20 @@ void test_r6_mod_controls_detector_and_icons() {
         expect(det.buttons.empty(), "R6 ModDetect M2: vanilla Native stays clean with zero mod false positives");
     }
 
+    {
+        // The use state's place, read from updateUse's code: the bytes of 1.1.5.6
+        // (`mov qword ptr [rdx+0x3f0], -1`) and 1.1.5.8 (`mov qword ptr [rdi+0x400], -1`).
+        const std::uint8_t v1156[] = {0x90, 0x48, 0xC7, 0x82, 0xF0, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x90};
+        const std::uint8_t v1158[] = {0x48, 0xC7, 0x87, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
+        const std::uint8_t twice[] = {0x48, 0xC7, 0x87, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                      0x48, 0xC7, 0x87, 0x10, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
+        expect(wse::recomp::shim::use_state_offset_from_code(v1156, sizeof(v1156), 1U) == 0x3F0U &&
+                   wse::recomp::shim::use_state_offset_from_code(v1158, sizeof(v1158), 1U) == 0x400U &&
+                   wse::recomp::shim::use_state_offset_from_code(twice, sizeof(twice), 1U) == 1U &&
+                   wse::recomp::shim::use_state_offset_from_code(nullptr, 0U, 7U) == 7U,
+               "R6 Use: the use state's place is read from updateUse's code (1.1.5.6 +0x3F0, 1.1.5.8 +0x400)");
+    }
+
     // 3. Every simplistic procedural vector icon & stroke label emits finite, in-bounds geometry
     GeometryFrame frame;
     for (int i = 1; i < static_cast<int>(TouchIconId::count_); ++i) {

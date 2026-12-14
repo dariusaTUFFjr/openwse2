@@ -441,6 +441,8 @@ std::string g_progress_path;
 std::atomic<std::uint64_t> g_va_game_screen{0U};
 std::atomic<std::uint64_t> g_va_cheat_mode{0U};
 std::atomic<std::uint64_t> g_va_mission{0U};
+// `mbTacticalWindow`'s use state (type, number, in range), found in the game's code at startup.
+std::atomic<std::uint32_t> g_use_state_off{0x3f0U};
 std::atomic<bool> g_crouch_mod_supported{false};
 
 // Battle and world map PGO recording (2026-11-29, map added 2026-12-12). `run_startup` arms a 1 kHz
@@ -532,11 +534,11 @@ void poll_guest_scene_and_cheats() noexcept {
         }
 
         // `g_gameScreen.m_windows[10]` (+0x50) -> `mbTacticalWindow*`:
-        // +0x3f0 m_useObjectType (1 = ui_mount horse), +0x3f4 m_useObjectNo, +0x3f8 m_useObjectInRange.
+        // m_useObjectType (1 = ui_mount horse), m_useObjectNo, m_useObjectInRange at g_use_state_off.
         std::uint64_t tac_ptr = 0U;
         std::memcpy(&tac_ptr, gs_bytes + 0x50U, sizeof(tac_ptr));
         std::int32_t use_state[3]{-1, -1, 0};
-        if (looks_like_guest_ptr(tac_ptr) && read_guest(tac_ptr + 0x3f0U, use_state, sizeof(use_state))) {
+        if (looks_like_guest_ptr(tac_ptr) && read_guest(tac_ptr + g_use_state_off.load(std::memory_order_relaxed), use_state, sizeof(use_state))) {
             const std::int32_t use_type = use_state[0];
             const std::int32_t use_no = use_state[1];
             const std::int32_t use_in_range = use_state[2];
@@ -1368,6 +1370,15 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             if (auto va = wse::recomp::pdb_public_va(publics, "?g_mission@@3PEAVmbMission@@EA",
                                                      pe.sections, pe.image_base)) {
                 g_va_mission.store(*va, std::memory_order_release);
+            }
+            if (auto va = wse::recomp::pdb_public_va(publics, "?updateUse@mbTacticalWindow@@QEAAXXZ",
+                                                     pe.sections, pe.image_base)) {
+                const auto rva = static_cast<std::uint32_t>(*va - pe.image_base);
+                std::size_t n = 0x3000U;
+                const std::uint8_t* code = nullptr;
+                while (n >= 0x400U && (code = pe.file_ptr(o.exe.data(), o.exe.size(), rva, n)) == nullptr) n /= 2U;
+                g_use_state_off.store(wse::recomp::shim::use_state_offset_from_code(code, code != nullptr ? n : 0U, 0x3f0U),
+                                      std::memory_order_relaxed);
             }
         }
     }

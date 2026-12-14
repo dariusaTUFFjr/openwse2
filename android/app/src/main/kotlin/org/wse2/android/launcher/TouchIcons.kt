@@ -21,7 +21,9 @@ enum class TouchIconCategory(@StringRes val labelRes: Int) {
     CORE(R.string.icon_cat_core),
     MAP_UI(R.string.icon_cat_map_ui),
     MODS_RPG(R.string.icon_cat_mods_rpg),
-    CHEATS(R.string.icon_cat_cheats)
+    CHEATS(R.string.icon_cat_cheats),
+    SHINOBI(R.string.icon_cat_shinobi),
+    MORE(R.string.icon_cat_more)
 }
 
 data class BuiltinTouchIcon(
@@ -31,7 +33,7 @@ data class BuiltinTouchIcon(
 )
 
 /**
- * Complete catalog of all 79 built-in procedural vector touch icons from
+ * Complete catalog of the built-in procedural vector touch icons from
  * `engine/include/wse/platform/touch_icons.h`, rendered natively in Compose so the
  * Controls Editor canvas and icon picker match the in-game Vulkan touch overlay.
  */
@@ -120,7 +122,7 @@ object TouchIconCatalog {
         BuiltinTouchIcon("gold", R.string.icon_gold, TouchIconCategory.CHEATS),
         BuiltinTouchIcon("xp", R.string.icon_xp, TouchIconCategory.CHEATS),
         BuiltinTouchIcon("console", R.string.icon_console, TouchIconCategory.CHEATS)
-    )
+    ) + TouchIconExtras.ICONS
 
     private val LEGACY_ALIASES: Map<String, String> = mapOf(
         "jump_arrow" to "jump",
@@ -244,6 +246,39 @@ private class ComposeIconPen(
         line(0.58f * s, -0.65f * s, 0.52f * s, 0.12f * s)
         line(-0.52f * s, 0.12f * s, 0f, 0.78f * s)
         line(0.52f * s, 0.12f * s, 0f, 0.78f * s)
+    }
+
+    // Degrees clockwise from 3 o'clock, as the in-game overlay draws it.
+    fun arc(nx: Float, ny: Float, radNorm: Float, deg0: Float, deg1: Float, widthScale: Float = 1f) {
+        val rr = (radNorm * r).coerceAtLeast(1f)
+        scope.drawArc(
+            color = color,
+            startAngle = deg0,
+            sweepAngle = deg1 - deg0,
+            useCenter = false,
+            topLeft = Offset(cx + nx * r - rr, cy + ny * r - rr),
+            size = Size(rr * 2f, rr * 2f),
+            style = Stroke(width = stroke * widthScale)
+        )
+    }
+
+    // The generated steps of an extra icon (TouchIconsExtra.kt): an op code, then six numbers.
+    fun steps(s: FloatArray) {
+        var i = 0
+        while (i + 6 < s.size) {
+            val v0 = s[i + 1]; val v1 = s[i + 2]; val v2 = s[i + 3]
+            val v3 = s[i + 4]; val v4 = s[i + 5]; val v5 = s[i + 6]
+            when (s[i].toInt().toChar()) {
+                'L' -> line(v0, v1, v2, v3, v4)
+                'T' -> tri(v0, v1, v2, v3, v4, v5)
+                'R' -> rect(v0, v1, v2, v3)
+                'D' -> dot(v0, v1, v2)
+                'O' -> ring(v0, v1, v2, v3)
+                'A' -> arc(v0, v1, v2, v3, v4, v5)
+                'C' -> chevron(v0, v1, v2, v3, v4)
+            }
+            i += 7
+        }
     }
 
     fun chevron(cxN: Float, cyN: Float, dirX: Float, dirY: Float, sizeN: Float) {
@@ -762,9 +797,14 @@ fun DrawScope.drawTouchIcon(
             p.line(0.10f, 0.34f, 0.62f, 0.34f, 1.15f)
         }
         else -> {
-            // Fallback minimalist star for any unknown icon key
-            p.ring(0f, 0f, 0.48f, 1f)
-            p.dot(0f, 0f, 0.14f)
+            val extra = TouchIconExtras.STEPS[key]
+            if (extra != null) {
+                p.steps(extra)
+            } else {
+                // Fallback minimalist star for any unknown icon key
+                p.ring(0f, 0f, 0.48f, 1f)
+                p.dot(0f, 0f, 0.14f)
+            }
         }
     }
 }

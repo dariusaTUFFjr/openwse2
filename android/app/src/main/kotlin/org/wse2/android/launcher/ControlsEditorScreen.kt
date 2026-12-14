@@ -1364,7 +1364,7 @@ private fun ButtonInspectorCard(
                 onCommitValue = { v -> onUpdate(button.copy(sizeShort = v)) }
             )
 
-            // Icon picker: All 79 built-in vector icons (categorized, with live previews) OR external gallery image!
+            // Icon picker: all built-in vector icons (categorized, with live previews) OR external gallery image!
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

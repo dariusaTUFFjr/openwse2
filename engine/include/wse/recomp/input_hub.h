@@ -193,6 +193,27 @@ enum class ActiveInputMode : std::uint8_t {
     keyboard_mouse = 2,
 };
 
+// Where `mbTacticalWindow` keeps its use state (type, object number, in range: three int32),
+// read from `mbTacticalWindow::updateUse`'s own code: the one `mov qword ptr [reg + disp32], -1`
+// in it clears type and number together. 1.1.5.6 has it at +0x3F0, 1.1.5.8 at +0x400 (its window
+// grew); `fallback` when the pattern is not found exactly once.
+[[nodiscard]] inline std::uint32_t use_state_offset_from_code(const std::uint8_t* code, std::size_t n,
+                                                              std::uint32_t fallback) noexcept {
+    std::uint32_t found = 0U;
+    int hits = 0;
+    for (std::size_t i = 0; code != nullptr && i + 11U <= n; ++i) {
+        const std::uint8_t modrm = code[i + 2U];
+        if (code[i] != 0x48U || code[i + 1U] != 0xC7U || modrm < 0x80U || modrm > 0x87U || modrm == 0x84U) continue;
+        if (code[i + 7U] != 0xFFU || code[i + 8U] != 0xFFU || code[i + 9U] != 0xFFU || code[i + 10U] != 0xFFU) continue;
+        std::uint32_t disp = 0U;
+        std::memcpy(&disp, code + i + 3U, sizeof(disp));
+        if (disp < 0x100U || disp > 0x1000U) continue;
+        found = disp;
+        ++hits;
+    }
+    return hits == 1 ? found : fallback;
+}
+
 // Within-battle context flags (read via PDB symbols when available; any bit absent from
 // `known_mask` falls back to visible so the player is never locked out of an action).
 struct BattleContextFlags {

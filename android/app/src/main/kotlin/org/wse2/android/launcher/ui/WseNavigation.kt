@@ -185,15 +185,15 @@ fun WseNavigationRail(
     Row(
         modifier = modifier
             .fillMaxHeight()
-            .width(88.dp)
             .background(colors.surface.copy(alpha = 0.96f))
+            .windowInsetsPadding(windowInsets)  // outside the 88 dp: a camera hole widens the rail
+            .width(88.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
     ) {
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .windowInsetsPadding(windowInsets),
+                .fillMaxHeight(),
             contentAlignment = Alignment.Center
         ) {
             if (items.isNotEmpty()) {
