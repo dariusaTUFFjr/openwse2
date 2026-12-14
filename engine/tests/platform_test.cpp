@@ -4457,6 +4457,117 @@ void test_r5a_vulkan_d3d9_backend() {
                                     near(rgba[px_left], 0, 12) && near(rgba[px_left + 1], 220, 12) && near(rgba[px_left + 2], 40, 12) &&
                                     near(rgba[px_right], 220, 12) && near(rgba[px_right + 1], 40, 12) && near(rgba[px_right + 2], 20, 12);
                 expect(dyn_ok, "dynamic particle VB/IB Lock(DISCARD) rename (system): both left (green) and renamed right (red) quads render");
+
+                // 7. Depthless offscreen passes + held backbuffer clear + ONE/ZERO/ADD blend elision:
+                //    (a) bb Clear(TARGET|ZBUFFER) -> small offscreen RT (32x32, active_ds=0) Clear(TARGET|ZBUFFER)
+                //        + depthless draw -> full-size offscreen RT (64x64, active_ds=0) Clear(TARGET|ZBUFFER)
+                //        + depth-tested draw -> PostFX offscreen RT (32x32, active_ds=0, no depth clear)
+                //        depthless draw -> bb draw (right half only) leaves left half showing bb's held clear
+                //        color and uses 4 render passes total (zero wasted empty `screen d0` pass).
+                bk.create_texture(100, 0, 32, 32, 1, 1, 21, 1U);
+                bk.create_surface(101, 32, 32, 21, 1U, 100, 0, 0);
+                bk.create_texture(102, 0, 64, 64, 1, 1, 21, 1U);
+                bk.create_surface(103, 64, 64, 21, 1U, 102, 0, 0);
+                bk.create_texture(104, 0, 32, 32, 1, 1, 21, 1U);
+                bk.create_surface(105, 32, 32, 21, 1U, 104, 0, 0);
+
+                D3d9DrawState bb_st = st;
+                bb_st.render_target = 0;
+                bb_st.depth_stencil = 0;
+                bb_st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                bb_st.rs[7] = 0U;   // ZENABLE = 0
+                bb_st.rs[14] = 0U;  // ZWRITEENABLE = 0
+
+                const std::uint64_t rp_before = bk.draw_stats().render_passes;
+                // Clear backbuffer to blue (R=20, G=60, B=220) + depth 1.0.
+                bk.clear(bb_st, 3, 0xFF143CDCU, 1.0F, 0, {});
+
+                // Pass 1: 32x32 character-shadow-like RT sharing default depth (active_ds=0), depthless draw.
+                D3d9DrawState sh_st = bb_st;
+                sh_st.render_target = 101;
+                sh_st.viewport = {0, 0, 32, 32, 0.0F, 1.0F};
+                sh_st.textures[0] = 10;  // green
+                bk.clear(sh_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sh_st, 4, 0, 0, 4, 0, 2);
+
+                // Pass 2: 64x64 scene RT sharing default depth (active_ds=0), full depth clear + depth-tested draw.
+                D3d9DrawState sc_st = bb_st;
+                sc_st.render_target = 103;
+                sc_st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                sc_st.rs[7] = 1U;
+                sc_st.rs[14] = 1U;
+                sc_st.rs[23] = 4U;  // D3DCMP_LESSEQUAL
+                sc_st.textures[0] = 100;  // sample pass 1 (green)
+                bk.clear(sc_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sc_st, 4, 0, 0, 4, 0, 2);
+
+                // Pass 3: 32x32 PostFX RT sharing default depth, no depth clear, depthless draw.
+                D3d9DrawState pf_st = bb_st;
+                pf_st.render_target = 105;
+                pf_st.viewport = {0, 0, 32, 32, 0.0F, 1.0F};
+                pf_st.textures[0] = 102;  // sample pass 2 (green)
+                bk.clear(pf_st, 1, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(pf_st, 4, 0, 0, 4, 0, 2);
+
+                // Pass 4: Backbuffer draws right half with ONE/ZERO/ADD blend enabled (should fold bb_clear and elide blend).
+                bb_st.streams[0] = {91, 0, sizeof(QuadVtx), 1};
+                bb_st.indices = 92;  // right_quad still uploaded in VB 91
+                bb_st.textures[0] = 104;  // sample pass 3 (green)
+                bb_st.rs[27] = 1U;  // ALPHABLENDENABLE = 1
+                bb_st.rs[19] = 2U;  // D3DBLEND_ONE
+                bb_st.rs[20] = 1U;  // D3DBLEND_ZERO
+                bb_st.rs[171] = 1U; // D3DBLENDOP_ADD
+                bk.draw_indexed(bb_st, 4, 0, 0, 4, 0, 2);
+                const bool held_chain_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                           near(rgba[px_left], 20, 12) && near(rgba[px_left + 1], 60, 12) && near(rgba[px_left + 2], 220, 12) &&
+                                           near(rgba[px_right], 0, 12) && near(rgba[px_right + 1], 220, 12) && near(rgba[px_right + 2], 40, 12);
+                const std::uint64_t rp_delta = bk.draw_stats().render_passes - rp_before;
+                expect(held_chain_ok && rp_delta == 4U,
+                       "depthless offscreen + held bb_clear + ONE/ZERO/ADD blend elision (system): 4 passes (no empty screen d0) and bit-exact readback");
+
+                // (b) Mid-pass depth upgrade: offscreen RT starts depthless (ZENABLE=0) then enables depth test
+                //     on a near green quad followed by a far red quad -> near green must win!
+                bk.create_buffer(93, false, static_cast<std::uint32_t>(sizeof(QuadVtx) * 8U), false, 102);
+                const std::array<QuadVtx, 8> z_quads{{
+                    // vertices 0..3: near quad at z = 0.2
+                    {-1.0F, -1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F,  1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                    // vertices 4..7: far quad at z = 0.8
+                    {-1.0F, -1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F,  1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                }};
+                bk.update_buffer(93, 0, {reinterpret_cast<const std::uint8_t*>(z_quads.data()), sizeof(z_quads)}, 0);
+                D3d9DrawState up_st = sh_st;
+                up_st.streams[0] = {93, 0, sizeof(QuadVtx), 1};
+                up_st.indices = 92;
+                bk.clear(bb_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.clear(up_st, 3, 0xFF000000U, 1.0F, 0, {});
+                // Draw 1: depthless background (blue)
+                up_st.rs[7] = 0U;
+                up_st.rs[14] = 0U;
+                up_st.textures[0] = 12;
+                bk.draw_indexed(up_st, 4, 0, 0, 4, 0, 2);
+                // Draw 2: mid-pass depth ON, near green (z=0.2)
+                up_st.rs[7] = 1U;
+                up_st.rs[14] = 1U;
+                up_st.rs[23] = 4U;  // LESSEQUAL
+                up_st.textures[0] = 10;
+                bk.draw_indexed(up_st, 4, 0, 0, 4, 0, 2);
+                // Draw 3: far red (z=0.8), must be rejected by z=0.2
+                up_st.textures[0] = 14;
+                bk.draw_indexed(up_st, 4, 4, 0, 4, 0, 2);
+                // Sample RT 100 onto backbuffer
+                D3d9DrawState blit_st = st;
+                blit_st.textures[0] = 100;
+                bk.clear(blit_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(blit_st, 4, 0, 0, 4, 0, 2);
+                const bool upgrade_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                        near(rgba[mid], 0, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 40, 12);
+                expect(upgrade_ok, "mid-pass depthless-to-depth upgrade (system): near green occludes far red after reopening with depth");
             }
         }
     }

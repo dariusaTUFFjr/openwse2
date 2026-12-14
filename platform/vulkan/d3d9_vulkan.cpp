@@ -5312,8 +5312,10 @@ void main() {
             atts[1].samples = static_cast<VkSampleCountFlagBits>(key.samples);
             atts[1].loadOp = key.clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
             atts[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            atts[1].stencilLoadOp = key.clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-            atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+            // Stencil test/write is never enabled by our pipelines (`stencilTestEnable` is always
+            // false), so loading/storing stencil wastes tile/DRAM bandwidth on D24S8 targets.
+            atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             atts[1].initialLayout =
                 key.clear_depth ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -5328,15 +5330,23 @@ void main() {
         VkSubpassDependency dep{};
         dep.srcSubpass = VK_SUBPASS_EXTERNAL;
         dep.dstSubpass = 0U;
-        // Depth is written (and stored) in the late fragment tests stage: a pass that loads the
-        // previous pass's depth waits for those writes too.
-        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        // Depth is written (and stored) in the late fragment tests stage: a pass that uses depth
+        // waits for earlier depth writes. Depthless passes omit depth stages so independent
+        // offscreen/PostFX passes do not serialize on the default depth buffer.
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           (has_d ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+                                  : 0U);
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           (has_d ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+                                  : 0U);
+        dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            (has_d ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0U);
         dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                            (has_d ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+                                   : 0U);
 
         VkRenderPassCreateInfo rpci{};
         rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -6753,19 +6763,21 @@ void main() {
         if (st.render_target == active_rt && st.depth_stencil == active_ds) return;
         flush_pending_draw();
         const bool hold = active_rt == 0U && !render_pass_active && (pending_clear_color || pending_clear_depth) &&
-                          st.render_target != 0U && (!pending_clear_depth || st.depth_stencil != active_ds);
+                          st.render_target != 0U;
         if (hold) {
             held_bb_clear = {pending_clear_color, pending_clear_depth, clear_color_val, clear_depth_val,
                              clear_stencil_val, active_ds};
             pending_clear_color = false;
             pending_clear_depth = false;
         }
-        if (!render_pass_active && (pending_clear_color || pending_clear_depth)) (void)ensure_render_pass_active();
+        if (!render_pass_active && (pending_clear_color || pending_clear_depth)) {
+            (void)ensure_render_pass_active(pending_clear_depth);
+        }
         end_render_pass_locked();
         leave_target(active_rt);
         if (st.depth_stencil != active_ds) leave_depth(active_ds);
         if (bb_clear_held() && !hold) {
-            if (st.render_target == 0U && st.depth_stencil == held_bb_clear.ds) {
+            if (st.render_target == 0U && (!held_bb_clear.depth || st.depth_stencil == held_bb_clear.ds)) {
                 // Back on the backbuffer: its first pass clears.
                 pending_clear_color = held_bb_clear.color;
                 pending_clear_depth = held_bb_clear.depth;
@@ -6773,7 +6785,7 @@ void main() {
                 clear_depth_val = held_bb_clear.depth_val;
                 clear_stencil_val = held_bb_clear.stencil_val;
                 held_bb_clear = {};
-            } else if (st.render_target == 0U || (held_bb_clear.depth && st.depth_stencil == held_bb_clear.ds)) {
+            } else if (st.render_target == 0U) {
                 land_held_clear();
             }
         }
@@ -6945,7 +6957,7 @@ void main() {
         }
     }
 
-    bool ensure_render_pass_active() {
+    bool ensure_render_pass_active(bool need_depth = true) {
         if (!ensure_frame_recording()) return false;
         if (render_pass_active) return true;
 
@@ -6958,6 +6970,30 @@ void main() {
         bool has_depth = depth_target(active_ds, dt);
         if (has_depth && (dt.width < ct.width || dt.height < ct.height)) has_depth = false;  // D3D9 needs depth >= target
         if (has_depth && dt.samples != ct.samples) has_depth = false;  // and the same multisample type
+        // Offscreen targets sharing the default depth buffer (character shadows, PostFX bloom/tonemap)
+        // draw with ZENABLE=0 and ZWRITEENABLE=0. Omitting the depth attachment leaves `depth_img`
+        // untouched and avoids loading/storing megabytes of depth per pass.
+        if (has_depth && active_rt != 0U && active_ds == 0U && !need_depth && !pending_clear_depth) {
+            has_depth = false;
+        }
+        if (has_depth && held_bb_clear.depth && held_bb_clear.ds == active_ds) {
+            if (!pending_clear_depth && ct.width == dt.width && ct.height == dt.height) {
+                // Full-size target consuming the held full-screen depth clear: fold it directly.
+                clear_depth_val = held_bb_clear.depth_val;
+                clear_stencil_val = held_bb_clear.stencil_val;
+                pending_clear_depth = true;
+                held_bb_clear.depth = false;
+            } else {
+                land_held_clear();
+                // Re-resolve targets after `land_held_clear()` closed its pass.
+                if (!color_target(active_rt, ct)) {
+                    active_rt = 0U;
+                    if (!color_target(0U, ct)) return false;
+                }
+                has_depth = depth_target(active_ds, dt) && dt.width >= ct.width && dt.height >= ct.height &&
+                            dt.samples == ct.samples;
+            }
+        }
 
         const bool do_clear_c = pending_clear_color || *ct.layout == VK_IMAGE_LAYOUT_UNDEFINED;
         const bool do_clear_d = has_depth && (pending_clear_depth || *dt.layout == VK_IMAGE_LAYOUT_UNDEFINED);
@@ -7806,7 +7842,16 @@ void main() {
             }
             vs_read_sync_pending = false;
         }
-        if (!ensure_render_pass_active()) return false;
+        const bool draw_uses_depth = st.rs[7] != 0U || st.rs[14] != 0U;
+        if (render_pass_active && rp_depth_fmt == VK_FORMAT_UNDEFINED && draw_uses_depth) {
+            Target ct{}, dt{};
+            if (color_target(active_rt, ct) && depth_target(active_ds, dt) && dt.width >= ct.width &&
+                dt.height >= ct.height && dt.samples == ct.samples) {
+                flush_pending_draw();
+                end_render_pass_locked();
+            }
+        }
+        if (!ensure_render_pass_active(draw_uses_depth)) return false;
 
         VkPipeline pip = VK_NULL_HANDLE;
         VkPipeline pre_draw_pip = VK_NULL_HANDLE;
@@ -7907,10 +7952,10 @@ void main() {
                 }
             }
             if (pkey.blend_enable != 0U && !format_blendable(rp_color_fmt)) pkey.blend_enable = 0U;  // e.g. R32F
-            if ((perf_mode & 4U) != 0U && pkey.blend_enable != 0U && pkey.src_blend == 2U && pkey.dst_blend == 1U &&
+            if (pkey.blend_enable != 0U && pkey.src_blend == 2U && pkey.dst_blend == 1U &&
                 pkey.blend_op == 1U &&
                 (pkey.sep_alpha == 0U || (pkey.src_alpha == 2U && pkey.dst_alpha == 1U && pkey.op_alpha == 1U))) {
-                pkey.blend_enable = 0U;  // ONE, ZERO, ADD: the source as it is
+                pkey.blend_enable = 0U;  // ONE, ZERO, ADD: identical output, preserves Mali FPK
             }
             if (pre_active && pkey.depth_enable != 0U && pkey.depth_write != 0U && pkey.depth_func == 4U &&
                 pkey.blend_enable == 0U && pkey.alpha_func == 0U && pkey.fill_mode == 3U && !ps.kills &&
@@ -8160,50 +8205,52 @@ void main() {
         const std::size_t nsmp = sampler_binding_count;
         const std::uint16_t active_smp_mask =
             static_cast<std::uint16_t>((vs.sampler_mask | ps.sampler_mask) & ((1U << nsmp) - 1U));
-        SamplerSetHit& ls = last_sampler_set;
-        bool smp_hit = false;
-        if (ls.gen == draw_cache_gen && ls.frame == frame_index && ls.vs == &vs && ls.ps == &ps) {
-            if (st.sampler_gen != 0U) {
-                if (ls.sampler_gen == st.sampler_gen) {
-                    smp_hit = true;
-                    for (std::uint16_t am = active_smp_mask; am != 0U;) {
-                        const std::uint32_t i = static_cast<std::uint32_t>(std::countr_zero(am));
-                        am &= static_cast<std::uint16_t>(am - 1U);
-                        if (ls.textures[i] != st.textures[i]) {
-                            smp_hit = false;
-                            break;
+        if (active_smp_mask != 0U) {
+            SamplerSetHit& ls = last_sampler_set;
+            bool smp_hit = false;
+            if (ls.gen == draw_cache_gen && ls.frame == frame_index && ls.vs == &vs && ls.ps == &ps) {
+                if (st.sampler_gen != 0U) {
+                    if (ls.sampler_gen == st.sampler_gen) {
+                        smp_hit = true;
+                        for (std::uint16_t am = active_smp_mask; am != 0U;) {
+                            const std::uint32_t i = static_cast<std::uint32_t>(std::countr_zero(am));
+                            am &= static_cast<std::uint16_t>(am - 1U);
+                            if (ls.textures[i] != st.textures[i]) {
+                                smp_hit = false;
+                                break;
+                            }
                         }
                     }
+                } else if (ls.sampler_gen == 0U &&
+                           std::memcmp(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t)) == 0 &&
+                           std::memcmp(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState)) == 0) {
+                    smp_hit = true;
                 }
-            } else if (ls.sampler_gen == 0U &&
-                       std::memcmp(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t)) == 0 &&
-                       std::memcmp(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState)) == 0) {
-                smp_hit = true;
             }
-        }
-        if (smp_hit) {
-            smp_set = ls.set;
-        } else {
-            smp_set = get_sampler_set(st, vs.info, ps.info, active_smp_mask);
-            if (smp_set != VK_NULL_HANDLE) {
-                ls.gen = draw_cache_gen;
-                ls.frame = frame_index;
-                ls.vs = &vs;
-                ls.ps = &ps;
-                ls.sampler_gen = st.sampler_gen;
-                if (st.sampler_gen != 0U) {
-                    for (std::uint16_t am = active_smp_mask; am != 0U;) {
-                        const std::uint32_t i = static_cast<std::uint32_t>(std::countr_zero(am));
-                        am &= static_cast<std::uint16_t>(am - 1U);
-                        ls.textures[i] = st.textures[i];
-                    }
-                } else {
-                    std::memcpy(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t));
-                    std::memcpy(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState));
-                }
-                ls.set = smp_set;
+            if (smp_hit) {
+                smp_set = ls.set;
             } else {
-                ls.gen = 0U;
+                smp_set = get_sampler_set(st, vs.info, ps.info, active_smp_mask);
+                if (smp_set != VK_NULL_HANDLE) {
+                    ls.gen = draw_cache_gen;
+                    ls.frame = frame_index;
+                    ls.vs = &vs;
+                    ls.ps = &ps;
+                    ls.sampler_gen = st.sampler_gen;
+                    if (st.sampler_gen != 0U) {
+                        for (std::uint16_t am = active_smp_mask; am != 0U;) {
+                            const std::uint32_t i = static_cast<std::uint32_t>(std::countr_zero(am));
+                            am &= static_cast<std::uint16_t>(am - 1U);
+                            ls.textures[i] = st.textures[i];
+                        }
+                    } else {
+                        std::memcpy(ls.textures.data(), st.textures.data(), nsmp * sizeof(std::uint64_t));
+                        std::memcpy(ls.samplers.data(), st.samplers.data(), nsmp * sizeof(D3d9SamplerState));
+                    }
+                    ls.set = smp_set;
+                } else {
+                    ls.gen = 0U;
+                }
             }
         }
         if (out_smp != nullptr) *out_smp = smp_set;
@@ -9169,14 +9216,30 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
             impl_->pending_clear_color = true;
         }
         if (clr_d || clr_s) {
-            impl_->clear_depth_val = z;
-            impl_->clear_stencil_val = stencil;
-            impl_->pending_clear_depth = true;
+            const bool held_same_ds = impl_->held_bb_clear.depth && impl_->held_bb_clear.ds == impl_->active_ds;
+            if (held_same_ds && tw == dt.width && th == dt.height) {
+                // Full-depth clear supersedes the held backbuffer depth clear while keeping color held.
+                impl_->held_bb_clear.depth = false;
+                impl_->clear_depth_val = z;
+                impl_->clear_stencil_val = stencil;
+                impl_->pending_clear_depth = true;
+            } else if (held_same_ds && z == impl_->held_bb_clear.depth_val &&
+                       (!clr_s || stencil == impl_->held_bb_clear.stencil_val)) {
+                // Sub-rect clear to the exact depth already pending across the full depth surface.
+            } else {
+                if (held_same_ds) impl_->land_held_clear();
+                impl_->clear_depth_val = z;
+                impl_->clear_stencil_val = stencil;
+                impl_->pending_clear_depth = true;
+            }
         }
         return;
     }
 
-    if (!impl_->ensure_render_pass_active()) return;
+    if (impl_->render_pass_active && impl_->rp_depth_fmt == VK_FORMAT_UNDEFINED && (clr_d || clr_s)) {
+        impl_->end_render_pass_locked();
+    }
+    if (!impl_->ensure_render_pass_active(clr_d || clr_s)) return;
     if (impl_->pre_active && (clr_d || clr_s)) {  // the pre-pass runs before the pass's draws: a new pass
         impl_->end_render_pass_locked();
         if (!impl_->ensure_render_pass_active()) return;
