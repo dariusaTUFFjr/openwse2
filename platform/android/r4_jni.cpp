@@ -2179,7 +2179,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     wse::recomp::shim::SystemDlls::created_hook() = [](wse::recomp::shim::SystemDlls& sys) {
         sys.input_hub = &wse::recomp::shim::RecompInputHub::shared();
     };
-    wse::recomp::shim::FmodSteam::created_hook() = [](wse::recomp::shim::FmodSteam& fmod) {
+    const bool audio_std = fs::exists(work / "audio_std.on", ec);
+    wse::recomp::shim::FmodSteam::created_hook() = [audio_std](wse::recomp::shim::FmodSteam& fmod) {
         const std::lock_guard<std::mutex> lock(g_audio_m);
         g_active_fmod = &fmod;
         fmod.set_codec_backend(wse::asset::create_audio_codec_backend());
@@ -2205,7 +2206,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 hud_cb->haptic_pulse(pulse.duration_ms, pulse.amplitude);
             }
         };
-        g_aaudio_dev = std::make_unique<wse::platform::AAudioDevice>();
+        g_aaudio_dev = std::make_unique<wse::platform::AAudioDevice>(!audio_std);
         fmod.on_device_recover = []() -> bool {
             return g_aaudio_dev && g_aaudio_dev->recover_if_needed();
         };
@@ -2216,7 +2217,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         }
         if (g_aaudio_dev->open(wse::platform::AudioDeviceSpec{48000U, 2U})) {
             fmod.set_audio_device(g_aaudio_dev.get(), true);
-            report("audio: Android AAudio opened at " + std::to_string(g_aaudio_dev->spec().sample_rate) + " Hz stereo\n");
+            report("audio: Android AAudio opened at " + std::to_string(g_aaudio_dev->spec().sample_rate) +
+                   " Hz stereo (" + (audio_std ? "standard" : "low_latency") + ")\n");
         } else {
             // Start silent clock worker so FMOD channels & end callbacks still advance cleanly.
             fmod.start_worker();
