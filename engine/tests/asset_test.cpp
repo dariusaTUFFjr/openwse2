@@ -2282,6 +2282,134 @@ void main() {
         std::string again = g;
         expect(!wse::recomp::d3d9sh::skip_empty_character_shadow(again) && again == g,
                "character shadow: a patched shader is not patched twice");
+        // Also verify character_shadow_new_SHDWNVIDIA, character_shadow_SHDW, and character_shadow_new_SHDW.
+        {
+            std::string g_new_nv = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;
+layout(set = 1, binding = 7) uniform sampler2DShadow s7;
+layout(set = 1, binding = 12) uniform sampler2D s12;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(location = 12) in vec4 v0;
+layout(location = 0) in vec4 v1;
+layout(location = 10) in vec4 v2;
+layout(location = 2) in vec4 v3;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r0.xyzw = (vec4(textureProj(s7, (v3)))).xyzw;
+    } else {
+        r0.xyzw = (vec4(textureProj(s7, (v3)))).xyzw;
+    }
+    r0.x = ((r0).xxxx + (vec4(0.0625, 0.0500000007, 0.0, 0.0)).yyyy).x;
+    r1.xyzw = (texture(s12, (v1).xy)).xyzw;
+    r0.y = ((r1).xxxx * (v2).wwww).y;
+    oC0.w = (clamp((r0).xxxx * (r0).yyyy, 0.0, 1.0)).w;
+    out_oC0 = oC0;
+}
+)WSEGLSL";
+            std::vector<std::uint32_t> spv2;
+            std::string log2;
+            const bool p2 = wse::recomp::d3d9sh::skip_empty_character_shadow(g_new_nv);
+            std::string g_new_nv_again = g_new_nv;
+            expect(p2 && g_new_nv.find("dFdxFine(wse_vw)") != std::string::npos &&
+                       g_new_nv.find("dFdxFine(wse_w)") != std::string::npos &&
+                       !wse::recomp::d3d9sh::skip_empty_character_shadow(g_new_nv_again) &&
+                       compiler->compile_vulkan_glsl_to_spirv(g_new_nv, SpirvStage::Fragment, "main", spv2, nullptr, &log2),
+                   "character shadow: new_SHDWNVIDIA variant patches idempotently and compiles");
+
+            std::string g_shdw = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;
+layout(set = 1, binding = 7) uniform sampler2D s7;
+layout(set = 1, binding = 12) uniform sampler2D s12;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(location = 12) in vec4 v0;
+layout(location = 0) in vec4 v1;
+layout(location = 10) in vec4 v2;
+layout(location = 2) in vec4 v3;
+layout(location = 3) in vec4 v4;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    vec4 r2 = vec4(0.0);
+    vec4 r3 = vec4(0.0);
+    r0.xy = (fract((v4))).xy;
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r1.xyzw = (texture(s7, (v3).xy)).xyzw;
+    } else {
+        r1.xyzw = (texture(s7, (v3).xy)).xyzw;
+    }
+    r0.x = ((r1).xxxx + (vec4(0.0500000007, -0.0234375, 0.0234375, 0.200000003)).xxxx).x;
+    r1.xyzw = (texture(s12, (v1).xy)).xyzw;
+    r0.y = (clamp((vec4(-1.0, 0.0, 1.0, 2.0)).zzzz + (-(v1).yyyy), 0.0, 1.0)).y;
+    r0.y = ((r0).yyyy * (r0).yyyy).y;
+    r2.xyzw = ((r0).yyyy * (vec4(0.0500000007, -0.0234375, 0.0234375, 0.200000003)).yzzz + (v1).xyxy).xyzw;
+    r3.xyzw = (texture(s12, (r2).xy)).xyzw;
+    r0.z = ((r1).xxxx + (r3).wwww).z;
+    r1.xyzw = (texture(s12, (r2).zwzw.xy)).xyzw;
+    r0.z = ((r0).zzzz + (r1).wwww).z;
+    r1.xy = ((r0).yyyy * (vec4(0.0, 0.046875, 0.0703125, 0.0)) + (v1)).xy;
+    r1.xyzw = (texture(s12, (r1).xy)).xyzw;
+    r0.z = ((r0).zzzz + (r1).wwww).z;
+    r0.yw = ((r0).yyyy * (vec4(0.0, 0.046875, 0.0703125, 0.0)).xxzz + (v1).xxzy).yw;
+    r1.xyzw = (texture(s12, (r0).ywzw.xy)).xyzw;
+    r0.y = ((r0).zzzz + (r1).wwww).y;
+    r0.y = ((r0).yyyy * (v2).wwww).y;
+    r0.x = ((r0).xxxx * (r0).yyyy).x;
+    oC0.w = (clamp((r0).xxxx * (vec4(0.0500000007, -0.0234375, 0.0234375, 0.200000003)).wwww, 0.0, 1.0)).w;
+    out_oC0 = oC0;
+}
+)WSEGLSL";
+            std::vector<std::uint32_t> spv3;
+            std::string log3;
+            const bool p3 = wse::recomp::d3d9sh::skip_empty_character_shadow(g_shdw);
+            std::string g_shdw_again = g_shdw;
+            expect(p3 && g_shdw.find("r1.x = 0.0;") != std::string::npos &&
+                       !wse::recomp::d3d9sh::skip_empty_character_shadow(g_shdw_again) &&
+                       compiler->compile_vulkan_glsl_to_spirv(g_shdw, SpirvStage::Fragment, "main", spv3, nullptr, &log3),
+                   "character shadow: SHDW 5-tap variant patches idempotently and compiles");
+
+            std::string g_new_shdw = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;
+layout(set = 1, binding = 7) uniform sampler2D s7;
+layout(set = 1, binding = 12) uniform sampler2D s12;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(location = 12) in vec4 v0;
+layout(location = 0) in vec4 v1;
+layout(location = 10) in vec4 v2;
+layout(location = 2) in vec4 v3;
+layout(location = 3) in vec4 v4;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    r0.xy = (fract((v4))).xy;
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r1.xyzw = (texture(s7, (v3).xy)).xyzw;
+    } else {
+        r1.xyzw = (texture(s7, (v3).xy)).xyzw;
+    }
+    r0.x = ((r1).xxxx + (vec4(0.0500000007, 0.0, 0.0, 0.0)).xxxx).x;
+    r1.xyzw = (texture(s12, (v1).xy)).xyzw;
+    r0.y = ((r1).xxxx * (v2).wwww).y;
+    oC0.w = (clamp((r0).xxxx * (r0).yyyy, 0.0, 1.0)).w;
+    out_oC0 = oC0;
+}
+)WSEGLSL";
+            std::vector<std::uint32_t> spv4;
+            std::string log4;
+            const bool p4 = wse::recomp::d3d9sh::skip_empty_character_shadow(g_new_shdw);
+            std::string g_new_shdw_again = g_new_shdw;
+            expect(p4 && g_new_shdw.find("r1.x = 0.0;") != std::string::npos &&
+                       !wse::recomp::d3d9sh::skip_empty_character_shadow(g_new_shdw_again) &&
+                       compiler->compile_vulkan_glsl_to_spirv(g_new_shdw, SpirvStage::Fragment, "main", spv4, nullptr, &log4),
+                   "character shadow: new_SHDW variant patches idempotently and compiles");
+        }
         std::string other = "#version 450\nvoid main() {}\n";
         expect(!wse::recomp::d3d9sh::skip_empty_character_shadow(other) && other == "#version 450\nvoid main() {}\n",
                "character shadow: other shaders are left unchanged");
