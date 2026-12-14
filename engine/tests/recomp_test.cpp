@@ -3815,23 +3815,38 @@ void test_strings_memory() {
                *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(q)) == 0x42 &&
                *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(q + 4000)) == 0 && call(s, "HeapFree", {heap, 0, q}) == 1,
            "memory: HeapReAlloc with HEAP_ZERO_MEMORY keeps contents and zeroes the growth; a foreign pointer is refused");
-    // Side-table path (>= 1 KiB): exact allocation without +16 header bump, full Heap*/Local* parity.
+    // Default mode: out-of-band headers are OFF (inline header used for all sizes).
+    expect(!mem.oob_headers() && mem.oob_tail_guard() == wse::recomp::shim::Memory::kDefaultTailGuard,
+           "memory: out-of-band headers are OFF by default with 16-byte default tail guard");
     {
+        const std::int64_t u0 = hst.usable_bytes.load();
+        const std::uint64_t p_def = call(s, "HeapAlloc", {heap, 8, 4096});
+        expect(p_def != 0 && (p_def & 15U) == 0U && call(s, "HeapSize", {heap, 0, p_def}) == 4096 &&
+                   call(s, "HeapValidate", {heap, 0, p_def}) == 1 && call(s, "HeapFree", {heap, 0, p_def}) == 1 &&
+                   hst.usable_bytes.load() == u0,
+               "memory: default-off 4 KiB HeapAlloc/HeapSize/HeapValidate/HeapFree round-trip cleanly");
+    }
+    // Enabled mode: out-of-band headers for >= 1 KiB with 16-byte tail guard and full Heap*/Local* parity.
+    {
+        mem.set_oob_headers(true, 16U);
         const std::int64_t u0 = hst.usable_bytes.load();
         const std::int64_t b0 = hst.bytes[0].load();
         const std::int64_t n0 = hst.blocks[0].load();
         const std::uint64_t p4k = call(s, "HeapAlloc", {heap, 8, 4096});
         const std::int64_t u_p4k = hst.usable_bytes.load() - u0;
-        void* ref4k = std::malloc(4096);
-        const std::int64_t ref_u4k = wse::recomp::shim::Memory::usable_size(ref4k);
-        std::free(ref4k);
         bool all_zero = (p4k != 0 && (p4k & 15U) == 0U);
         for (std::size_t i = 0; all_zero && i < 4096U; ++i) {
             if (reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p4k))[i] != 0U) all_zero = false;
         }
-        expect(all_zero && u_p4k == ref_u4k && call(s, "HeapSize", {heap, 0, p4k}) == 4096 &&
+        // Tail guard safety: writing 16 bytes past the requested size stays inside the allocated
+        // slack and does not corrupt HeapSize, HeapValidate, or HeapFree.
+        if (p4k != 0) {
+            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p4k + 4096U)), 0xCC, 16U);
+        }
+        expect(all_zero && u_p4k >= static_cast<std::int64_t>(4096U + 16U) &&
+                   call(s, "HeapSize", {heap, 0, p4k}) == 4096 &&
                    call(s, "HeapValidate", {heap, 0, p4k}) == 1,
-               "memory: 4 KiB HeapAlloc uses exact host size class without +16 header bump");
+               "memory: OOB 4 KiB HeapAlloc keeps 16-byte tail guard and exact HeapSize");
         // HEAP_REALLOC_IN_PLACE_ONLY: grow fails (original intact), shrink succeeds in place.
         *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p4k + 123)) = 0x7A;
         expect(call(s, "HeapReAlloc", {heap, 0x10, p4k, 8192}) == 0 &&
@@ -3841,12 +3856,15 @@ void test_strings_memory() {
         expect(p_shrunk == p4k && call(s, "HeapSize", {heap, 0, p_shrunk}) == 512 &&
                    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p_shrunk + 123)) == 0x7A,
                "memory: side-table HEAP_REALLOC_IN_PLACE_ONLY shrinks in place below threshold");
-        // Grow side-table block across 64 KiB boundary with HEAP_ZERO_MEMORY, then shrink to small with copy.
+        // Grow side-table block across 64 KiB boundary with HEAP_ZERO_MEMORY, verify tail guard, then shrink.
         const std::uint64_t p64k = call(s, "HeapReAlloc", {heap, 8, p_shrunk, 65536});
+        if (p64k != 0) {
+            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p64k + 65536U)), 0xDD, 16U);
+        }
         expect(p64k != 0 && (p64k & 15U) == 0U && call(s, "HeapSize", {heap, 0, p64k}) == 65536 &&
                    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p64k + 123)) == 0x7A &&
                    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p64k + 65535)) == 0,
-               "memory: side-table HeapReAlloc grows to 64 KiB with zero-fill");
+               "memory: side-table HeapReAlloc grows to 64 KiB with zero-fill and tail guard");
         const std::uint64_t p_small = call(s, "HeapReAlloc", {heap, 8, p64k, 256});
         expect(p_small != 0 && call(s, "HeapSize", {heap, 0, p_small}) == 256 &&
                    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p_small + 123)) == 0x7A &&
@@ -3854,6 +3872,7 @@ void test_strings_memory() {
                "memory: side-table HeapReAlloc transitions cleanly back to inline block and frees");
         expect(hst.usable_bytes.load() == u0 && hst.bytes[0].load() == b0 && hst.blocks[0].load() == n0,
                "memory: side-table counters return to exact baseline after frees");
+        mem.set_oob_headers(false);
     }
     const std::uint64_t v = call(s, "VirtualAlloc", {0, 3 * 65536, 0x3000, 0x04});
     alignas(8) std::uint64_t mbi[6] = {};

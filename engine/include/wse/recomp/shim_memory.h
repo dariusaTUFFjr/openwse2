@@ -104,6 +104,31 @@ public:
     }
 
     static constexpr std::uint64_t kProcessHeap = 0x0000000000A10000ULL;  // GetProcessHeap's handle
+    static constexpr std::uint64_t kDefaultTailGuard = 16ULL;
+
+    // Runtime switch for out-of-band headers on blocks >= kSideThreshold (OFF by default so it can
+    // be soak-tested explicitly on device via `<work>/heap_oob.on` / `heap_oob.enable`).
+    // Tradeoff on Android 64-bit Scudo (`AndroidSizeClassConfig`): primary size classes are
+    // `power_of_2 + 16` (`0x00410..0x10010`, where +16 is Scudo's chunk header), so usable class
+    // payloads are exact powers of two (1024..65536). Keeping a 16-byte tail guard (`size + 16`)
+    // prevents small game buffer overruns from corrupting the next Scudo chunk header and enables
+    // demand-paged `calloc` for `HEAP_ZERO_MEMORY`, while still crossing exact power-of-two classes
+    // identically to the inline 16-byte header. Setting `tail_guard = 0` avoids those bumps at the
+    // risk of zero tail slack on exact power-of-two buffers.
+    static std::atomic<bool>& default_oob_headers() noexcept {
+        static std::atomic<bool> enabled{false};
+        return enabled;
+    }
+    static std::atomic<std::uint64_t>& default_oob_tail_guard() noexcept {
+        static std::atomic<std::uint64_t> guard{kDefaultTailGuard};
+        return guard;
+    }
+    void set_oob_headers(bool enabled, std::uint64_t tail_guard = kDefaultTailGuard) noexcept {
+        oob_headers_ = enabled;
+        oob_tail_guard_ = tail_guard;
+    }
+    [[nodiscard]] bool oob_headers() const noexcept { return oob_headers_; }
+    [[nodiscard]] std::uint64_t oob_tail_guard() const noexcept { return oob_tail_guard_; }
 
     // What the game holds in its heaps, for the memory report: live bytes and blocks per heap
     // (slot 0 the process heap, slot k the k-th HeapCreate; later heaps share the last slot),
@@ -149,13 +174,13 @@ public:
     }
 
     // Host-side allocation as HeapAlloc does (used by other shims, e.g. FormatMessage's buffer).
-    // Blocks >= kSideThreshold keep metadata in a sharded side table so exact power-of-two / page
-    // requests (4 KiB, 8 KiB, 64 KiB, ...) are not bumped into the next allocator size class by an
-    // inline 16-byte header (which adds +33%..+50% slack under Android Scudo).
+    // When `oob_headers_` is enabled, blocks >= kSideThreshold keep metadata in a sharded side
+    // table and reserve `oob_tail_guard_` (default 16) trailing slack bytes so small game buffer
+    // overruns cannot corrupt the next Scudo chunk header; `HEAP_ZERO_MEMORY` uses `calloc`.
     std::uint64_t alloc(std::uint64_t heap, std::uint64_t size, bool zero) {
-        if (size >= kSideThreshold) {
-            void* raw = zero ? std::calloc(1U, static_cast<std::size_t>(size))
-                             : std::malloc(static_cast<std::size_t>(size));
+        if (oob_headers_ && size >= kSideThreshold && size <= ~std::uint64_t{0} - oob_tail_guard_) {
+            const std::size_t req = static_cast<std::size_t>(size + oob_tail_guard_);
+            void* raw = zero ? std::calloc(1U, req) : std::malloc(req);
             if (raw == nullptr) {
                 return 0;
             }
@@ -685,6 +710,8 @@ private:
     std::set<std::uint64_t> heaps_;
     std::uint64_t next_heap_ = kProcessHeap;
     std::map<std::uint64_t, Region> regions_;
+    bool oob_headers_ = default_oob_headers().load(std::memory_order_relaxed);
+    std::uint64_t oob_tail_guard_ = default_oob_tail_guard().load(std::memory_order_relaxed);
     std::array<SideShard, kSideShards> side_shards_;
     std::atomic<std::size_t> side_count_{0};
 };

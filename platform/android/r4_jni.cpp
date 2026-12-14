@@ -1340,6 +1340,13 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         }
         // `<work>/script_block.off` turns off only the host statement-block executor (`script_block.h`).
         if (fs::exists(work / "script_block.off", fec)) o.script_block = 0;
+        // `<work>/heap_oob.on` (or `heap_oob.enable`) opts into out-of-band HeapAlloc headers for
+        // blocks >= 1 KiB with a 16-byte tail guard (OFF by default for soak testing).
+        const bool heap_oob = fs::exists(work / "heap_oob.on", fec) || fs::exists(work / "heap_oob.enable", fec);
+        wse::recomp::shim::Memory::default_oob_headers().store(heap_oob, std::memory_order_relaxed);
+        wse::recomp::shim::Memory::default_oob_tail_guard().store(wse::recomp::shim::Memory::kDefaultTailGuard,
+                                                                  std::memory_order_relaxed);
+        if (heap_oob) report("heap_oob: enabled (tail_guard=16 B)\n");
     }
     if (hud) hud->update("Reading the game…");
     if (!game_install->read_file("mb_warband_wse2_x64.exe", o.exe) ||
