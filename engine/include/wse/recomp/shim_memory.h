@@ -17,6 +17,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 #include "wse/recomp/cpu_state.h"
@@ -147,13 +149,37 @@ public:
     }
 
     // Host-side allocation as HeapAlloc does (used by other shims, e.g. FormatMessage's buffer).
+    // Blocks >= kSideThreshold keep metadata in a sharded side table so exact power-of-two / page
+    // requests (4 KiB, 8 KiB, 64 KiB, ...) are not bumped into the next allocator size class by an
+    // inline 16-byte header (which adds +33%..+50% slack under Android Scudo).
     std::uint64_t alloc(std::uint64_t heap, std::uint64_t size, bool zero) {
-        auto* raw = static_cast<std::uint8_t*>(std::malloc(size + kHeader));
+        if (size >= kSideThreshold) {
+            void* raw = zero ? std::calloc(1U, static_cast<std::size_t>(size))
+                             : std::malloc(static_cast<std::size_t>(size));
+            if (raw == nullptr) {
+                return 0;
+            }
+            const auto p = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(raw));
+            if ((p & 15U) == 0U) {
+                {
+                    auto& shard = side_shards_[side_shard_idx(p)];
+                    const std::lock_guard<std::mutex> lock(shard.m);
+                    shard.map.emplace(p, Header{size, heap ^ kMagic});
+                }
+                side_count_.fetch_add(1U, std::memory_order_release);
+                account(heap, static_cast<std::int64_t>(size), 1);
+                stats().usable_bytes.fetch_add(usable_size(raw), std::memory_order_relaxed);
+                account_big(size, 1);
+                return p;
+            }
+            std::free(raw);
+        }
+        auto* raw = static_cast<std::uint8_t*>(std::malloc(static_cast<std::size_t>(size + kHeader)));
         if (raw == nullptr) {
             return 0;
         }
         if (zero) {
-            std::memset(raw + kHeader, 0, size);
+            std::memset(raw + kHeader, 0, static_cast<std::size_t>(size));
         }
         Header h{size, heap ^ kMagic};
         std::memcpy(raw, &h, sizeof(h));
@@ -168,22 +194,33 @@ public:
             return true;
         }
         Header h{};
-        if (!header(p, h)) {
+        if (erase_side(p, h)) {
+            account(h.owner ^ kMagic, -static_cast<std::int64_t>(h.size), -1);
+            account_big(h.size, -1);
+            void* raw = reinterpret_cast<void*>(static_cast<std::uintptr_t>(p));
+            stats().usable_bytes.fetch_sub(usable_size(raw), std::memory_order_relaxed);
+            std::free(raw);
+            return true;
+        }
+        if (!inline_header(p, h)) {
             return false;
         }
         account(h.owner ^ kMagic, -static_cast<std::int64_t>(h.size), -1);
         account_big(h.size, -1);
         h.owner = 0;
-        std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)), &h, sizeof(h));
-        stats().usable_bytes.fetch_sub(usable_size(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader))),
-                                       std::memory_order_relaxed);
-        std::free(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)));
+        void* raw = reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader));
+        std::memcpy(raw, &h, sizeof(h));
+        stats().usable_bytes.fetch_sub(usable_size(raw), std::memory_order_relaxed);
+        std::free(raw);
         return true;
     }
     // The size of a block from `alloc`, or ~0 when it is not one.
     std::uint64_t size_of(std::uint64_t p) const {
         Header h{};
-        return header(p, h) ? h.size : ~std::uint64_t{0};
+        if (find_side(p, h)) {
+            return h.size;
+        }
+        return inline_header(p, h) ? h.size : ~std::uint64_t{0};
     }
 
     std::size_t install() {
@@ -303,31 +340,84 @@ public:
 
 private:
     static constexpr std::uint64_t kHeader = 16;
+    static constexpr std::uint64_t kSideThreshold = 1024ULL;
+    static constexpr std::size_t kSideShards = 16U;
     static constexpr std::uint64_t kMagic = 0x5E4A11C0C0FFEE00ULL;
     struct Header {
         std::uint64_t size;
         std::uint64_t owner;  // heap ^ kMagic while allocated
     };
-    bool header(std::uint64_t p, Header& h) const {
-        if (p < kHeader || (p & 15) != 0) {
+    struct SideShard {
+        mutable std::mutex m;
+        std::unordered_map<std::uint64_t, Header> map;
+    };
+    static std::size_t side_shard_idx(std::uint64_t p) noexcept {
+        return static_cast<std::size_t>(((p >> 16) ^ (p >> 12) ^ (p >> 6)) & (kSideShards - 1U));
+    }
+    bool find_side(std::uint64_t p, Header& h) const {
+        if (p == 0 || (p & 15U) != 0U || side_count_.load(std::memory_order_acquire) == 0U) {
+            return false;
+        }
+        const auto& shard = side_shards_[side_shard_idx(p)];
+        const std::lock_guard<std::mutex> lock(shard.m);
+        const auto it = shard.map.find(p);
+        if (it == shard.map.end()) {
+            return false;
+        }
+        h = it->second;
+        return true;
+    }
+    bool erase_side(std::uint64_t p, Header& h) {
+        if (p == 0 || (p & 15U) != 0U || side_count_.load(std::memory_order_acquire) == 0U) {
+            return false;
+        }
+        auto& shard = side_shards_[side_shard_idx(p)];
+        const std::lock_guard<std::mutex> lock(shard.m);
+        const auto it = shard.map.find(p);
+        if (it == shard.map.end()) {
+            return false;
+        }
+        h = it->second;
+        shard.map.erase(it);
+        side_count_.fetch_sub(1U, std::memory_order_relaxed);
+        return true;
+    }
+    bool inline_header(std::uint64_t p, Header& h) const {
+        if (p < kHeader || (p & 15U) != 0U) {
             return false;
         }
         std::memcpy(&h, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p - kHeader)), sizeof(h));
+        const std::uint64_t owner = h.owner ^ kMagic;
+        if (owner == kProcessHeap) {
+            return true;
+        }
         std::lock_guard<std::mutex> lock(m_);
-        return heaps_.count(h.owner ^ kMagic) != 0 || (h.owner ^ kMagic) == kProcessHeap;
+        return heaps_.count(owner) != 0;
     }
 
     std::uint64_t realloc(CpuState& s, std::uint64_t heap, std::uint32_t flags, std::uint64_t p, std::uint64_t n) {
-        const std::uint64_t old = size_of(p);
-        if (old == ~std::uint64_t{0}) {
+        Header h{};
+        bool is_side = find_side(p, h);
+        if (!is_side && !inline_header(p, h)) {
             teb::set_error(s, teb::kErrorInvalidParameter);
             return 0;
         }
+        const std::uint64_t old = h.size;
         if (n <= old) {
             if ((flags & kHeapZeroMemory) == 0 || n == old) {
                 // Shrinking in place: the recorded size follows (HeapSize reports the new size).
-                Header h{n, heap ^ kMagic};
-                std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)), &h, sizeof(h));
+                const Header updated{n, heap ^ kMagic};
+                if (is_side) {
+                    auto& shard = side_shards_[side_shard_idx(p)];
+                    const std::lock_guard<std::mutex> lock(shard.m);
+                    const auto it = shard.map.find(p);
+                    if (it != shard.map.end()) {
+                        it->second = updated;
+                    }
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p - kHeader)), &updated,
+                                sizeof(updated));
+                }
                 account(heap, -static_cast<std::int64_t>(old - n), 0);
                 account_big(old, -1);
                 account_big(n, 1);
@@ -344,9 +434,11 @@ private:
             return 0;
         }
         std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(q)),
-                    reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)), old < n ? old : n);
+                    reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)),
+                    static_cast<std::size_t>(old < n ? old : n));
         if (n > old && (flags & kHeapZeroMemory) != 0) {
-            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(q + old)), 0, n - old);
+            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(q + old)), 0,
+                        static_cast<std::size_t>(n - old));
         }
         (void)free(p);
         return q;
@@ -593,6 +685,8 @@ private:
     std::set<std::uint64_t> heaps_;
     std::uint64_t next_heap_ = kProcessHeap;
     std::map<std::uint64_t, Region> regions_;
+    std::array<SideShard, kSideShards> side_shards_;
+    std::atomic<std::size_t> side_count_{0};
 };
 
 }  // namespace wse::recomp::shim

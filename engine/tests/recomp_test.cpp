@@ -2984,7 +2984,7 @@ const char* const kNames[] = {
     "SetUnhandledExceptionFilter", "UnhandledExceptionFilter", "CreateTimerQueue", "CreateTimerQueueTimer",
     "ChangeTimerQueueTimer", "DeleteTimerQueueTimer", "GetACP", "GetOEMCP", "MultiByteToWideChar",
     "WideCharToMultiByte", "LCMapStringEx", "CompareStringEx", "GetLocaleInfoEx", "FormatMessageA", "LocalFree",
-    "GetProcessHeap", "HeapAlloc", "HeapFree", "HeapSize", "HeapReAlloc", "VirtualAlloc", "VirtualQuery", "VirtualFree",
+    "GetProcessHeap", "HeapAlloc", "HeapFree", "HeapSize", "HeapReAlloc", "HeapValidate", "VirtualAlloc", "VirtualQuery", "VirtualFree",
     "CreateFileA", "ReadFile", "WriteFile", "DeleteFileA", "GetFileAttributesA", "FindFirstFileA", "FindNextFileA",
     "FindClose", "GetCurrentDirectoryA", "GetTempPathA", "CreateDirectoryA"};
 
@@ -3815,6 +3815,46 @@ void test_strings_memory() {
                *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(q)) == 0x42 &&
                *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(q + 4000)) == 0 && call(s, "HeapFree", {heap, 0, q}) == 1,
            "memory: HeapReAlloc with HEAP_ZERO_MEMORY keeps contents and zeroes the growth; a foreign pointer is refused");
+    // Side-table path (>= 1 KiB): exact allocation without +16 header bump, full Heap*/Local* parity.
+    {
+        const std::int64_t u0 = hst.usable_bytes.load();
+        const std::int64_t b0 = hst.bytes[0].load();
+        const std::int64_t n0 = hst.blocks[0].load();
+        const std::uint64_t p4k = call(s, "HeapAlloc", {heap, 8, 4096});
+        const std::int64_t u_p4k = hst.usable_bytes.load() - u0;
+        void* ref4k = std::malloc(4096);
+        const std::int64_t ref_u4k = wse::recomp::shim::Memory::usable_size(ref4k);
+        std::free(ref4k);
+        bool all_zero = (p4k != 0 && (p4k & 15U) == 0U);
+        for (std::size_t i = 0; all_zero && i < 4096U; ++i) {
+            if (reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p4k))[i] != 0U) all_zero = false;
+        }
+        expect(all_zero && u_p4k == ref_u4k && call(s, "HeapSize", {heap, 0, p4k}) == 4096 &&
+                   call(s, "HeapValidate", {heap, 0, p4k}) == 1,
+               "memory: 4 KiB HeapAlloc uses exact host size class without +16 header bump");
+        // HEAP_REALLOC_IN_PLACE_ONLY: grow fails (original intact), shrink succeeds in place.
+        *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p4k + 123)) = 0x7A;
+        expect(call(s, "HeapReAlloc", {heap, 0x10, p4k, 8192}) == 0 &&
+                   call(s, "HeapSize", {heap, 0, p4k}) == 4096,
+               "memory: side-table HEAP_REALLOC_IN_PLACE_ONLY refuses growth");
+        const std::uint64_t p_shrunk = call(s, "HeapReAlloc", {heap, 0x10, p4k, 512});
+        expect(p_shrunk == p4k && call(s, "HeapSize", {heap, 0, p_shrunk}) == 512 &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p_shrunk + 123)) == 0x7A,
+               "memory: side-table HEAP_REALLOC_IN_PLACE_ONLY shrinks in place below threshold");
+        // Grow side-table block across 64 KiB boundary with HEAP_ZERO_MEMORY, then shrink to small with copy.
+        const std::uint64_t p64k = call(s, "HeapReAlloc", {heap, 8, p_shrunk, 65536});
+        expect(p64k != 0 && (p64k & 15U) == 0U && call(s, "HeapSize", {heap, 0, p64k}) == 65536 &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p64k + 123)) == 0x7A &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p64k + 65535)) == 0,
+               "memory: side-table HeapReAlloc grows to 64 KiB with zero-fill");
+        const std::uint64_t p_small = call(s, "HeapReAlloc", {heap, 8, p64k, 256});
+        expect(p_small != 0 && call(s, "HeapSize", {heap, 0, p_small}) == 256 &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p_small + 123)) == 0x7A &&
+                   call(s, "HeapFree", {heap, 0, p_small}) == 1,
+               "memory: side-table HeapReAlloc transitions cleanly back to inline block and frees");
+        expect(hst.usable_bytes.load() == u0 && hst.bytes[0].load() == b0 && hst.blocks[0].load() == n0,
+               "memory: side-table counters return to exact baseline after frees");
+    }
     const std::uint64_t v = call(s, "VirtualAlloc", {0, 3 * 65536, 0x3000, 0x04});
     alignas(8) std::uint64_t mbi[6] = {};
     const bool q1 = call(s, "VirtualQuery", {v + 0x1234, va(mbi), 48}) == 48 && mbi[0] == v + 0x1000 && mbi[1] == v &&
