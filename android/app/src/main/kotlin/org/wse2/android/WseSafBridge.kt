@@ -2,15 +2,49 @@ package org.wse2.android
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.util.Log
+import java.io.File
 
 class WseSafBridge(
     private val context: Context,
     private val treeUri: Uri
 ) {
     fun treeUriString(): String = treeUri.toString()
+
+    // With "All files access" granted and a folder on the phone's own storage, the folder is read
+    // and written as plain files: much faster than asking the storage provider for each file. The
+    // document ids stay the provider's own ("primary:path/to/file"), so saved folder indexes, the
+    // save mirror and every other user of the folder link work the same in both ways.
+    private val directRoot: File? = directRootFor(treeUri)
+
+    private fun fileOf(docId: String): File? {
+        val root = directRoot ?: return null
+        if (!docId.startsWith(PRIMARY)) return null
+        val rel = docId.substring(PRIMARY.length)
+        if (rel.split('/').any { it == ".." }) return null
+        return if (rel.isEmpty()) root else File(root, rel)
+    }
+
+    private fun childId(parentDocId: String, name: String): String =
+        if (parentDocId.endsWith(":")) parentDocId + name else "$parentDocId/$name"
+
+    private fun parentId(docId: String): String {
+        val slash = docId.lastIndexOf('/')
+        return if (slash >= 0) docId.substring(0, slash) else docId.substring(0, docId.indexOf(':') + 1)
+    }
+
+    private fun listDirect(dir: File, parentDocId: String): Array<String>? {
+        val names = dir.list() ?: return null
+        return Array(names.size) { i ->
+            val f = File(dir, names[i])
+            val isDir = if (f.isDirectory) "1" else "0"
+            "$isDir\t${f.length()}\t${childId(parentDocId, names[i])}\t${names[i]}\t${f.lastModified()}"
+        }
+    }
 
     fun rootDocumentId(): String =
         try {
@@ -20,6 +54,7 @@ class WseSafBridge(
         }
 
     fun listChildren(parentDocId: String): Array<String>? {
+        fileOf(parentDocId)?.let { return listDirect(it, parentDocId) }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -71,6 +106,13 @@ class WseSafBridge(
     // closes it), or returns -1. The game's file reads go through this: reading in Java copied
     // each file several times and left the bytes for the garbage collector (2026-11-23).
     fun openDocumentFd(docId: String): Int {
+        fileOf(docId)?.let { f ->
+            return try {
+                ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
+            } catch (_: Exception) {
+                -1
+            }
+        }
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         return try {
             context.contentResolver.openFileDescriptor(docUri, "r")?.detachFd() ?: -1
@@ -80,6 +122,7 @@ class WseSafBridge(
     }
 
     fun readDocument(docId: String): ByteArray? {
+        fileOf(docId)?.let { f -> return try { f.readBytes() } catch (_: Exception) { null } }
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         return try {
             val pfd = context.contentResolver.openFileDescriptor(docUri, "r") ?: return null
@@ -97,6 +140,16 @@ class WseSafBridge(
         displayName: String,
         data: ByteArray
     ): String? {
+        if (directRoot != null) {
+            val id = existingDocId.ifEmpty { childId(parentDocId, displayName) }
+            val f = fileOf(id) ?: return null
+            return try {
+                f.writeBytes(data)
+                id
+            } catch (_: Exception) {
+                null
+            }
+        }
         return try {
             val targetUri: Uri
             val resultDocId: String
@@ -128,6 +181,11 @@ class WseSafBridge(
     }
 
     fun createDirectory(parentDocId: String, displayName: String): String? {
+        if (directRoot != null) {
+            val id = childId(parentDocId, displayName)
+            val f = fileOf(id) ?: return null
+            return if (f.mkdir() || f.isDirectory) id else null
+        }
         return try {
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
             val created = DocumentsContract.createDocument(
@@ -143,6 +201,7 @@ class WseSafBridge(
     }
 
     fun deleteDocument(docId: String): Boolean {
+        fileOf(docId)?.let { f -> return f.exists() && f.deleteRecursively() }
         return try {
             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
             DocumentsContract.deleteDocument(context.contentResolver, docUri)
@@ -153,6 +212,11 @@ class WseSafBridge(
 
     // Renames a document in place; returns its (possibly new) document id, or null.
     fun renameDocument(docId: String, newName: String): String? {
+        fileOf(docId)?.let { f ->
+            val id = childId(parentId(docId), newName)
+            val to = fileOf(id) ?: return null
+            return if (!to.exists() && f.renameTo(to)) id else null
+        }
         return try {
             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
             val renamed = DocumentsContract.renameDocument(context.contentResolver, docUri, newName)
@@ -165,6 +229,11 @@ class WseSafBridge(
 
     // Moves a document to another directory of the same tree; returns its new document id, or null.
     fun moveDocument(docId: String, sourceParentId: String, targetParentId: String): String? {
+        fileOf(docId)?.let { f ->
+            val id = childId(targetParentId, f.name)
+            val to = fileOf(id) ?: return null
+            return if (!to.exists() && f.renameTo(to)) id else null
+        }
         return try {
             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
             val srcUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, sourceParentId)
@@ -211,6 +280,25 @@ class WseSafBridge(
 
     companion object {
         private const val TAG = "WseSafBridge"
+        private const val PRIMARY = "primary:"
+
+        /** "All files access" is granted (Android 11+). */
+        @JvmStatic
+        fun hasAllFilesAccess(): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+
+        // The phone's own storage, for a folder link on it while all-files access is granted.
+        private fun directRootFor(treeUri: Uri): File? {
+            if (!hasAllFilesAccess() || treeUri.authority != "com.android.externalstorage.documents") return null
+            val treeId = try {
+                DocumentsContract.getTreeDocumentId(treeUri)
+            } catch (_: Exception) {
+                return null
+            }
+            if (!treeId.startsWith(PRIMARY)) return null
+            val root = Environment.getExternalStorageDirectory()
+            return if (root.canRead()) root else null
+        }
 
         // `<configRoot>/config/performance.json` is the one saved copy of the performance and
         // launcher settings; these read, update and apply it through the native serializer.

@@ -488,6 +488,89 @@ void run_all() {
                 // __chkstk only probes the 64 KB frame's pages (reading the TEB through gs, which
                 // Linux does not set up): made a plain ret.
                 *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(kChkstk)) = 0xC3;
+                // crt_native memcpy: the r9 it leaves is the x86 memcpy's (rglFormat reads r9 as the
+                // string for a mod text's stray "% s"). The exe's own memcpy runs here over sizes,
+                // alignments and overlaps; __favor is 0 in the unstarted image, as with the
+                // emulated CPU (no ERMS), so it takes the same path as in the game.
+                {
+                    static constexpr std::uint8_t kMemcpyHead[12] = {0x4C, 0x8B, 0xD9, 0x4C, 0x8B, 0xD2,
+                                                                     0x49, 0x83, 0xF8, 0x10, 0x0F, 0x86};
+                    const auto* text = static_cast<const std::uint8_t*>(map);
+                    const std::uint8_t* found = std::search(text, text + img.size_of_image, kMemcpyHead, kMemcpyHead + 12);
+                    std::size_t checked = 0;
+                    std::size_t bad = 0;
+                    if (found != text + img.size_of_image) {
+                        const void* fn = found;
+                        alignas(16) static std::uint8_t buf[4096];
+                        for (std::uint64_t n = 0; n <= 300U; ++n) {
+                            for (std::uint64_t d = 0; d < 8U; ++d) {
+                                for (std::int64_t delta : {-700, -9, -3, 3, 9, 700}) {
+                                    const std::uint64_t dst = va(buf) + 1024U + d;
+                                    const std::uint64_t src = dst + static_cast<std::uint64_t>(delta);
+                                    std::uint64_t r9 = 0;
+                                    __asm__ volatile(
+                                        "mov %[dst], %%rcx\n\tmov %[src], %%rdx\n\tmov %[n], %%r8\n\t"
+                                        "mov $0x5555555555555555, %%r9\n\tsub $160, %%rsp\n\tcall *%[fn]\n\t"
+                                        "add $160, %%rsp\n\tmov %%r9, %[r9]"
+                                        : [r9] "=r"(r9)
+                                        : [dst] "r"(dst), [src] "r"(src), [n] "r"(n), [fn] "r"(fn)
+                                        : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
+                                    ++checked;
+                                    if (r9 != crt_native::memcpy_r9(dst, src, n) && ++bad <= 5) {
+                                        std::printf("MISMATCH crt_native memcpy r9: n %llu dst&7 %llu delta %lld exe %llx native %llx\n",
+                                                    static_cast<unsigned long long>(n), static_cast<unsigned long long>(d),
+                                                    static_cast<long long>(delta), static_cast<unsigned long long>(r9),
+                                                    static_cast<unsigned long long>(crt_native::memcpy_r9(dst, src, n)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    expect(checked > 10000U && bad == 0U,
+                           "crt_native memcpy: leaves the exe memcpy's r9 for every size, alignment and overlap");
+                    // memset: the native function's rcx rdx r8 r9 r11 against the exe's.
+                    static constexpr std::uint8_t kMemsetHead[7] = {0x4C, 0x8B, 0xD9, 0x49, 0x83, 0xF8, 0x08};
+                    const std::uint8_t* ms = std::search(text, text + img.size_of_image, kMemsetHead, kMemsetHead + 7);
+                    std::size_t ms_checked = 0;
+                    std::size_t ms_bad = 0;
+                    if (ms != text + img.size_of_image) {
+                        const void* fn = ms;
+                        alignas(16) static std::uint8_t fill[4096];
+                        for (std::uint64_t n = 0; n <= 300U; ++n) {
+                            for (std::uint64_t d = 0; d < 8U; ++d) {
+                                const std::uint64_t dst = va(fill) + 64U + d;
+                                std::uint64_t got[5] = {};
+                                __asm__ volatile(
+                                    "mov %[dst], %%rcx\n\tmov $0x3C3C3C3C3C3C3CAB, %%rdx\n\tmov %[n], %%r8\n\t"
+                                    "mov $0x5555555555555555, %%r9\n\tmov $0x7777777777777777, %%r11\n\t"
+                                    "sub $160, %%rsp\n\tcall *%[fn]\n\tadd $160, %%rsp\n\t"
+                                    "mov %%rcx, 0(%[g])\n\tmov %%rdx, 8(%[g])\n\tmov %%r8, 16(%[g])\n\t"
+                                    "mov %%r9, 24(%[g])\n\tmov %%r11, 32(%[g])"
+                                    :
+                                    : [dst] "r"(dst), [n] "r"(n), [fn] "r"(fn), [g] "r"(got)
+                                    : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
+                                CpuState cs{};
+                                cs.gpr[1] = dst;
+                                cs.gpr[2] = 0x3C3C3C3C3C3C3CABULL;
+                                cs.gpr[8] = n;
+                                cs.gpr[9] = 0x5555555555555555ULL;
+                                cs.gpr[11] = 0x7777777777777777ULL;
+                                std::uint64_t ret_slot = 0x140001000ULL;
+                                cs.gpr[4] = va(&ret_slot);
+                                crt_native::memset_fn(&cs);
+                                ++ms_checked;
+                                if ((cs.gpr[1] != got[0] || cs.gpr[2] != got[1] || cs.gpr[8] != got[2] || cs.gpr[9] != got[3] ||
+                                     cs.gpr[11] != got[4]) &&
+                                    ++ms_bad <= 5) {
+                                    std::printf("MISMATCH crt_native memset: n %llu dst&7 %llu\n", static_cast<unsigned long long>(n),
+                                                static_cast<unsigned long long>(d));
+                                }
+                            }
+                        }
+                    }
+                    expect(ms_checked > 2000U && ms_bad == 0U,
+                           "crt_native memset: leaves the exe memset's rcx rdx r8 r9 r11 for every size and alignment");
+                }
                 typedef std::uint64_t(__attribute__((ms_abi)) * OrigFn)(std::uint64_t, std::uint64_t, std::uint64_t);
                 const auto orig_get = reinterpret_cast<OrigFn>(static_cast<std::uintptr_t>(gq::kGetQuadAtPositionVa));
                 const auto orig_contains = reinterpret_cast<OrigFn>(static_cast<std::uintptr_t>(gq::kQuadContainsVa));

@@ -51,4 +51,8 @@
     <string name="game_running_channel">Jogo em execução</string>
     <string name="game_running_title">Jogo em execução</string>
     <string name="game_running_text">O WSE2 continua aberto enquanto você usa outros apps.</string>
+    <string name="all_files_title">Permitir acesso a todos os arquivos?</string>
+    <string name="all_files_text">Assim o jogo lê sua pasta do Mount &amp; Blade muito mais rápido. O Android vai abrir uma página de configurações: ative \"Permitir acesso a todos os arquivos\" para o WSE2 e volte. O jogo também funciona sem isso.</string>
+    <string name="all_files_open">Abrir configurações</string>
+    <string name="all_files_not_now">Agora não</string>
 </resources>

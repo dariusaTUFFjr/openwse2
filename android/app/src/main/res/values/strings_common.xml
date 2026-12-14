@@ -51,4 +51,8 @@
     <string name="game_running_channel">Game running</string>
     <string name="game_running_title">Game running</string>
     <string name="game_running_text">WSE2 stays open while you use other apps.</string>
+    <string name="all_files_title">Allow access to all files?</string>
+    <string name="all_files_text">With this, the game reads your Mount &amp; Blade folder much faster. Android will open a settings page: turn on \"Allow access to all files\" for WSE2, then come back. The game also works without it.</string>
+    <string name="all_files_open">Open settings</string>
+    <string name="all_files_not_now">Not now</string>
 </resources>

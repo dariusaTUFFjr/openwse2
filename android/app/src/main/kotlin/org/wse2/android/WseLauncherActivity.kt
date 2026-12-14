@@ -2,6 +2,7 @@ package org.wse2.android
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -224,6 +225,7 @@ class WseLauncherActivity : ComponentActivity() {
         viewModel.updateMaxDisplayRefreshHz(maxDisplayRefreshHz())
         viewModel.refreshLocalizedStrings()
         if (savedInstanceState == null) showR4ReportIfAsked(intent)
+        if (savedInstanceState == null) askAllFilesAccessOnceForPickedFolder()
         // A run the system ended with the whole app goes on by itself.
         R4StartupRunner.get(application).resumeIfInterrupted()
 
@@ -268,10 +270,65 @@ class WseLauncherActivity : ComponentActivity() {
         outState.putInt(STATE_SELECTED_TAB, viewModel.selectedTab.value.ordinal)
     }
 
+    // "All files access": with it the game folder is read as plain files (WseSafBridge), much
+    // faster than through the storage provider. Asked with a short explanation before the folder
+    // picker, and once at start for a folder picked before; the game works without it as well.
+    private var afterAllFilesAccess: (() -> Unit)? = null
+
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val next = afterAllFilesAccess
+        afterAllFilesAccess = null
+        next?.invoke()
+    }
+
+    private fun askAllFilesAccess(then: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || WseSafBridge.hasAllFilesAccess()) {
+            then()
+            return
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.all_files_title)
+            .setMessage(R.string.all_files_text)
+            .setPositiveButton(R.string.all_files_open) { _, _ ->
+                afterAllFilesAccess = then
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                try {
+                    allFilesAccessLauncher.launch(intent)
+                } catch (_: Throwable) {
+                    try {
+                        allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    } catch (_: Throwable) {
+                        afterAllFilesAccess = null
+                        then()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.all_files_not_now) { _, _ -> then() }
+            .setOnCancelListener { then() }
+            .show()
+    }
+
+    private fun askAllFilesAccessOnceForPickedFolder() {
+        val prefs = getSharedPreferences(PREFS_ALL_FILES, MODE_PRIVATE)
+        if (prefs.getBoolean(PREF_ALL_FILES_ASKED, false) || WseSafBridge.hasAllFilesAccess()) return
+        if (viewModel.installFolder.value.treeUri == null) return
+        prefs.edit().putBoolean(PREF_ALL_FILES_ASKED, true).apply()
+        askAllFilesAccess {}
+    }
+
     private fun openWarbandFolderPicker() {
         if (viewModel.scanState.value.inProgress) {
             return
         }
+        askAllFilesAccess { openWarbandFolderPickerNow() }
+    }
+
+    private fun openWarbandFolderPickerNow() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -383,6 +440,8 @@ class WseLauncherActivity : ComponentActivity() {
 
     companion object {
         private const val STATE_SELECTED_TAB = "wse2.state.SELECTED_TAB"
+        private const val PREFS_ALL_FILES = "wse2_all_files"
+        private const val PREF_ALL_FILES_ASKED = "asked"
 
         const val EXTRA_TREE_URI = "wse2.extra.TREE_URI"
         const val EXTRA_MODULE_NAME = "wse2.extra.MODULE_NAME"

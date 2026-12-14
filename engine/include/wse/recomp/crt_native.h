@@ -22,6 +22,20 @@
 
 namespace wse::recomp::crt_native {
 
+// The r9 the x86 memcpy (1.1.5.6 and 1.1.5.8 alike, the emulated CPU has no ERMS) leaves behind.
+// Callers must not read it, but the game's `rglFormat` does when a mod's text holds a stray `%s`
+// ("8%_shorter" becomes "8% shorter"): it takes r9 as that string. x86: copies of up to 16 bytes and
+// copies ending in a 1..7-byte tail leave the image base (`lea r9, [rip - ...]`, readable memory),
+// the rest leave 0 (printed as "(null)"); a tail is what remains after aligning the destination
+// start (forward copy) or end (overlapping backward copy) to 8 bytes and copying 8-byte words.
+inline constexpr std::uint64_t kExeImageBase = 0x140000000ULL;
+[[nodiscard]] inline std::uint64_t memcpy_r9(std::uint64_t dst, std::uint64_t src, std::uint64_t n) noexcept {
+    if (n <= 16U) return kExeImageBase;
+    const bool backward = src < dst && static_cast<std::int64_t>(dst) < static_cast<std::int64_t>(src + n);
+    const std::uint64_t head = backward ? ((dst + n) & 7U) : ((0U - dst) & 7U);
+    return ((n - head) & 7U) != 0U ? kExeImageBase : 0U;
+}
+
 inline void memmove_fn(CpuState* s) {
     const std::uint64_t dst = s->gpr[1];
     const std::uint64_t src = s->gpr[2];
@@ -30,6 +44,8 @@ inline void memmove_fn(CpuState* s) {
         std::memmove(reinterpret_cast<void*>(static_cast<std::uintptr_t>(dst)),
                      reinterpret_cast<const void*>(static_cast<std::uintptr_t>(src)), static_cast<std::size_t>(n));
     }
+    s->gpr[9] = memcpy_r9(dst, src, n);
+    s->gpr[11] = dst;  // `mov r11, rcx`, as the x86 function
     win64_return(*s, dst);
 }
 
@@ -40,6 +56,15 @@ inline void memset_fn(CpuState* s) {
         std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(dst)), static_cast<int>(s->gpr[2] & 0xFFU),
                     static_cast<std::size_t>(n));
     }
+    // The registers the x86 memset leaves (see memcpy_r9 for why): a fill of 8 bytes or more also
+    // leaves r9 = 0 and rdx = the byte in all 8 lanes; a shorter one leaves r9 and rdx alone.
+    if (n >= 8U) {
+        s->gpr[9] = 0;
+        s->gpr[2] = (s->gpr[2] & 0xFFU) * 0x0101010101010101ULL;
+    }
+    s->gpr[1] = dst + n;
+    s->gpr[8] = 0;
+    s->gpr[11] = dst;
     win64_return(*s, dst);
 }
 

@@ -51,4 +51,8 @@
     <string name="game_running_channel">Игра запущена</string>
     <string name="game_running_title">Игра запущена</string>
     <string name="game_running_text">WSE2 остаётся открытым, пока вы в других приложениях.</string>
+    <string name="all_files_title">Разрешить доступ ко всем файлам?</string>
+    <string name="all_files_text">Так игра будет читать папку Mount &amp; Blade намного быстрее. Android откроет страницу настроек: включите «Доступ ко всем файлам» для WSE2 и вернитесь. Игра работает и без этого.</string>
+    <string name="all_files_open">Открыть настройки</string>
+    <string name="all_files_not_now">Не сейчас</string>
 </resources>

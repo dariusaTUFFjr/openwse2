@@ -51,4 +51,8 @@
     <string name="game_running_channel">游戏运行中</string>
     <string name="game_running_title">游戏运行中</string>
     <string name="game_running_text">使用其他应用时，WSE2 会保持打开。</string>
+    <string name="all_files_title">允许访问所有文件？</string>
+    <string name="all_files_text">允许后，游戏读取你的 Mount &amp; Blade 文件夹会快很多。Android 会打开设置页面：为 WSE2 打开“允许访问所有文件”，然后返回。不允许也可以正常游戏。</string>
+    <string name="all_files_open">打开设置</string>
+    <string name="all_files_not_now">以后再说</string>
 </resources>
