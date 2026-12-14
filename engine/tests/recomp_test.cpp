@@ -7537,15 +7537,29 @@ void test_r6_fmod_audio_and_haptics() {
     {
         const std::vector<std::uint8_t> tone = make_test_wav_pcm16(48000U, 2400U, 330.0F);
         int tone_reads = 0;
+        bool slow_next_read = false;
+        std::string slow_logged_name;
+        std::uint64_t slow_logged_ns = 0U;
+        std::size_t slow_logged_bytes = 0U;
+        int slow_log_count = 0;
         Runtime lrt;
         FmodSteam lfmod(lrt);
         lfmod.read_file = [&](const std::string& path, std::vector<std::uint8_t>& out) -> bool {
-            if (path == "Sounds/lazy_tone.wav" || path == "Music/lazy_stream.wav") {
+            if (path == "Sounds/lazy_tone.wav" || path == "Music/lazy_stream.wav" || path == "Sounds/slow_tone.wav") {
                 ++tone_reads;
+                if (slow_next_read && path == "Sounds/slow_tone.wav") {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(6));
+                }
                 out = tone;
                 return true;
             }
             return false;
+        };
+        lfmod.on_slow_read = [&](const std::string& name, std::uint64_t read_ns, std::size_t bytes) {
+            ++slow_log_count;
+            slow_logged_name = name;
+            slow_logged_ns = read_ns;
+            slow_logged_bytes = bytes;
         };
         wse::platform::CaptureAudioDevice ldev;
         expect(ldev.open(wse::platform::AudioDeviceSpec{48000U, 2U}), "lazy FMOD: open CaptureAudioDevice");
@@ -7575,6 +7589,8 @@ void test_r6_fmod_audio_and_haptics() {
                      {lsys, reinterpret_cast<std::uintptr_t>(p_str), kFmod2D | kFmodLoopOff, 0U,
                       reinterpret_cast<std::uintptr_t>(&s_str)}) == 0U && s_str != 0U,
                "lazy FMOD: createStream WAV");
+        auto& lstats = FmodSteam::load_stats();
+        const std::uint64_t reads_before_play = lstats.play_reads.load(std::memory_order_relaxed);
         const std::int64_t bytes_after_create = FmodSteam::sound_bytes_live().load(std::memory_order_relaxed);
         expect(bytes_after_create == bytes_before,
                "lazy FMOD: unplayed file-backed WAV and stream hold 0 bytes in sound_bytes_live");
@@ -7633,6 +7649,28 @@ void test_r6_fmod_audio_and_haptics() {
         expect(lfmod.pump_once(1024U, 512U) == 1024U && ldev.rms_left() > 0.05,
                "lazy FMOD: lazy stream loads on first play and mixes audio");
         expect(tone_reads == 4, "lazy FMOD: 2 header probes + 2 first-play reloads");
+        expect(lstats.play_reads.load(std::memory_order_relaxed) == reads_before_play + 2U,
+               "lazy FMOD: first-play read counter tracks lazy reloads");
+        expect(slow_log_count == 0, "lazy FMOD: fast first-play reads do not trigger slow-read log");
+
+        // Slow first-play read (> 5 ms) updates play_read_max_ns and triggers on_slow_read callback.
+        std::uint64_t s_slow = 0, ch_slow = 0;
+        const char* p_slow = "Sounds/slow_tone.wav";
+        expect(lcall("?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                     {lsys, reinterpret_cast<std::uintptr_t>(p_slow), kFmod2D | kFmodLoopOff, 0U,
+                      reinterpret_cast<std::uintptr_t>(&s_slow)}) == 0U && s_slow != 0U,
+               "lazy FMOD: createSound slow WAV");
+        slow_next_read = true;
+        lstats.play_read_max_ns.store(0U, std::memory_order_relaxed);
+        expect(lcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                     {lsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), s_slow, 0U,
+                      reinterpret_cast<std::uintptr_t>(&ch_slow)}) == 0U,
+               "lazy FMOD: play slow WAV");
+        expect(slow_log_count == 1 && slow_logged_name == "Sounds/slow_tone.wav" &&
+                   slow_logged_bytes == tone.size() && slow_logged_ns >= FmodSteam::kSlowReadLogNs &&
+                   lstats.play_read_max_ns.load(std::memory_order_relaxed) >= FmodSteam::kSlowReadLogNs &&
+                   lstats.play_reads.load(std::memory_order_relaxed) == reads_before_play + 3U,
+               "lazy FMOD: slow first-play read (>5 ms) is counted and reported via on_slow_read");
     }
 
     // H7: Unpositioned 3D sound does NOT trigger haptics until set3DAttributes supplies position,

@@ -1086,14 +1086,18 @@ void log_memory_line() {
         auto& ls = wse::recomp::shim::FmodSteam::load_stats();
         const std::uint64_t creates = ls.creates.exchange(0U);
         const std::uint64_t create_ms = ls.create_ns.exchange(0U) / 1000000U;
+        const std::uint64_t pread = ls.play_reads.exchange(0U);
+        const std::uint64_t pread_ms = ls.play_read_ns.exchange(0U) / 1000000U;
+        const std::uint64_t pread_max_ms = ls.play_read_max_ns.exchange(0U) / 1000000U;
         const std::uint64_t pdec = ls.play_decodes.exchange(0U);
         const std::uint64_t pdec_ms = ls.play_decode_ns.exchange(0U) / 1000000U;
         const std::uint64_t pdec_max_ms = ls.play_decode_max_ns.exchange(0U) / 1000000U;
         report("audio: underruns=" + std::to_string(ur) + " silent_ms=" + std::to_string(ur_frames / 48U) +
                " mixer_max_gap_ms=" + std::to_string(gap_us / 1000) + " sounds_created=" + std::to_string(creates) +
-               " create_ms=" + std::to_string(create_ms) + " first_play_decodes=" + std::to_string(pdec) +
-               " decode_ms=" + std::to_string(pdec_ms) + " decode_max_ms=" + std::to_string(pdec_max_ms) +
-               " (last 30 s)\n");
+               " create_ms=" + std::to_string(create_ms) + " first_play_reads=" + std::to_string(pread) +
+               " read_ms=" + std::to_string(pread_ms) + " read_max_ms=" + std::to_string(pread_max_ms) +
+               " first_play_decodes=" + std::to_string(pdec) + " decode_ms=" + std::to_string(pdec_ms) +
+               " decode_max_ms=" + std::to_string(pdec_max_ms) + " (last 30 s)\n");
     }
     log_threads_line();
     log_d3d_top_line();
@@ -2193,6 +2197,12 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             }
             while (!p.empty() && p.front() == '/') p.erase(p.begin());
             return (ivfs != nullptr && ivfs->read_file(p, out)) || (uvfs != nullptr && uvfs->read_file(p, out));
+        };
+        fmod.on_slow_read = [](const std::string& name, std::uint64_t read_ns, std::size_t bytes) {
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "audio_slow_read: %.2f ms (%zu KiB) %s\n",
+                          static_cast<double>(read_ns) / 1e6, (bytes + 1023U) / 1024U, name.c_str());
+            report(buf);
         };
         std::shared_ptr<HudNotifier> hud_cb = g_active_hud;
         fmod.on_haptic = [hud_cb](const wse::recomp::shim::CombatHapticPulse& pulse) {

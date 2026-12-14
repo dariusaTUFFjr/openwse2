@@ -93,15 +93,18 @@ public:
         static std::atomic<std::int64_t> n{0};
         return n;
     }
-    // Time in createSound (file read and header or decode), and the decodes a first play does
-    // (`decode_on_play`), for the report's audio line; the report exchanges them.
+    // Time in createSound (file read and header or decode), lazy first-play file reads, and
+    // first-play decodes (`decode_on_play`), for the report's audio line; the report exchanges them.
     struct LoadStats {
         std::atomic<std::uint64_t> create_ns{0}, creates{0};
+        std::atomic<std::uint64_t> play_read_ns{0}, play_reads{0}, play_read_max_ns{0};
         std::atomic<std::uint64_t> play_decode_ns{0}, play_decodes{0}, play_decode_max_ns{0};
     };
     static LoadStats& load_stats() noexcept { static LoadStats st; return st; }
+    static constexpr std::uint64_t kSlowReadLogNs = 5'000'000ULL;
 
     using ReadFileFn = std::function<bool(const std::string& path, std::vector<std::uint8_t>& out)>;
+    using SlowReadFn = std::function<void(const std::string& name, std::uint64_t read_ns, std::size_t bytes)>;
     using HapticFn = std::function<void(const CombatHapticPulse& pulse)>;
     using CreatedHook = std::function<void(FmodSteam&)>;
 
@@ -122,6 +125,7 @@ public:
 
     // Embedder hooks (safe to configure from `created_hook()` or before `install()`).
     ReadFileFn read_file;
+    SlowReadFn on_slow_read;
     HapticFn on_haptic;
     // Reopens the output after a route change (headphones, Bluetooth). Runs on the mixer thread
     // WITHOUT the mixer lock, so game-thread FMOD calls never wait for a reopen; only the few
@@ -1230,9 +1234,23 @@ private:
                 }
             }
             if (need_read && read_file && !name.empty()) {
+                const auto t0 = std::chrono::steady_clock::now();
                 std::vector<std::uint8_t> disk_bytes;
-                if (read_file(name, disk_bytes) && !disk_bytes.empty()) {
+                const bool read_ok = read_file(name, disk_bytes) && !disk_bytes.empty();
+                const auto ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+                LoadStats& st = load_stats();
+                st.play_reads.fetch_add(1U, std::memory_order_relaxed);
+                st.play_read_ns.fetch_add(ns, std::memory_order_relaxed);
+                std::uint64_t prev = st.play_read_max_ns.load(std::memory_order_relaxed);
+                while (prev < ns && !st.play_read_max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+                }
+                const std::size_t sz = read_ok ? disk_bytes.size() : 0U;
+                if (read_ok) {
                     bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(disk_bytes));
+                }
+                if (ns >= kSlowReadLogNs && on_slow_read) {
+                    on_slow_read(name, ns, sz);
                 }
             }
             if (to_decode) {
