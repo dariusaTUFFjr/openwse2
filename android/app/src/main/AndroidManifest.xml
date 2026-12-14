@@ -66,6 +66,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Ahead-of-time translation and a test run of the user's game, started by the user, with progress and a Stop button" />
         </service>
+        <!-- Keeps the game's `:recomp` process alive while the player is in another app. -->
+        <service
+            android:name=".GameKeepAliveService"
+            android:exported="false"
+            android:process=":recomp"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user's running game alive while they briefly switch to another app" />
+        </service>
     </application>
 
 </manifest>

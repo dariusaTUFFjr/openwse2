@@ -48,4 +48,7 @@
     <string name="common_missing_files_many">%1$d arquivos ausentes</string>
     <string name="common_missing_files_generic">Arquivos ausentes</string>
     <string name="common_required_files_unverified">Não foi possível verificar os arquivos obrigatórios do Warband.</string>
+    <string name="game_running_channel">Jogo em execução</string>
+    <string name="game_running_title">Jogo em execução</string>
+    <string name="game_running_text">O WSE2 continua aberto enquanto você usa outros apps.</string>
 </resources>

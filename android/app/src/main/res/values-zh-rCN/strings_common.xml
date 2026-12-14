@@ -48,4 +48,7 @@
     <string name="common_missing_files_many">缺少 %1$d 个文件</string>
     <string name="common_missing_files_generic">缺少文件</string>
     <string name="common_required_files_unverified">无法验证所需的 Warband 文件。</string>
+    <string name="game_running_channel">游戏运行中</string>
+    <string name="game_running_title">游戏运行中</string>
+    <string name="game_running_text">使用其他应用时，WSE2 会保持打开。</string>
 </resources>

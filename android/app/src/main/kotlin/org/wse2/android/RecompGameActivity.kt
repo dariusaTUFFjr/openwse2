@@ -175,6 +175,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         super.onCreate(savedInstanceState)
         activeModule = intent.getStringExtra(EXTRA_MODULE).orEmpty().ifEmpty { "Native" }
         loadPrefs()
+        GameKeepAliveService.start(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
@@ -578,6 +579,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             } catch (_: Throwable) {
             }
         }
+        GameKeepAliveService.stop(this)
         // End the isolated `:recomp` process so the next run starts with clean fixed-address maps.
         Process.killProcess(Process.myPid())
     }

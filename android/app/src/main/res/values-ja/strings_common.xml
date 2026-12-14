@@ -48,4 +48,7 @@
     <string name="common_missing_files_many">ファイルが%1$d件不足</string>
     <string name="common_missing_files_generic">ファイル不足</string>
     <string name="common_required_files_unverified">必要なWarbandファイルを確認できませんでした。</string>
+    <string name="game_running_channel">ゲーム実行中</string>
+    <string name="game_running_title">ゲーム実行中</string>
+    <string name="game_running_text">他のアプリを使っている間もWSE2は開いたままです。</string>
 </resources>

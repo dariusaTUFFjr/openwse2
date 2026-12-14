@@ -48,4 +48,7 @@
     <string name="common_missing_files_many">%1$d Dateien fehlen</string>
     <string name="common_missing_files_generic">Dateien fehlen</string>
     <string name="common_required_files_unverified">Erforderliche Warband-Dateien konnten nicht geprüft werden.</string>
+    <string name="game_running_channel">Spiel läuft</string>
+    <string name="game_running_title">Spiel läuft</string>
+    <string name="game_running_text">WSE2 bleibt offen, während du andere Apps nutzt.</string>
 </resources>

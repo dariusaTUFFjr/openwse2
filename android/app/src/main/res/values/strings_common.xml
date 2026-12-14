@@ -48,4 +48,7 @@
     <string name="common_missing_files_many">%1$d files missing</string>
     <string name="common_missing_files_generic">Files missing</string>
     <string name="common_required_files_unverified">Required Warband files could not be verified.</string>
+    <string name="game_running_channel">Game running</string>
+    <string name="game_running_title">Game running</string>
+    <string name="game_running_text">WSE2 stays open while you use other apps.</string>
 </resources>

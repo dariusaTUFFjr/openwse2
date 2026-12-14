@@ -48,4 +48,7 @@
     <string name="common_missing_files_many">Нет файлов: %1$d</string>
     <string name="common_missing_files_generic">Не хватает файлов</string>
     <string name="common_required_files_unverified">Не удалось проверить обязательные файлы Warband.</string>
+    <string name="game_running_channel">Игра запущена</string>
+    <string name="game_running_title">Игра запущена</string>
+    <string name="game_running_text">WSE2 остаётся открытым, пока вы в других приложениях.</string>
 </resources>
