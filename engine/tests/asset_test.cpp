@@ -33,6 +33,7 @@
 #include "wse/platform/postfx_shaders.h"
 #include "wse/platform/vfs.h"
 #include "wse/recomp/d3d9_shader.h"
+#include "wse/recomp/d3d9_shader_patch.h"
 
 namespace {
 
@@ -2169,6 +2170,121 @@ void test_p5_lowering_review_regressions() {
                    compiler->compile_vulkan_glsl_to_spirv(raw.glsl, SpirvStage::Fragment, "main",
                                                           raw_spv, nullptr, &raw_log),
                "raw lowering keeps #if blocks in place and renames macro bodies");
+    }
+
+    // The character-shadow shortcut (d3d9_shader_patch.h) on the real translation of WSE2's
+    // character_shadow_SHDWNVIDIA pixel shader: patched, it still compiles; other text is left alone.
+    {
+        std::string g = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix; } u;
+layout(set = 1, binding = 7) uniform sampler2DShadow s7;
+layout(set = 1, binding = 12) uniform sampler2D s12;
+layout(constant_id = 0) const int wse_alpha_func = 0;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(constant_id = 2) const uint wse_cmp_spec = 0u;
+layout(constant_id = 4) const uint wse_sat = 0u;
+layout(location = 12) in vec4 v0;
+layout(location = 0) in vec4 v1;
+layout(location = 10) in vec4 v2;
+layout(location = 2) in vec4 v3;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 oC1 = vec4(0.0);
+    vec4 oC2 = vec4(0.0);
+    vec4 oC3 = vec4(0.0);
+    vec4 vPos = vec4(gl_FragCoord.xy - 0.5, 0.0, 0.0);
+    vec4 vFace = vec4(gl_FrontFacing ? 1.0 : -1.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    vec4 r2 = vec4(0.0);
+    vec4 r3 = vec4(0.0);
+    int aL0 = 0;
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r0.xy = ((vec4(-1.0, 0.0, 2.0, 4.0))).xy;
+        r1.xyzw = ((u.c[0]).xyxx * (r0).xxyy + (v3)).xyzw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r2.xy = ((u.c[1]) + (v3)).xy;
+        r2.zw = ((v3)).zw;
+        r2.xyzw = (vec4(textureProj(s7, (r2)))).xyzw;
+        r0.z = ((r2).xxxx * (vec4(-1.0, 0.0, 2.0, 4.0)).zzzz + (r1).xxxx).z;
+        r1.xy = ((u.c[2]) + (v3)).xy;
+        r1.zw = ((v3)).zw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r0.z = ((r0).zzzz + (r1).xxxx).z;
+        r1.xy = ((u.c[3]) + (v3)).xy;
+        r1.zw = ((v3)).zw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r0.z = ((r1).xxxx * (vec4(-1.0, 0.0, 2.0, 4.0)).zzzz + (r0).zzzz).z;
+        r1.xyzw = (vec4(textureProj(s7, (v3)))).xyzw;
+        r0.z = ((r1).xxxx * (vec4(-1.0, 0.0, 2.0, 4.0)).wwww + (r0).zzzz).z;
+        r1.xy = ((u.c[4]) + (v3)).xy;
+        r1.zw = ((v3)).zw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r0.z = ((r1).xxxx * (vec4(-1.0, 0.0, 2.0, 4.0)).zzzz + (r0).zzzz).z;
+        r1.xy = ((u.c[5]) + (v3)).xy;
+        r1.zw = ((v3)).zw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r0.z = ((r0).zzzz + (r1).xxxx).z;
+        r1.xy = ((u.c[6]) + (v3)).xy;
+        r1.zw = ((v3)).zw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r0.z = ((r1).xxxx * (vec4(-1.0, 0.0, 2.0, 4.0)).zzzz + (r0).zzzz).z;
+        r1.xyzw = ((u.c[0]).xyxx * abs(r0).xxyy + (v3)).xyzw;
+        r1.xyzw = (vec4(textureProj(s7, (r1)))).xyzw;
+        r0.x = ((r0).zzzz + (r1).xxxx).x;
+        r0.x = ((r0).xxxx * (vec4(0.0625, 0.0500000007, -0.0234375, 0.0234375)).xxxx).x;
+    } else {
+        r0.xyzw = (vec4(textureProj(s7, (v3)))).xyzw;
+    }
+    r0.x = ((r0).xxxx + (vec4(0.0625, 0.0500000007, -0.0234375, 0.0234375)).yyyy).x;
+    r1.xyzw = (texture(s12, (v1).xy)).xyzw;
+    r0.y = (clamp((-(vec4(-1.0, 0.0, 2.0, 4.0)).xxxx) + (-(v1).yyyy), 0.0, 1.0)).y;
+    r0.y = ((r0).yyyy * (r0).yyyy).y;
+    r2.xyzw = ((r0).yyyy * (vec4(0.0625, 0.0500000007, -0.0234375, 0.0234375)).zwww + (v1).xyxy).xyzw;
+    r3.xyzw = (texture(s12, (r2).xy)).xyzw;
+    r0.z = ((r1).xxxx + (r3).wwww).z;
+    r1.xyzw = (texture(s12, (r2).zwzw.xy)).xyzw;
+    r0.z = ((r0).zzzz + (r1).wwww).z;
+    r1.xy = ((r0).yyyy * (vec4(0.0, 0.046875, 0.0703125, 0.200000003)) + (v1)).xy;
+    r1.xyzw = (texture(s12, (r1).xy)).xyzw;
+    r0.z = ((r0).zzzz + (r1).wwww).z;
+    r0.yw = ((r0).yyyy * (vec4(0.0, 0.046875, 0.0703125, 0.200000003)).xxzz + (v1).xxzy).yw;
+    r1.xyzw = (texture(s12, (r0).ywzw.xy)).xyzw;
+    r0.y = ((r0).zzzz + (r1).wwww).y;
+    r0.y = ((r0).yyyy * (v2).wwww).y;
+    r0.x = ((r0).xxxx * (r0).yyyy).x;
+    oC0.w = (clamp((r0).xxxx * (vec4(0.0, 0.046875, 0.0703125, 0.200000003)).wwww, 0.0, 1.0)).w;
+    r0.x = ((vec4(-1.0, 0.0, 2.0, 4.0)).xxxx + (v0).xxxx).x;
+    r1.x = ((vec4(-1.0, 0.0, 2.0, 4.0)).xxxx).x;
+    r0.x = (clamp((u.c[7]).wwww * (r0).xxxx + (-(r1).xxxx), 0.0, 1.0)).x;
+    r0.y = (vec4(log2(abs((r0).xxxx.x)))).y;
+    r0.yzw = ((r0).yyyy * (u.c[8]).xxyz).yzw;
+    r1.x = (vec4(exp2((r0).yyyy.x))).x;
+    r1.y = (vec4(exp2((r0).zzzz.x))).y;
+    r1.z = (vec4(exp2((r0).wwww.x))).z;
+    r2.xyz = (mix((r0).xxxx, (r1), (u.c[8]).wwww)).xyz;
+    r0.xyz = ((-(u.c[7])) + (v2)).xyz;
+    oC0.xyz = ((r2) * (r0) + (u.c[7])).xyz;
+    if (wse_alpha_func != 0) { float a8 = floor(clamp(oC0.a, 0.0, 1.0) * 255.0 + 0.5); float ar = u.posfix.y; bool ok = true; if (wse_alpha_func == 1) ok = false; else if (wse_alpha_func == 2) ok = a8 < ar; else if (wse_alpha_func == 3) ok = a8 == ar; else if (wse_alpha_func == 4) ok = a8 <= ar; else if (wse_alpha_func == 5) ok = a8 > ar; else if (wse_alpha_func == 6) ok = a8 != ar; else if (wse_alpha_func == 7) ok = a8 >= ar; if (!ok) discard; }
+    out_oC0 = wse_sat != 0u ? clamp(oC0, 0.0, 1.0) : oC0;
+}
+
+)WSEGLSL";
+        const std::string before = g;
+        const bool patched = wse::recomp::d3d9sh::skip_empty_character_shadow(g);
+        std::vector<std::uint32_t> spv;
+        std::string log;
+        expect(patched && g != before && g.find("dFdxFine(wse_w)") != std::string::npos &&
+                   g.find("r0.yzw = q0.yzw;") != std::string::npos &&
+                   compiler->compile_vulkan_glsl_to_spirv(g, SpirvStage::Fragment, "main", spv, nullptr, &log),
+               "character shadow: the empty-shape shortcut applies and compiles");
+        std::string again = g;
+        expect(!wse::recomp::d3d9sh::skip_empty_character_shadow(again) && again == g,
+               "character shadow: a patched shader is not patched twice");
+        std::string other = "#version 450\nvoid main() {}\n";
+        expect(!wse::recomp::d3d9sh::skip_empty_character_shadow(other) && other == "#version 450\nvoid main() {}\n",
+               "character shadow: other shaders are left unchanged");
     }
 
     // 7-11. Declarations and scoping.

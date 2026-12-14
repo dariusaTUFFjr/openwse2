@@ -16,6 +16,7 @@
 #include "wse/platform/frame_presenter.h"
 #include "wse/platform/postfx_shaders.h"
 #include "wse/recomp/d3d9_shader.h"
+#include "wse/recomp/d3d9_shader_patch.h"
 
 #include <algorithm>
 #include <array>
@@ -7586,6 +7587,7 @@ void main() {
             return false;
         }
         if (cs.no_shadow) strip_shadow_reads(cs.info.glsl, cs.shadow_samplers);
+        if (cs.is_pixel) (void)d3d9sh::skip_empty_character_shadow(cs.info.glsl);
         if (cs.is_pixel) {
             const std::string& g = cs.info.glsl;
             cs.kills = g.find("0.0) discard;") != std::string::npos ||
