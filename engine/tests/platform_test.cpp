@@ -4805,7 +4805,7 @@ void test_r5a_vulkan_d3d9_backend() {
                     wse::recomp::D3d9DrawState vc_st = st;
                     vc_st.vs = 108;
                     vc_st.ps = 109;
-                    vc_st.render_targets[0] = 0;
+                    vc_st.render_target = 0;
                     vc_st.depth_stencil = 0;
                     vc_st.rs[7] = 0;
                     vc_st.rs[14] = 0;
