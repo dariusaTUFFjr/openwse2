@@ -46,6 +46,7 @@ struct Layout {
     std::uint64_t skip_statement;     // ?g_skipStatement@@3HA (int)
     std::uint64_t script_error;       // ?g_scriptError@@3_NA (bool)
     std::uint64_t game;               // ?g_game@@3PEAVmbGame@@EA
+    std::uint64_t mission;            // ?g_mission@@3PEAVmbMission@@EA
     std::uint64_t cur_call_stack;     // ?g_curCallStack@@3PEAVmbCallStack@@EA
     std::uint64_t show_sim_stats;     // ?bShowSimulationStats@General@rglConfig@@2_NA (bool)
     std::uint64_t sim_stats;          // ?g_simulationStats@@3VmbSimulationStats@@A (+0xE0: blocks run, double)
@@ -71,6 +72,8 @@ struct Layout {
     std::uint64_t stmt_execute;     // ?execute@mbStatement@@QEAA_NPEA_JH_N@Z
     // FNV-1a 64 of the bytes of block_execute .. raw_index (sizes in kHashedSizes).
     std::uint64_t code_hash;
+    // sizeof(mbAgent): 0x9620 in v1.1.5.6, 0x9640 in v1.1.5.8 (not a VA, not relocated).
+    std::uint64_t agent_size;
 
     std::uint64_t pool_index() const { return timer_initialized + 4; }
     std::uint64_t pool_locals() const { return parser_error_msg + 0x18; }  // std::vector<__int64*>
@@ -84,14 +87,16 @@ struct Layout {
 inline constexpr std::uint32_t kHashedSizes[7] = {0x8C0, 0x5A6, 0x1BC, 0x88, 0x46, 0x78, 0x8F};
 
 inline constexpr Layout kBuilds[2] = {
-    {"1.1.5.6", 0x14061FEBCULL, 0x14061FE83ULL, 0x140620070ULL, 0x14061FEC0ULL, 0x14061FF3FULL, 0x1406B4D20ULL,
-     0x1406B58C0ULL, 0x14061FEB0ULL, 0x1406226A0ULL, 0x140618819ULL, 0x1406A0AF0ULL, 0x1406639F0ULL, 0x14055B8A8ULL,
-     0x1401F6B50ULL, 0x1401F7A90ULL, 0x1401F8080ULL, 0x1401C61F0ULL, 0x1401C6280ULL, 0x140085680ULL, 0x140085710ULL,
-     0x1401F7410ULL, 0x1401C6110ULL, 0x1401C4E30ULL, 0x1403513C0ULL, 0x1401C62D0ULL, 0x6CD01F2CE069546BULL},
-    {"1.1.5.8", 0x140637FD0ULL, 0x140637F87ULL, 0x1406381A0ULL, 0x140637FC8ULL, 0x140638074ULL, 0x1406CD040ULL,
-     0x1406CDBE0ULL, 0x140637FBCULL, 0x14063A7C8ULL, 0x14063064EULL, 0x1406B8DA0ULL, 0x14067BCA0ULL, 0x1405709E8ULL,
-     0x1401FD410ULL, 0x1401FE350ULL, 0x1401FE940ULL, 0x1401CC770ULL, 0x1401CC800ULL, 0x140086150ULL, 0x1400861E0ULL,
-     0x1401FDCD0ULL, 0x1401CC690ULL, 0x1401CB3B0ULL, 0x14036D110ULL, 0x1401CC850ULL, 0xDFE3F1CDBDB6395BULL},
+    {"1.1.5.6", 0x14061FEBCULL, 0x14061FE83ULL, 0x140620070ULL, 0x140620078ULL, 0x14061FEC0ULL, 0x14061FF3FULL,
+     0x1406B4D20ULL, 0x1406B58C0ULL, 0x14061FEB0ULL, 0x1406226A0ULL, 0x140618819ULL, 0x1406A0AF0ULL, 0x1406639F0ULL,
+     0x14055B8A8ULL, 0x1401F6B50ULL, 0x1401F7A90ULL, 0x1401F8080ULL, 0x1401C61F0ULL, 0x1401C6280ULL, 0x140085680ULL,
+     0x140085710ULL, 0x1401F7410ULL, 0x1401C6110ULL, 0x1401C4E30ULL, 0x1403513C0ULL, 0x1401C62D0ULL,
+     0x6CD01F2CE069546BULL, 0x9620ULL},
+    {"1.1.5.8", 0x140637FD0ULL, 0x140637F87ULL, 0x1406381A0ULL, 0x1406381A8ULL, 0x140637FC8ULL, 0x140638074ULL,
+     0x1406CD040ULL, 0x1406CDBE0ULL, 0x140637FBCULL, 0x14063A7C8ULL, 0x14063064EULL, 0x1406B8DA0ULL, 0x14067BCA0ULL,
+     0x1405709E8ULL, 0x1401FD410ULL, 0x1401FE350ULL, 0x1401FE940ULL, 0x1401CC770ULL, 0x1401CC800ULL, 0x140086150ULL,
+     0x1400861E0ULL, 0x1401FDCD0ULL, 0x1401CC690ULL, 0x1401CB3B0ULL, 0x14036D110ULL, 0x1401CC850ULL,
+     0xDFE3F1CDBDB6395BULL, 0x9640ULL},
 };
 
 namespace detail {
@@ -122,7 +127,7 @@ inline std::uint64_t code_hash(const Layout& l, std::uint64_t delta) {
 
 // Each address of `l` moved by `delta` (the tests map the exe elsewhere).
 inline Layout relocated(Layout l, std::uint64_t delta) {
-    for (std::uint64_t* a : {&l.skip_statement, &l.script_error, &l.game, &l.cur_call_stack, &l.show_sim_stats, &l.sim_stats,
+    for (std::uint64_t* a : {&l.skip_statement, &l.script_error, &l.game, &l.mission, &l.cur_call_stack, &l.show_sim_stats, &l.sim_stats,
                              &l.profiling, &l.timer_initialized, &l.parser_error_msg, &l.zero_init_locals, &l.script_manager,
                              &l.basic_game, &l.param_error_fmt, &l.block_execute, &l.end_loop, &l.can_loop, &l.parse_operand,
                              &l.return_value, &l.party_forward, &l.raw_index, &l.start_loop, &l.print, &l.script_error_fn,
@@ -137,7 +142,8 @@ inline Layout relocated(Layout l, std::uint64_t delta) {
 inline const Layout* select(const std::function<std::uint64_t(const char*)>& pdb_va, std::uint64_t delta = 0) {
     for (const Layout& l : kBuilds) {
         if (pdb_va("?g_skipStatement@@3HA") != l.skip_statement || pdb_va("?g_scriptError@@3_NA") != l.script_error ||
-            pdb_va("?g_game@@3PEAVmbGame@@EA") != l.game || pdb_va("?g_curCallStack@@3PEAVmbCallStack@@EA") != l.cur_call_stack ||
+            pdb_va("?g_game@@3PEAVmbGame@@EA") != l.game || pdb_va("?g_mission@@3PEAVmbMission@@EA") != l.mission ||
+            pdb_va("?g_curCallStack@@3PEAVmbCallStack@@EA") != l.cur_call_stack ||
             pdb_va("?bShowSimulationStats@General@rglConfig@@2_NA") != l.show_sim_stats ||
             pdb_va("?g_simulationStats@@3VmbSimulationStats@@A") != l.sim_stats ||
             pdb_va("?g_profiling@@3VWSEProfiling@@A") != l.profiling || pdb_va("?m_bTimerInitialized@@3HA") != l.timer_initialized ||
@@ -315,8 +321,9 @@ private:
     }
 
     // `mbStatementBlock::endLoop` (0x1401F7A90) with its `canLoop` (0x1401F8080) for try_begin,
-    // try_for_range, try_for_range_backwards and try_for_parties into a register or local; false
-    // (nothing changed) for the other loops, left to the translated endLoop.
+    // try_for_range, try_for_range_backwards, try_for_parties and plain try_for_agents (<= 1
+    // operand, no radius/grid filter) into a register or local; false (nothing changed) for the
+    // other loops, left to the translated endLoop.
     bool end_loop_here(std::uint64_t blk, std::uint64_t locals, std::uint64_t lm, std::int32_t& i) const {
         const std::int32_t n = detail::rd<std::int32_t>(lm + 0x1C00);
         if (n == 0) {
@@ -335,7 +342,9 @@ private:
             case 6:
             case 7:
             case 11: break;
-            case 12:
+            case 12:  // try_for_agents: native for plain 1-operand form; radius/grid form goes to game
+                if (detail::rd<std::int32_t>(st + 4) > 1) return false;
+                break;
             case 16:
             case 17:
             case 18: return false;
@@ -343,6 +352,12 @@ private:
         }
         const std::uint64_t dst = lvalue(st, locals);
         if (dst == 0 || (w == 11 && detail::rd<std::uint64_t>(layout.game) == 0)) return false;
+        if (w == 12) {
+            if (detail::rd<std::uint64_t>(layout.mission) == 0 ||
+                static_cast<std::int32_t>(detail::rd<std::int32_t>(e + 4)) < -1) {
+                return false;
+            }
+        }
         ++i;
         auto v = static_cast<std::uint32_t>(detail::rd<std::int32_t>(e + 4));
         bool can = false;
@@ -354,11 +369,28 @@ private:
             --v;
             detail::wr<std::uint32_t>(e + 4, v);
             can = static_cast<std::int64_t>(static_cast<std::int32_t>(v)) >= operand(st, locals, 1);
-        } else {  // try_for_parties: the next party, below the id count (g_game+0x13DE8)
+        } else if (w == 11) {  // try_for_parties: the next party, below the id count (g_game+0x13DE8)
             const std::uint64_t g = detail::rd<std::uint64_t>(layout.game);
             v = static_cast<std::uint32_t>(party_forward(g + 0x4F8, static_cast<std::int32_t>(v)));
             detail::wr<std::uint32_t>(e + 4, v);
             can = static_cast<std::int32_t>(v) < detail::rd<std::int32_t>(g + 0x13DE8);
+        } else {  // try_for_agents (0x1401F7B9C / 0x1401FE45C): next active agent slot below m+8
+            const std::uint64_t m = detail::rd<std::uint64_t>(layout.mission);
+            std::int32_t vi = static_cast<std::int32_t>(v) + 1;
+            const std::int32_t n_agents = detail::rd<std::int32_t>(m + 8);
+            if (vi < n_agents) {
+                const std::uint64_t chunks = detail::rd<std::uint64_t>(m + 0x28);
+                while (vi < n_agents) {
+                    const std::uint64_t a =
+                        detail::rd<std::uint64_t>(chunks + 8ULL * static_cast<std::uint32_t>(vi >> 4)) +
+                        static_cast<std::uint64_t>(vi & 0xF) * layout.agent_size;
+                    if (detail::rd<std::int32_t>(a + 8) != 0) break;
+                    ++vi;
+                }
+            }
+            v = static_cast<std::uint32_t>(vi);
+            detail::wr<std::uint32_t>(e + 4, v);
+            can = vi < n_agents;
         }
         if (can) {
             detail::wr<std::int64_t>(dst, static_cast<std::int32_t>(v));

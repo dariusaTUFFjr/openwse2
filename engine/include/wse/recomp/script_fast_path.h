@@ -77,7 +77,7 @@ struct Handled {
     std::uint64_t handler_va_1158;  // v1.1.5.8: the same code (compared instruction by instruction)
     const char* name;
 };
-inline constexpr std::array<Handled, 43> kHandled{{
+inline constexpr std::array<Handled, 51> kHandled{{
     {30, 0x1401C6585ULL, 0x1401CCB05ULL, "ge"},
     {31, 0x1401C6592ULL, 0x1401CCB12ULL, "eq"},
     {525, 0x1401C9EB2ULL, 0x1401D0432ULL, "agent_get_slot"},
@@ -123,6 +123,15 @@ inline constexpr std::array<Handled, 43> kHandled{{
     {2121, 0x1401DD234ULL, 0x1401E37B4ULL, "store_sub"},
     {2122, 0x1401DD257ULL, 0x1401E37D7ULL, "store_mul"},
     {2123, 0x1401DD27BULL, 0x1401E37FBULL, "store_div"},
+    // Battle & map trigger bursts (2026-12-14, OPPO Reno 11 reports): hottest remaining ops.
+    {509, 0x1401C9B9CULL, 0x1401D011CULL, "team_set_slot"},
+    {529, 0x1401CA0BBULL, 0x1401D063BULL, "team_get_slot"},
+    {1507, 0x1401D03FEULL, 0x1401D697EULL, "troop_is_hero"},
+    {1804, 0x1401D6A00ULL, 0x1401DCF80ULL, "agent_get_item_slot"},
+    {2671, 0x1401E0B42ULL, 0x1401E70C2ULL, "agent_ai_get_cached_enemy"},
+    {2703, 0x1401E0CD7ULL, 0x1401E7257ULL, "item_get_head_armor"},
+    {2704, 0x1401E0D22ULL, 0x1401E72A2ULL, "item_get_body_armor"},
+    {2705, 0x1401E0D6DULL, 0x1401E72EDULL, "item_get_leg_armor"},
 }};
 
 // The builds this knows. `execute`'s switch: opcode - 30 indexes 32-bit image offsets (2738
@@ -211,6 +220,14 @@ inline int handled_index(std::uint32_t op) {
         case 2121: return 40;
         case 2122: return 41;
         case 2123: return 42;
+        case 509: return 43;
+        case 529: return 44;
+        case 1507: return 45;
+        case 1804: return 46;
+        case 2671: return 47;
+        case 2703: return 48;
+        case 2704: return 49;
+        case 2705: return 50;
         default: return -1;
     }
 }
@@ -730,6 +747,58 @@ private:
                 const std::uint64_t t = troop(a1);
                 if (t == 0 || !dest(stmt, locals, e)) return false;
                 e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(t + 0x134));
+                return true;
+            }
+            case 509: {  // team_set_slot (0x1401C9B9C): team, slot, value (mbMission::getTeam +0x98D8, stride 0x40, slots +0x28)
+                const auto m = detail::rd<std::uint64_t>(layout.mission);
+                if (m == 0 || a0 < 0 || a0 >= 8) return false;
+                const std::uint64_t tm = m + 0x98D8ULL + static_cast<std::uint64_t>(static_cast<std::uint32_t>(a0)) * 0x40ULL;
+                return slot_set(tm + 0x28ULL, a1, v[2], e);
+            }
+            case 529: {  // team_get_slot (0x1401CA0BB): dest, team, slot
+                const auto m = detail::rd<std::uint64_t>(layout.mission);
+                if (m == 0 || a1 < 0 || a1 >= 8 || !slot_in_range(a2) || !dest(stmt, locals, e)) return false;
+                const std::uint64_t tm = m + 0x98D8ULL + static_cast<std::uint64_t>(static_cast<std::uint32_t>(a1)) * 0x40ULL;
+                e.value = slot_get(tm + 0x28ULL, a2);
+                return true;
+            }
+            case 1507: {  // troop_is_hero (0x1401D03FE -> mbTroop::isHero 0x1402460E0): troop
+                const std::uint64_t t = troop(a0);
+                if (t == 0) return false;
+                e.cond = ((detail::rd<std::uint32_t>(t + 0x128) >> 4) & 1U) != 0U;
+                return true;
+            }
+            case 1804: {  // agent_get_item_slot (0x1401D6A00): dest, agent, slot (0..7 at ag+0xA1C, stride 8)
+                const std::uint64_t ag = agent(a1);
+                if (ag == 0 || a2 < 0 || a2 >= 8 || !dest(stmt, locals, e)) return false;
+                e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(ag + 0xA1CULL + 8ULL * static_cast<std::uint32_t>(a2)));
+                return true;
+            }
+            case 2671: {  // agent_ai_get_cached_enemy (0x1401E0B42): dest, agent, cache_index
+                const std::uint64_t ag = agent(a1);
+                if (ag == 0) return false;
+                const auto n = detail::rd<std::int32_t>(ag + 0x9028);
+                if (a2 < 0 || a2 >= n || !dest(stmt, locals, e)) return false;
+                const auto cand = detail::rd<std::int32_t>(ag + 0x8CBCULL + static_cast<std::uint64_t>(static_cast<std::uint32_t>(a2)) * 0x38ULL);
+                e.value = agent(cand) != 0 ? static_cast<std::int64_t>(cand) : -1LL;
+                return true;
+            }
+            case 2703: {  // item_get_head_armor (0x1401E0CD7 -> mbItemKind::getHeadArmor): dest, item_kind (+0x6F0)
+                const std::uint64_t it = item_kind(a1);
+                if (it == 0 || !dest(stmt, locals, e)) return false;
+                e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(it + 0x6F0));
+                return true;
+            }
+            case 2704: {  // item_get_body_armor (0x1401E0D22 -> mbItemKind::getBodyArmor): dest, item_kind (+0x6F4)
+                const std::uint64_t it = item_kind(a1);
+                if (it == 0 || !dest(stmt, locals, e)) return false;
+                e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(it + 0x6F4));
+                return true;
+            }
+            case 2705: {  // item_get_leg_armor (0x1401E0D6D -> mbItemKind::getLegArmor): dest, item_kind (+0x6F8)
+                const std::uint64_t it = item_kind(a1);
+                if (it == 0 || !dest(stmt, locals, e)) return false;
+                e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(it + 0x6F8));
                 return true;
             }
             default: return false;

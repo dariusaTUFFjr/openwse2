@@ -29,7 +29,7 @@ public:
     static std::atomic<std::uint64_t>& underruns() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
     static std::atomic<std::uint64_t>& underrun_frames() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
 
-    AAudioDevice() = default;
+    explicit AAudioDevice(bool low_latency = true) : low_latency_(low_latency) {}
     AAudioDevice(const AAudioDevice&) = delete;
     AAudioDevice& operator=(const AAudioDevice&) = delete;
     ~AAudioDevice() override { close(); }
@@ -193,7 +193,8 @@ private:
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
         AAudioStreamBuilder_setChannelCount(builder, 2);
         AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(requested.sample_rate));
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        AAudioStreamBuilder_setPerformanceMode(
+            builder, low_latency_ ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY : AAUDIO_PERFORMANCE_MODE_NONE);
         AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
         AAudioStreamBuilder_setDataCallback(builder, &AAudioDevice::data_callback, this);
         AAudioStreamBuilder_setErrorCallback(builder, &AAudioDevice::error_callback, this);
@@ -233,6 +234,7 @@ private:
     AudioDeviceSpec requested_spec_{};
     AudioDeviceSpec spec_{};
     bool open_ = false;
+    bool low_latency_ = true;
     std::size_t ring_frames_ = 0U;
     std::size_t ring_mask_ = 0U;
     std::vector<float> ring_;

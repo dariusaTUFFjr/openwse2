@@ -191,6 +191,9 @@ void run_all() {
     std::vector<std::int64_t> quest_slots(8, 0);
     std::vector<std::uint8_t> items(2U * 0x750U, 0);
     std::vector<std::uint8_t> quests(2U * 0x6B8U, 0);
+    std::vector<std::uint8_t> mission_mem(0x9B00U, 0);
+    std::vector<std::uint8_t> agents(16U * 0x9620U, 0);
+    std::vector<std::int64_t> team_slots(8, 0);
 
     sf::ScriptFastPath fp;
     const std::uint64_t g = va(globals_mem.data());
@@ -243,8 +246,32 @@ void run_all() {
     item_slots[3] = 88;
     put64(i1 + 0x120, va(item_slots.data()));
     put64(i1 + 0x128, va(item_slots.data() + item_slots.size()));
+    put32(i1 + 0x6F0, 45);   // head armor
+    put32(i1 + 0x6F4, 58);   // body armor
+    put32(i1 + 0x6F8, 22);   // leg armor
+    put32(t1 + 0x128, 0x10); // troop 1 is hero (bit 4)
     put64(g + 0x40, va(items.data()));
     put32(g + 0x48, 2);
+    // Mission: team 2 slots (at m+0x98D8 + 2*0x40 + 0x28); agents 1 (active, item slot 3 = 777,
+    // cached enemies count=2: [0]=3 (active), [1]=2 (inactive)) and 3 (active).
+    const std::uint64_t mis = va(mission_mem.data());
+    const std::uint64_t agent_chunks[1] = {va(agents.data())};
+    put64(g + 0x38, mis);
+    put32(mis + 0x8, 5);
+    put32(mis + 0xC, 5);
+    put64(mis + 0x28, va(agent_chunks));
+    team_slots[1] = 321;
+    const std::uint64_t tm2 = mis + 0x98D8ULL + 2ULL * 0x40ULL;
+    put64(tm2 + 0x28, va(team_slots.data()));
+    put64(tm2 + 0x30, va(team_slots.data() + team_slots.size()));
+    const std::uint64_t ag1 = va(agents.data()) + 1U * 0x9620U;
+    const std::uint64_t ag3 = va(agents.data()) + 3U * 0x9620U;
+    put32(ag1 + 8, 1);
+    put32(ag3 + 8, 1);
+    put32(ag1 + 0xA1C + 3 * 8, 777);
+    put32(ag1 + 0x9028, 2);
+    put32(ag1 + 0x8CBC + 0 * 0x38, 3);  // valid active enemy agent
+    put32(ag1 + 0x8CBC + 1 * 0x38, 2);  // inactive agent -> returns -1
     const std::uint64_t q1 = va(quests.data()) + 0x6B8U;
     quest_slots[4] = 99;
     put64(q1 + 0x6A0, va(quest_slots.data()));
@@ -418,6 +445,32 @@ void run_all() {
         expect(alive_1158 == 1 && free_1156, "script fast: agents are found at the build's mbAgent size");
     }
 
+    // Battle & map trigger burst operations: team_set_slot, team_get_slot, troop_is_hero,
+    // agent_get_item_slot, agent_ai_get_cached_enemy, item_get_{head,body,leg}_armor.
+    put64(g + 0x38, mis);
+    const Out tm_set = exec(509, {2, 4, neg(-55)});
+    expect(tm_set.returned && tm_set.orig == 0 && tm_set.rax == 1 && team_slots[4] == -55 &&
+               to_game(509, {2, 8, 1}) && to_game(509, {8, 0, 1}) && to_game(509, {neg(-1), 0, 1}),
+           "script fast: team_set_slot writes inside vector; bad team or out-of-bounds slot goes to the game");
+    expect(res(529, {kReg | 6, 2, 1}) == 1 && get64(reg6) == 321 &&
+               res(529, {kReg | 6, 2, 99}) == 1 && get64(reg6) == 0 &&
+               to_game(529, {kReg | 6, 8, 0}) && to_game(529, {kReg | 6, 2, neg(-1)}),
+           "script fast: team_get_slot reads slot (0 past end); out-of-range goes to the game");
+    expect(res(1507, {1}) == 1 && res(1507, {0}) == 0 && to_game(1507, {2}) && to_game(1507, {neg(-1)}),
+           "script fast: troop_is_hero checks mbTroop flag bit 4; bad troop goes to the game");
+    expect(res(1804, {kReg | 6, 1, 3}) == 1 && get64(reg6) == 777 &&
+               to_game(1804, {kReg | 6, 1, 8}) && to_game(1804, {kReg | 6, 2, 0}),
+           "script fast: agent_get_item_slot reads equipment slot 0..7; bad agent or slot goes to the game");
+    expect(res(2671, {kReg | 6, 1, 0}) == 1 && get64(reg6) == 3 &&
+               res(2671, {kReg | 6, 1, 1}) == 1 && get64(reg6) == -1 &&
+               to_game(2671, {kReg | 6, 1, 2}) && to_game(2671, {kReg | 6, 2, 0}),
+           "script fast: agent_ai_get_cached_enemy returns valid enemy id or -1; bad agent/index goes to the game");
+    expect(res(2703, {kReg | 6, 1}) == 1 && get64(reg6) == 45 &&
+               res(2704, {kReg | 6, 1}) == 1 && get64(reg6) == 58 &&
+               res(2705, {kReg | 6, 1}) == 1 && get64(reg6) == 22 &&
+               to_game(2703, {kReg | 6, 2}) && to_game(2704, {kReg | 6, neg(-1)}) && to_game(2705, {kReg | 6, 2}),
+           "script fast: item_get_{head,body,leg}_armor read item armor fields; bad item goes to the game");
+
     // Shadow: every new operation agrees with a game that does the same, then one that differs
     // is switched off for the rest of the run.
     struct Case {
@@ -458,6 +511,14 @@ void run_all() {
         {2121, {kLocal | 7, 7, 4}, 1, va(&locals[7]), 3, false},
         {2122, {kLocal | 7, 7, 4}, 1, va(&locals[7]), 28, false},
         {2123, {kLocal | 7, 7, 4}, 1, va(&locals[7]), 1, false},
+        {509, {2, 5, 19}, 1, va(&team_slots[5]), 19, false},
+        {529, {kReg | 6, 2, 1}, 1, reg6, 321, false},
+        {1507, {1}, 1, 0, 0, false},
+        {1804, {kReg | 6, 1, 3}, 1, reg6, 777, false},
+        {2671, {kReg | 6, 1, 0}, 1, reg6, 3, false},
+        {2703, {kReg | 6, 1}, 1, reg6, 45, false},
+        {2704, {kReg | 6, 1}, 1, reg6, 58, false},
+        {2705, {kReg | 6, 1}, 1, reg6, 22, false},
     };
     fp.mode = sf::Mode::shadow;
     bool all_same = true;

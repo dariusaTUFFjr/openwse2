@@ -2287,6 +2287,136 @@ void main() {
                "character shadow: other shaders are left unchanged");
     }
 
+    // 6c. Early quad-uniform alpha-test hoisting before shadow-map reads (d3d9_shader_patch.h).
+    {
+        auto compile_ok = [&](const std::string& glsl) {
+            std::vector<std::uint32_t> spv;
+            std::string log;
+            return compiler->compile_vulkan_glsl_to_spirv(glsl, SpirvStage::Fragment, "main", spv, nullptr, &log) &&
+                   !spv.empty();
+        };
+        // Family A (WSE2 16-18 tex bump/shadow shader: s9 after s7, oC0.w = r5.w * v1.w).
+        std::string fam_a = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix; } u;
+layout(set = 1, binding = 7) uniform sampler2DShadow s7;
+layout(set = 1, binding = 9) uniform sampler2D s9;
+layout(constant_id = 0) const int wse_alpha_func = 0;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(constant_id = 4) const uint wse_sat = 0u;
+layout(location = 10) in vec4 v1;
+layout(location = 0) in vec4 v3;
+layout(location = 4) in vec4 v7;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r5 = vec4(0.0);
+    int aL0 = 0;
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r0.xyzw = (vec4(textureProj(s7, (v7)))).xyzw;
+    } else {
+        r0.xyzw = (vec4(textureProj(s7, (v7)))).xyzw;
+    }
+    r5.xyzw = (texture(s9, (v3).xy)).xyzw;
+    r5.xyz = ((r5) * (r0)).xyz;
+    oC0.w = ((r5).wwww * (v1).wwww).w;
+    oC0.xyz = (r5).xyz;
+    if (wse_alpha_func != 0) { float a8 = floor(clamp(oC0.a, 0.0, 1.0) * 255.0 + 0.5); float ar = u.posfix.y; bool ok = true; if (wse_alpha_func == 1) ok = false; else if (wse_alpha_func == 2) ok = a8 < ar; else if (wse_alpha_func == 3) ok = a8 == ar; else if (wse_alpha_func == 4) ok = a8 <= ar; else if (wse_alpha_func == 5) ok = a8 > ar; else if (wse_alpha_func == 6) ok = a8 != ar; else if (wse_alpha_func == 7) ok = a8 >= ar; if (!ok) discard; }
+    out_oC0 = wse_sat != 0u ? clamp(oC0, 0.0, 1.0) : oC0;
+}
+)WSEGLSL";
+        std::string fam_a_bad = fam_a;
+        fam_a_bad.replace(fam_a_bad.find("r5.xyz ="), 8, "r5.xyzw =");
+        expect(!wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_a_bad),
+               "early alpha hoist: rejects shader that overwrites r5.w before oC0.w");
+        const bool ok_a = wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_a);
+        const std::size_t ea_a = fam_a.find("float wse_ea = ((wse_s9).w * (v1).w);");
+        const std::size_t sh_a = fam_a.find("if (((wse_bool_mask & 1u) != 0u)) {");
+        expect(ok_a && ea_a != std::string::npos && sh_a != std::string::npos && ea_a < sh_a &&
+                   fam_a.find("wse_alpha_func != 0 ? wse_s9 : texture(s9, (v3).xy)") != std::string::npos &&
+                   compile_ok(fam_a) && !wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_a),
+               "early alpha hoist: Family A hoists before s7, reuses wse_s9, compiles to SPIR-V, and is idempotent");
+
+        // Family B (12-tex bump+shadow shader: oC0.w = (s9.w * u.c[11].x) * v0.w).
+        std::string fam_b = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix; } u;
+layout(set = 1, binding = 7) uniform sampler2DShadow s7;
+layout(set = 1, binding = 9) uniform sampler2D s9;
+layout(constant_id = 0) const int wse_alpha_func = 0;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(constant_id = 4) const uint wse_sat = 0u;
+layout(location = 10) in vec4 v0;
+layout(location = 0) in vec4 v1;
+layout(location = 3) in vec4 v5;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    vec4 r2 = vec4(0.0);
+    int aL0 = 0;
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r1.xyzw = (vec4(textureProj(s7, (v5)))).xyzw;
+    } else {
+        r1.xyzw = (vec4(textureProj(s7, (v5)))).xyzw;
+    }
+    r2.xyzw = (texture(s9, (v1).xy)).xyzw;
+    r0.x = ((r2).wwww).x;
+    r1.xyz = ((r1) * (r2)).xyz;
+    r1.w = ((r0).xxxx * (u.c[11]).xxxx).w;
+    r1.xyzw = ((r1) * (v0)).xyzw;
+    oC0.xyz = (r1).xyz;
+    oC0.w = ((r1).wwww).w;
+    if (wse_alpha_func != 0) { float a8 = floor(clamp(oC0.a, 0.0, 1.0) * 255.0 + 0.5); float ar = u.posfix.y; bool ok = true; if (wse_alpha_func == 1) ok = false; else if (wse_alpha_func == 2) ok = a8 < ar; else if (wse_alpha_func == 3) ok = a8 == ar; else if (wse_alpha_func == 4) ok = a8 <= ar; else if (wse_alpha_func == 5) ok = a8 > ar; else if (wse_alpha_func == 6) ok = a8 != ar; else if (wse_alpha_func == 7) ok = a8 >= ar; if (!ok) discard; }
+    out_oC0 = wse_sat != 0u ? clamp(oC0, 0.0, 1.0) : oC0;
+}
+)WSEGLSL";
+        const bool ok_b = wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_b);
+        expect(ok_b && fam_b.find("(((wse_s9).w * (u.c[11]).x) * (v0).w)") < fam_b.find("wse_bool_mask & 1u") &&
+                   compile_ok(fam_b) && !wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_b),
+               "early alpha hoist: Family B hoists before s7, compiles to SPIR-V, and is idempotent");
+
+        // Family C (s9 already sampled before s7: oC0.w = v0.w * r0.w).
+        std::string fam_c = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 1) uniform Constants { vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix; } u;
+layout(set = 1, binding = 7) uniform sampler2DShadow s7;
+layout(set = 1, binding = 9) uniform sampler2D s9;
+layout(constant_id = 0) const int wse_alpha_func = 0;
+layout(constant_id = 1) const uint wse_bool_mask = 0u;
+layout(constant_id = 4) const uint wse_sat = 0u;
+layout(location = 10) in vec4 v0;
+layout(location = 0) in vec4 v1;
+layout(location = 2) in vec4 v3;
+layout(location = 0) out vec4 out_oC0;
+void main() {
+    vec4 oC0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    vec4 r2 = vec4(0.0);
+    int aL0 = 0;
+    r0.xyzw = (texture(s9, (v1).xy)).xyzw;
+    r0.xyzw = ((r0) * (u.c[8])).xyzw;
+    if (((wse_bool_mask & 1u) != 0u)) {
+        r1.xyzw = (vec4(textureProj(s7, (v3)))).xyzw;
+    } else {
+        r1.xyzw = (vec4(textureProj(s7, (v3)))).xyzw;
+    }
+    r0.xyz = ((v0)).xyz;
+    r2.w = ((r0).wwww).w;
+    r1.w = ((v0).wwww).w;
+    r0.xyzw = ((r1) * (r2)).xyzw;
+    oC0.xyz = (r0).xyz;
+    oC0.w = ((r0).wwww).w;
+    if (wse_alpha_func != 0) { float a8 = floor(clamp(oC0.a, 0.0, 1.0) * 255.0 + 0.5); float ar = u.posfix.y; bool ok = true; if (wse_alpha_func == 1) ok = false; else if (wse_alpha_func == 2) ok = a8 < ar; else if (wse_alpha_func == 3) ok = a8 == ar; else if (wse_alpha_func == 4) ok = a8 <= ar; else if (wse_alpha_func == 5) ok = a8 > ar; else if (wse_alpha_func == 6) ok = a8 != ar; else if (wse_alpha_func == 7) ok = a8 >= ar; if (!ok) discard; }
+    out_oC0 = wse_sat != 0u ? clamp(oC0, 0.0, 1.0) : oC0;
+}
+)WSEGLSL";
+        const bool ok_c = wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_c);
+        expect(ok_c && fam_c.find("float wse_ea = ((v0).w * (r0).w);") < fam_c.find("wse_bool_mask & 1u") &&
+                   compile_ok(fam_c) && !wse::recomp::d3d9sh::hoist_alpha_test_before_shadow(fam_c),
+               "early alpha hoist: Family C hoists before s7, compiles to SPIR-V, and is idempotent");
+    }
+
     // 7-11. Declarations and scoping.
     {
         SpirvCompileOutput out{};

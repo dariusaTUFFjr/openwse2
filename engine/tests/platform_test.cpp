@@ -4457,6 +4457,281 @@ void test_r5a_vulkan_d3d9_backend() {
                                     near(rgba[px_left], 0, 12) && near(rgba[px_left + 1], 220, 12) && near(rgba[px_left + 2], 40, 12) &&
                                     near(rgba[px_right], 220, 12) && near(rgba[px_right + 1], 40, 12) && near(rgba[px_right + 2], 20, 12);
                 expect(dyn_ok, "dynamic particle VB/IB Lock(DISCARD) rename (system): both left (green) and renamed right (red) quads render");
+
+                // 7. Depthless offscreen passes + held backbuffer clear + ONE/ZERO/ADD blend elision:
+                //    (a) bb Clear(TARGET|ZBUFFER) -> small offscreen RT (32x32, active_ds=0) Clear(TARGET|ZBUFFER)
+                //        + depthless draw -> full-size offscreen RT (64x64, active_ds=0) Clear(TARGET|ZBUFFER)
+                //        + depth-tested draw -> PostFX offscreen RT (32x32, active_ds=0, no depth clear)
+                //        depthless draw -> bb draw (right half only) leaves left half showing bb's held clear
+                //        color and uses 4 render passes total (zero wasted empty `screen d0` pass).
+                bk.create_texture(100, 0, 32, 32, 1, 1, 21, 1U);
+                bk.create_surface(101, 32, 32, 21, 1U, 100, 0, 0);
+                bk.create_texture(102, 0, 64, 64, 1, 1, 21, 1U);
+                bk.create_surface(103, 64, 64, 21, 1U, 102, 0, 0);
+                bk.create_texture(104, 0, 32, 32, 1, 1, 21, 1U);
+                bk.create_surface(105, 32, 32, 21, 1U, 104, 0, 0);
+
+                D3d9DrawState bb_st = st;
+                bb_st.render_target = 0;
+                bb_st.depth_stencil = 0;
+                bb_st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                bb_st.rs[7] = 0U;   // ZENABLE = 0
+                bb_st.rs[14] = 0U;  // ZWRITEENABLE = 0
+
+                const std::uint64_t rp_before = bk.draw_stats().render_passes;
+                // Clear backbuffer to blue (R=20, G=60, B=220) + depth 1.0.
+                bk.clear(bb_st, 3, 0xFF143CDCU, 1.0F, 0, {});
+
+                // Pass 1: 32x32 character-shadow-like RT sharing default depth (active_ds=0), depthless draw.
+                D3d9DrawState sh_st = bb_st;
+                sh_st.render_target = 101;
+                sh_st.viewport = {0, 0, 32, 32, 0.0F, 1.0F};
+                sh_st.textures[0] = 10;  // green
+                bk.clear(sh_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sh_st, 4, 0, 0, 4, 0, 2);
+
+                // Pass 2: 64x64 scene RT sharing default depth (active_ds=0), full depth clear + depth-tested draw.
+                D3d9DrawState sc_st = bb_st;
+                sc_st.render_target = 103;
+                sc_st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                sc_st.rs[7] = 1U;
+                sc_st.rs[14] = 1U;
+                sc_st.rs[23] = 4U;  // D3DCMP_LESSEQUAL
+                sc_st.textures[0] = 100;  // sample pass 1 (green)
+                bk.clear(sc_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(sc_st, 4, 0, 0, 4, 0, 2);
+
+                // Pass 3: 32x32 PostFX RT sharing default depth, no depth clear, depthless draw.
+                D3d9DrawState pf_st = bb_st;
+                pf_st.render_target = 105;
+                pf_st.viewport = {0, 0, 32, 32, 0.0F, 1.0F};
+                pf_st.textures[0] = 102;  // sample pass 2 (green)
+                bk.clear(pf_st, 1, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(pf_st, 4, 0, 0, 4, 0, 2);
+
+                // Pass 4: Backbuffer draws right half with ONE/ZERO/ADD blend enabled (should fold bb_clear and elide blend).
+                bb_st.streams[0] = {91, 0, sizeof(QuadVtx), 1};
+                bb_st.indices = 92;  // right_quad still uploaded in VB 91
+                bb_st.textures[0] = 104;  // sample pass 3 (green)
+                bb_st.rs[27] = 1U;  // ALPHABLENDENABLE = 1
+                bb_st.rs[19] = 2U;  // D3DBLEND_ONE
+                bb_st.rs[20] = 1U;  // D3DBLEND_ZERO
+                bb_st.rs[171] = 1U; // D3DBLENDOP_ADD
+                bk.draw_indexed(bb_st, 4, 0, 0, 4, 0, 2);
+                const bool held_chain_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                           near(rgba[px_left], 20, 12) && near(rgba[px_left + 1], 60, 12) && near(rgba[px_left + 2], 220, 12) &&
+                                           near(rgba[px_right], 0, 12) && near(rgba[px_right + 1], 220, 12) && near(rgba[px_right + 2], 40, 12);
+                const std::uint64_t rp_delta = bk.draw_stats().render_passes - rp_before;
+                expect(held_chain_ok && rp_delta == 4U,
+                       "depthless offscreen + held bb_clear + ONE/ZERO/ADD blend elision (system): 4 passes (no empty screen d0) and bit-exact readback");
+
+                // (b) Mid-pass depth upgrade: offscreen RT starts depthless (ZENABLE=0) then enables depth test
+                //     on a near green quad followed by a far red quad -> near green must win!
+                bk.create_buffer(93, false, static_cast<std::uint32_t>(sizeof(QuadVtx) * 8U), false, 102);
+                const std::array<QuadVtx, 8> z_quads{{
+                    // vertices 0..3: near quad at z = 0.2
+                    {-1.0F, -1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F,  1.0F, 0.2F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                    // vertices 4..7: far quad at z = 0.8
+                    {-1.0F, -1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 0.0F, 0.0F},
+                    { 1.0F, -1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 1.0F, 0.0F},
+                    { 1.0F,  1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 1.0F, 1.0F},
+                    {-1.0F,  1.0F, 0.8F, 1.0F, 0xFFFFFFFFU, 0.0F, 1.0F},
+                }};
+                bk.update_buffer(93, 0, {reinterpret_cast<const std::uint8_t*>(z_quads.data()), sizeof(z_quads)}, 0);
+                D3d9DrawState up_st = sh_st;
+                up_st.streams[0] = {93, 0, sizeof(QuadVtx), 1};
+                up_st.indices = 92;
+                bk.clear(bb_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.clear(up_st, 3, 0xFF000000U, 1.0F, 0, {});
+                // Draw 1: depthless background (blue)
+                up_st.rs[7] = 0U;
+                up_st.rs[14] = 0U;
+                up_st.textures[0] = 12;
+                bk.draw_indexed(up_st, 4, 0, 0, 4, 0, 2);
+                // Draw 2: mid-pass depth ON, near green (z=0.2)
+                up_st.rs[7] = 1U;
+                up_st.rs[14] = 1U;
+                up_st.rs[23] = 4U;  // LESSEQUAL
+                up_st.textures[0] = 10;
+                bk.draw_indexed(up_st, 4, 0, 0, 4, 0, 2);
+                // Draw 3: far red (z=0.8), must be rejected by z=0.2
+                up_st.textures[0] = 14;
+                bk.draw_indexed(up_st, 4, 4, 0, 4, 0, 2);
+                // Sample RT 100 onto backbuffer
+                D3d9DrawState blit_st = st;
+                blit_st.textures[0] = 100;
+                bk.clear(blit_st, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(blit_st, 4, 0, 0, 4, 0, 2);
+                const bool upgrade_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                        near(rgba[mid], 0, 12) && near(rgba[mid + 1], 220, 12) && near(rgba[mid + 2], 40, 12);
+                expect(upgrade_ok, "mid-pass depthless-to-depth upgrade (system): near green occludes far red after reopening with depth");
+
+                // 8. Native R8_UNORM + {R,R,R,R} for monochrome A8/L8 RTs (character_shadow* reads both .r
+                //    and .a from s12, matching Windows D3D9's A8R8G8B8 RT promotion), with automatic
+                //    in-place promotion to R8G8B8A8_UNORM + {IDENTITY} on colored or blended draws:
+                //    (a) Monochrome render_character_shadow-style PS (def c0,1,0,0,0; mov oC0,c0.xxxx)
+                //        drawn into D3DFMT_A8 (28) & D3DFMT_L8 (50) RTs stays R8_UNORM (<4x VRAM), and
+                //        sampling BOTH .r and .a matches 255 inside / 0 outside.
+                //    (b) Non-monochrome RGB+A draw (R=200,G=40,B=20,A=128) and blended draw with
+                //        SEPARATEALPHABLENDENABLE / DESTALPHA into D3DFMT_A8 & D3DFMT_L8 RTs auto-promote
+                //        to R8G8B8A8_UNORM and match an A8R8G8B8 reference RT in all 4 channels (R,G,B,A).
+                //    (c) Uploaded D3DFMT_A8 (28) and D3DFMT_L8 (50) textures keep their D3D9 swizzles:
+                //        A8 -> (0,0,0,a) and L8 -> (L,L,L,1).
+                const std::uint64_t img_before_r8 = bk.memory_stats().vk_images;
+                bk.create_texture(106, 0, 256, 256, 1, 1, 28, 1U);  // D3DFMT_A8 RT
+                bk.create_surface(107, 256, 256, 28, 1U, 106, 0, 0);
+                const std::uint64_t a8_img_bytes = bk.memory_stats().vk_images - img_before_r8;
+                bk.create_texture(108, 0, 64, 64, 1, 1, 50, 1U);    // D3DFMT_L8 RT
+                bk.create_surface(109, 64, 64, 50, 1U, 108, 0, 0);
+                bk.create_texture(112, 0, 64, 64, 1, 1, 21, 1U);    // D3DFMT_A8R8G8B8 reference RT
+                bk.create_surface(113, 64, 64, 21, 1U, 112, 0, 0);
+
+                // Monochrome PS matching render_character_shadow*: def c0, 1,0,0,0; mov oC0, c0.xxxx
+                const std::vector<std::uint32_t> ps_mono = {
+                    0xFFFF0200U,
+                    0x05000051U, 0x800F0000U, 0x3F800000U, 0x00000000U, 0x00000000U, 0x00000000U,
+                    0x02000001U, 0x800F0800U, 0xA0000000U,
+                    0x0000FFFFU};
+                // Alpha-probe PS: texld r0, t0, s0; mov oC0, r0.wwww (exposes sampled .a on RGB)
+                const std::vector<std::uint32_t> ps_alpha_probe = {
+                    0xFFFF0200U,
+                    0x0200001FU, 0x80000005U, 0x900F0000U,
+                    0x0200001FU, 0xA0000000U, 0xA00F0800U,
+                    0x03000042U, 0x800F0000U, 0xB0E40000U, 0xA0E40800U,
+                    0x02000001U, 0x800F0800U, 0x80FF0000U,
+                    0x0000FFFFU};
+                auto sh_bytes = [](const std::vector<std::uint32_t>& words) {
+                    return std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(words.data()),
+                                                         words.size() * sizeof(std::uint32_t));
+                };
+                bk.create_shader(106, true, sh_bytes(ps_mono));
+                bk.create_shader(107, true, sh_bytes(ps_alpha_probe));
+
+                // (a) Monochrome draw into D3DFMT_A8 & D3DFMT_L8 RTs: stays R8_UNORM, .r and .a both 255
+                auto run_mono_check = [&](std::uint64_t rt_surf, std::uint64_t rt_tex, std::uint32_t dim) {
+                    D3d9DrawState m_st = st;
+                    m_st.render_target = rt_surf;
+                    m_st.viewport = {0, 0, dim, dim, 0.0F, 1.0F};
+                    m_st.rs[7] = 0U;
+                    m_st.rs[14] = 0U;
+                    m_st.ps = 106;
+                    bk.clear(m_st, 1, 0x00000000U, 1.0F, 0, {});
+                    bk.draw_indexed(m_st, 4, 0, 0, 4, 0, 2);
+
+                    D3d9DrawState probe = st;
+                    probe.textures[0] = rt_tex;
+                    bk.clear(probe, 3, 0xFF000000U, 1.0F, 0, {});
+                    bk.draw_indexed(probe, 4, 0, 0, 4, 0, 2);
+                    const bool rgb_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                        near(rgba[mid], 255, 8) && near(rgba[mid + 1], 255, 8) &&
+                                        near(rgba[mid + 2], 255, 8);
+                    probe.ps = 107;  // samples .a onto RGB
+                    bk.clear(probe, 3, 0xFF000000U, 1.0F, 0, {});
+                    bk.draw_indexed(probe, 4, 0, 0, 4, 0, 2);
+                    const bool a_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                      near(rgba[mid], 255, 8);
+                    return rgb_ok && a_ok;
+                };
+                const bool a8_mono_ok = run_mono_check(107, 106, 256U);
+                const bool l8_mono_ok = run_mono_check(109, 108, 64U);
+                // Confirm still R8_UNORM after monochrome draws (< 256 KiB of 256x256 RGBA8).
+                const std::uint64_t a8_img_after_mono = bk.memory_stats().vk_images - img_before_r8;
+
+                // (b) Colored + blended (DESTALPHA + SEPARATEALPHABLENDENABLE) draw auto-promotes
+                //     A8/L8 RTs to R8G8B8A8_UNORM and matches A8R8G8B8 reference RT in R,G,B,A.
+                bk.create_texture(110, 0, 4, 4, 1, 1, 21, 0U);
+                std::vector<std::uint8_t> color_src(4U * 4U * 4U, 0U);
+                for (std::size_t i = 0; i < 16U; ++i) {
+                    color_src[i * 4U + 0U] = 200U;
+                    color_src[i * 4U + 1U] = 40U;
+                    color_src[i * 4U + 2U] = 20U;
+                    color_src[i * 4U + 3U] = 128U;
+                }
+                bk.upload_texture_level(110, 0, 0, color_src, 4U * 4U);
+
+                auto draw_colored_and_blended = [&](std::uint64_t rt_surf, std::uint64_t rt_tex,
+                                                    std::uint32_t dim, std::array<std::uint8_t, 4>& out_rgba) {
+                    D3d9DrawState c_st = st;
+                    c_st.render_target = rt_surf;
+                    c_st.viewport = {0, 0, dim, dim, 0.0F, 1.0F};
+                    c_st.rs[7] = 0U;
+                    c_st.rs[14] = 0U;
+                    c_st.textures[0] = 110;  // (200, 40, 20, 128)
+                    bk.clear(c_st, 1, 0x80102040U, 1.0F, 0, {});
+                    // Blend with DESTALPHA on RGB and ONE/ONE on separate alpha
+                    c_st.rs[27] = 1U;   // ALPHABLENDENABLE
+                    c_st.rs[19] = 7U;   // SRCBLEND = DESTALPHA (0.5)
+                    c_st.rs[20] = 2U;   // DESTBLEND = ONE
+                    c_st.rs[171] = 1U;  // BLENDOP = ADD
+                    c_st.rs[206] = 1U;  // SEPARATEALPHABLENDENABLE
+                    c_st.rs[207] = 2U;  // SRCBLENDALPHA = ONE
+                    c_st.rs[208] = 1U;  // DESTBLENDALPHA = ZERO
+                    c_st.rs[209] = 1U;  // BLENDOPALPHA = ADD
+                    bk.draw_indexed(c_st, 4, 0, 0, 4, 0, 2);
+
+                    D3d9DrawState probe = st;
+                    probe.textures[0] = rt_tex;
+                    bk.clear(probe, 3, 0xFF000000U, 1.0F, 0, {});
+                    bk.draw_indexed(probe, 4, 0, 0, 4, 0, 2);
+                    if (!bk.present(&rgba, &rw, &rh) || rw != 64U || rh != 64U) return false;
+                    out_rgba[0] = rgba[mid];
+                    out_rgba[1] = rgba[mid + 1];
+                    out_rgba[2] = rgba[mid + 2];
+
+                    probe.ps = 107;  // .a -> RGB
+                    bk.clear(probe, 3, 0xFF000000U, 1.0F, 0, {});
+                    bk.draw_indexed(probe, 4, 0, 0, 4, 0, 2);
+                    if (!bk.present(&rgba, &rw, &rh) || rw != 64U || rh != 64U) return false;
+                    out_rgba[3] = rgba[mid];
+                    return true;
+                };
+                std::array<std::uint8_t, 4> ref_px{}, a8_px{}, l8_px{};
+                const bool promo_ok =
+                    draw_colored_and_blended(113, 112, 64U, ref_px) &&
+                    draw_colored_and_blended(107, 106, 256U, a8_px) &&
+                    draw_colored_and_blended(109, 108, 64U, l8_px) &&
+                    near(a8_px[0], ref_px[0], 4) && near(a8_px[1], ref_px[1], 4) &&
+                    near(a8_px[2], ref_px[2], 4) && near(a8_px[3], ref_px[3], 4) &&
+                    near(l8_px[0], ref_px[0], 4) && near(l8_px[1], ref_px[1], 4) &&
+                    near(l8_px[2], ref_px[2], 4) && near(l8_px[3], ref_px[3], 4);
+
+                // (c) Uploaded D3DFMT_A8 and D3DFMT_L8 textures keep D3D9 swizzles:
+                //     A8 -> (0,0,0,a) and L8 -> (L,L,L,1).
+                bk.create_texture(114, 0, 4, 4, 1, 1, 28, 0U);  // uploaded D3DFMT_A8
+                bk.create_texture(115, 0, 4, 4, 1, 1, 50, 0U);  // uploaded D3DFMT_L8
+                const std::vector<std::uint8_t> grey_180(4U * 4U, 180U);
+                bk.upload_texture_level(114, 0, 0, grey_180, 4U);
+                bk.upload_texture_level(115, 0, 0, grey_180, 4U);
+                D3d9DrawState up_probe = st;
+                up_probe.textures[0] = 114;  // A8: RGB=0, A=180
+                bk.clear(up_probe, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(up_probe, 4, 0, 0, 4, 0, 2);
+                const bool up_a8_rgb = bk.present(&rgba, &rw, &rh) && near(rgba[mid], 0, 4) &&
+                                       near(rgba[mid + 1], 0, 4) && near(rgba[mid + 2], 0, 4);
+                up_probe.ps = 107;
+                bk.clear(up_probe, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(up_probe, 4, 0, 0, 4, 0, 2);
+                const bool up_a8_a = bk.present(&rgba, &rw, &rh) && near(rgba[mid], 180, 6);
+                up_probe.textures[0] = 115;  // L8: RGB=180, A=255
+                up_probe.ps = st.ps;
+                bk.clear(up_probe, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(up_probe, 4, 0, 0, 4, 0, 2);
+                const bool up_l8_rgb = bk.present(&rgba, &rw, &rh) && near(rgba[mid], 180, 6) &&
+                                       near(rgba[mid + 1], 180, 6) && near(rgba[mid + 2], 180, 6);
+                up_probe.ps = 107;
+                bk.clear(up_probe, 3, 0xFF000000U, 1.0F, 0, {});
+                bk.draw_indexed(up_probe, 4, 0, 0, 4, 0, 2);
+                const bool up_l8_a = bk.present(&rgba, &rw, &rh) && near(rgba[mid], 255, 4);
+
+                // 256x256 R8_UNORM is 64 KiB (+ alignment/tiling), strictly < 256 KiB of RGBA8_UNORM.
+                expect(a8_img_bytes > 0U && a8_img_bytes < 256U * 256U * 4U &&
+                           a8_img_after_mono < 256U * 256U * 4U + 64U * 64U * 4U * 2U &&
+                           a8_mono_ok && l8_mono_ok && promo_ok &&
+                           up_a8_rgb && up_a8_a && up_l8_rgb && up_l8_a,
+                       "R8_UNORM A8/L8 RTs (system): monochrome stays R8 (.r==.a), colored/blended promotes to RGBA8 matching A8R8G8B8, uploaded A8/L8 swizzles intact");
             }
         }
     }
