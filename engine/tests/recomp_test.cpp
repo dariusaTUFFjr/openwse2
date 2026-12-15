@@ -2984,7 +2984,7 @@ const char* const kNames[] = {
     "SetUnhandledExceptionFilter", "UnhandledExceptionFilter", "CreateTimerQueue", "CreateTimerQueueTimer",
     "ChangeTimerQueueTimer", "DeleteTimerQueueTimer", "GetACP", "GetOEMCP", "MultiByteToWideChar",
     "WideCharToMultiByte", "LCMapStringEx", "CompareStringEx", "GetLocaleInfoEx", "FormatMessageA", "LocalFree",
-    "GetProcessHeap", "HeapAlloc", "HeapFree", "HeapSize", "HeapReAlloc", "VirtualAlloc", "VirtualQuery", "VirtualFree",
+    "GetProcessHeap", "HeapAlloc", "HeapFree", "HeapSize", "HeapReAlloc", "HeapValidate", "VirtualAlloc", "VirtualQuery", "VirtualFree",
     "CreateFileA", "ReadFile", "WriteFile", "DeleteFileA", "GetFileAttributesA", "FindFirstFileA", "FindNextFileA",
     "FindClose", "GetCurrentDirectoryA", "GetTempPathA", "CreateDirectoryA"};
 
@@ -3815,6 +3815,65 @@ void test_strings_memory() {
                *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(q)) == 0x42 &&
                *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(q + 4000)) == 0 && call(s, "HeapFree", {heap, 0, q}) == 1,
            "memory: HeapReAlloc with HEAP_ZERO_MEMORY keeps contents and zeroes the growth; a foreign pointer is refused");
+    // Default mode: out-of-band headers are OFF (inline header used for all sizes).
+    expect(!mem.oob_headers() && mem.oob_tail_guard() == wse::recomp::shim::Memory::kDefaultTailGuard,
+           "memory: out-of-band headers are OFF by default with 16-byte default tail guard");
+    {
+        const std::int64_t u0 = hst.usable_bytes.load();
+        const std::uint64_t p_def = call(s, "HeapAlloc", {heap, 8, 4096});
+        expect(p_def != 0 && (p_def & 15U) == 0U && call(s, "HeapSize", {heap, 0, p_def}) == 4096 &&
+                   call(s, "HeapValidate", {heap, 0, p_def}) == 1 && call(s, "HeapFree", {heap, 0, p_def}) == 1 &&
+                   hst.usable_bytes.load() == u0,
+               "memory: default-off 4 KiB HeapAlloc/HeapSize/HeapValidate/HeapFree round-trip cleanly");
+    }
+    // Enabled mode: out-of-band headers for >= 1 KiB with 16-byte tail guard and full Heap*/Local* parity.
+    {
+        mem.set_oob_headers(true, 16U);
+        const std::int64_t u0 = hst.usable_bytes.load();
+        const std::int64_t b0 = hst.bytes[0].load();
+        const std::int64_t n0 = hst.blocks[0].load();
+        const std::uint64_t p4k = call(s, "HeapAlloc", {heap, 8, 4096});
+        const std::int64_t u_p4k = hst.usable_bytes.load() - u0;
+        bool all_zero = (p4k != 0 && (p4k & 15U) == 0U);
+        for (std::size_t i = 0; all_zero && i < 4096U; ++i) {
+            if (reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p4k))[i] != 0U) all_zero = false;
+        }
+        // Tail guard safety: writing 16 bytes past the requested size stays inside the allocated
+        // slack and does not corrupt HeapSize, HeapValidate, or HeapFree.
+        if (p4k != 0) {
+            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p4k + 4096U)), 0xCC, 16U);
+        }
+        expect(all_zero && u_p4k >= static_cast<std::int64_t>(4096U + 16U) &&
+                   call(s, "HeapSize", {heap, 0, p4k}) == 4096 &&
+                   call(s, "HeapValidate", {heap, 0, p4k}) == 1,
+               "memory: OOB 4 KiB HeapAlloc keeps 16-byte tail guard and exact HeapSize");
+        // HEAP_REALLOC_IN_PLACE_ONLY: grow fails (original intact), shrink succeeds in place.
+        *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p4k + 123)) = 0x7A;
+        expect(call(s, "HeapReAlloc", {heap, 0x10, p4k, 8192}) == 0 &&
+                   call(s, "HeapSize", {heap, 0, p4k}) == 4096,
+               "memory: side-table HEAP_REALLOC_IN_PLACE_ONLY refuses growth");
+        const std::uint64_t p_shrunk = call(s, "HeapReAlloc", {heap, 0x10, p4k, 512});
+        expect(p_shrunk == p4k && call(s, "HeapSize", {heap, 0, p_shrunk}) == 512 &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p_shrunk + 123)) == 0x7A,
+               "memory: side-table HEAP_REALLOC_IN_PLACE_ONLY shrinks in place below threshold");
+        // Grow side-table block across 64 KiB boundary with HEAP_ZERO_MEMORY, verify tail guard, then shrink.
+        const std::uint64_t p64k = call(s, "HeapReAlloc", {heap, 8, p_shrunk, 65536});
+        if (p64k != 0) {
+            std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p64k + 65536U)), 0xDD, 16U);
+        }
+        expect(p64k != 0 && (p64k & 15U) == 0U && call(s, "HeapSize", {heap, 0, p64k}) == 65536 &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p64k + 123)) == 0x7A &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p64k + 65535)) == 0,
+               "memory: side-table HeapReAlloc grows to 64 KiB with zero-fill and tail guard");
+        const std::uint64_t p_small = call(s, "HeapReAlloc", {heap, 8, p64k, 256});
+        expect(p_small != 0 && call(s, "HeapSize", {heap, 0, p_small}) == 256 &&
+                   *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(p_small + 123)) == 0x7A &&
+                   call(s, "HeapFree", {heap, 0, p_small}) == 1,
+               "memory: side-table HeapReAlloc transitions cleanly back to inline block and frees");
+        expect(hst.usable_bytes.load() == u0 && hst.bytes[0].load() == b0 && hst.blocks[0].load() == n0,
+               "memory: side-table counters return to exact baseline after frees");
+        mem.set_oob_headers(false);
+    }
     const std::uint64_t v = call(s, "VirtualAlloc", {0, 3 * 65536, 0x3000, 0x04});
     alignas(8) std::uint64_t mbi[6] = {};
     const bool q1 = call(s, "VirtualQuery", {v + 0x1234, va(mbi), 48}) == 48 && mbi[0] == v + 0x1000 && mbi[1] == v &&
@@ -7518,6 +7577,148 @@ void test_r6_fmod_audio_and_haptics() {
     expect(call("?isPlaying@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z",
                 {c0, reinterpret_cast<std::uintptr_t>(&stale_playing)}) == kFmodErrInvalidHandle,
            "R6 FMOD C3: evicted channel handle returns FMOD_ERR_INVALID_HANDLE");
+
+    // Lazy file-backed sound loading: unplayed file-backed WAV/stream sounds hold zero RAM after
+    // createSound/createStream while reporting exact lengths, and produce bit-identical PCM mix
+    // output compared to FMOD_OPENMEMORY eager loading.
+    {
+        const std::vector<std::uint8_t> tone = make_test_wav_pcm16(48000U, 2400U, 330.0F);
+        int tone_reads = 0;
+        bool slow_next_read = false;
+        std::string slow_logged_name;
+        std::uint64_t slow_logged_ns = 0U;
+        std::size_t slow_logged_bytes = 0U;
+        int slow_log_count = 0;
+        Runtime lrt;
+        FmodSteam lfmod(lrt);
+        lfmod.read_file = [&](const std::string& path, std::vector<std::uint8_t>& out) -> bool {
+            if (path == "Sounds/lazy_tone.wav" || path == "Music/lazy_stream.wav" || path == "Sounds/slow_tone.wav") {
+                ++tone_reads;
+                if (slow_next_read && path == "Sounds/slow_tone.wav") {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(6));
+                }
+                out = tone;
+                return true;
+            }
+            return false;
+        };
+        lfmod.on_slow_read = [&](const std::string& name, std::uint64_t read_ns, std::size_t bytes) {
+            ++slow_log_count;
+            slow_logged_name = name;
+            slow_logged_ns = read_ns;
+            slow_logged_bytes = bytes;
+        };
+        wse::platform::CaptureAudioDevice ldev;
+        expect(ldev.open(wse::platform::AudioDeviceSpec{48000U, 2U}), "lazy FMOD: open CaptureAudioDevice");
+        lfmod.set_audio_device(&ldev, false);
+        lfmod.install();
+
+        GuestStack lstack(128 * 1024);
+        CpuState ls{};
+        lstack.prepare(ls);
+        lrt.attach(ls);
+        auto lcall = [&](const char* name, std::initializer_list<std::uint64_t> args) -> std::uint64_t {
+            return u32_test::call(lrt, ls, "fmodex64.dll", name, args);
+        };
+        std::uint64_t lsys = 0;
+        expect(lcall("FMOD_System_Create", {reinterpret_cast<std::uintptr_t>(&lsys)}) == 0U, "lazy FMOD: create");
+        expect(lcall("?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z", {lsys, 8U, 0U, 0U}) == 0U, "lazy FMOD: init");
+
+        const std::int64_t bytes_before = FmodSteam::sound_bytes_live().load(std::memory_order_relaxed);
+        std::uint64_t s_wav = 0, s_str = 0;
+        const char* p_wav = "Sounds/lazy_tone.wav";
+        const char* p_str = "Music/lazy_stream.wav";
+        expect(lcall("?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                     {lsys, reinterpret_cast<std::uintptr_t>(p_wav), kFmod2D | kFmodLoopOff, 0U,
+                      reinterpret_cast<std::uintptr_t>(&s_wav)}) == 0U && s_wav != 0U,
+               "lazy FMOD: createSound WAV");
+        expect(lcall("?createStream@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                     {lsys, reinterpret_cast<std::uintptr_t>(p_str), kFmod2D | kFmodLoopOff, 0U,
+                      reinterpret_cast<std::uintptr_t>(&s_str)}) == 0U && s_str != 0U,
+               "lazy FMOD: createStream WAV");
+        auto& lstats = FmodSteam::load_stats();
+        const std::uint64_t reads_before_play = lstats.play_reads.load(std::memory_order_relaxed);
+        const std::int64_t bytes_after_create = FmodSteam::sound_bytes_live().load(std::memory_order_relaxed);
+        expect(bytes_after_create == bytes_before,
+               "lazy FMOD: unplayed file-backed WAV and stream hold 0 bytes in sound_bytes_live");
+
+        std::uint32_t w_ms = 0U, w_pcm = 0U, st_pcm = 0U;
+        expect(lcall("?getLength@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAII@Z",
+                     {s_wav, reinterpret_cast<std::uintptr_t>(&w_ms), kFmodTimeUnitMs}) == 0U && w_ms == 50U,
+               "lazy FMOD: getLength ms exact before first play");
+        expect(lcall("?getLength@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAII@Z",
+                     {s_wav, reinterpret_cast<std::uintptr_t>(&w_pcm), kFmodTimeUnitPcm}) == 0U && w_pcm == 2400U,
+               "lazy FMOD: getLength pcm exact before first play");
+        expect(lcall("?getLength@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAII@Z",
+                     {s_str, reinterpret_cast<std::uintptr_t>(&st_pcm), kFmodTimeUnitPcm}) == 0U && st_pcm == 2400U,
+               "lazy FMOD: stream getLength pcm exact before first play");
+
+        // Compare lazy file-backed WAV mix bit-for-bit against FMOD_OPENMEMORY eager copy whose
+        // guest buffer is wiped immediately after createSound.
+        std::vector<std::uint8_t> mem_copy = tone;
+        struct {
+            std::uint32_t cbsize;
+            std::uint32_t length;
+        } exinfo{sizeof(exinfo), static_cast<std::uint32_t>(mem_copy.size())};
+        std::uint64_t s_mem = 0;
+        expect(lcall("?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                     {lsys, reinterpret_cast<std::uintptr_t>(mem_copy.data()), kFmod2D | kFmodLoopOff | kFmodOpenMemory,
+                      reinterpret_cast<std::uintptr_t>(&exinfo), reinterpret_cast<std::uintptr_t>(&s_mem)}) == 0U &&
+                   s_mem != 0U,
+               "lazy FMOD: FMOD_OPENMEMORY createSound");
+        std::fill(mem_copy.begin(), mem_copy.end(), 0U);
+
+        std::uint64_t ch_mem = 0, ch_lazy = 0, ch_str = 0;
+        expect(lcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                     {lsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), s_mem, 0U,
+                      reinterpret_cast<std::uintptr_t>(&ch_mem)}) == 0U,
+               "lazy FMOD: play memory sound");
+        expect(lfmod.pump_once(1024U, 512U) == 1024U, "lazy FMOD: pump memory sound");
+        const std::vector<float> ref_mix = ldev.captured_samples();
+        expect(lcall("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {ch_mem}) == 0U, "lazy FMOD: stop memory");
+        ldev.clear();
+
+        expect(lcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                     {lsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), s_wav, 0U,
+                      reinterpret_cast<std::uintptr_t>(&ch_lazy)}) == 0U,
+               "lazy FMOD: play lazy WAV");
+        expect(lfmod.pump_once(1024U, 512U) == 1024U, "lazy FMOD: pump lazy WAV");
+        const std::vector<float> lazy_mix = ldev.captured_samples();
+        expect(lazy_mix == ref_mix && !ref_mix.empty() && ldev.rms_left() > 0.05,
+               "lazy FMOD: lazy WAV mix is bit-identical to eager FMOD_OPENMEMORY mix");
+        expect(lcall("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {ch_lazy}) == 0U, "lazy FMOD: stop lazy WAV");
+        ldev.clear();
+
+        expect(lcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                     {lsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), s_str, 0U,
+                      reinterpret_cast<std::uintptr_t>(&ch_str)}) == 0U,
+               "lazy FMOD: play lazy stream");
+        expect(lfmod.pump_once(1024U, 512U) == 1024U && ldev.rms_left() > 0.05,
+               "lazy FMOD: lazy stream loads on first play and mixes audio");
+        expect(tone_reads == 4, "lazy FMOD: 2 header probes + 2 first-play reloads");
+        expect(lstats.play_reads.load(std::memory_order_relaxed) == reads_before_play + 2U,
+               "lazy FMOD: first-play read counter tracks lazy reloads");
+        expect(slow_log_count == 0, "lazy FMOD: fast first-play reads do not trigger slow-read log");
+
+        // Slow first-play read (> 5 ms) updates play_read_max_ns and triggers on_slow_read callback.
+        std::uint64_t s_slow = 0, ch_slow = 0;
+        const char* p_slow = "Sounds/slow_tone.wav";
+        expect(lcall("?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                     {lsys, reinterpret_cast<std::uintptr_t>(p_slow), kFmod2D | kFmodLoopOff, 0U,
+                      reinterpret_cast<std::uintptr_t>(&s_slow)}) == 0U && s_slow != 0U,
+               "lazy FMOD: createSound slow WAV");
+        slow_next_read = true;
+        lstats.play_read_max_ns.store(0U, std::memory_order_relaxed);
+        expect(lcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                     {lsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), s_slow, 0U,
+                      reinterpret_cast<std::uintptr_t>(&ch_slow)}) == 0U,
+               "lazy FMOD: play slow WAV");
+        expect(slow_log_count == 1 && slow_logged_name == "Sounds/slow_tone.wav" &&
+                   slow_logged_bytes == tone.size() && slow_logged_ns >= FmodSteam::kSlowReadLogNs &&
+                   lstats.play_read_max_ns.load(std::memory_order_relaxed) >= FmodSteam::kSlowReadLogNs &&
+                   lstats.play_reads.load(std::memory_order_relaxed) == reads_before_play + 3U,
+               "lazy FMOD: slow first-play read (>5 ms) is counted and reported via on_slow_read");
+    }
 
     // H7: Unpositioned 3D sound does NOT trigger haptics until set3DAttributes supplies position,
     // and man_grunt / distant man_hit do not false-fire "when you are hit".

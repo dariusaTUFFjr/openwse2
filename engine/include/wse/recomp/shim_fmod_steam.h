@@ -93,15 +93,18 @@ public:
         static std::atomic<std::int64_t> n{0};
         return n;
     }
-    // Time in createSound (file read and header or decode), and the decodes a first play does
-    // (`decode_on_play`), for the report's audio line; the report exchanges them.
+    // Time in createSound (file read and header or decode), lazy first-play file reads, and
+    // first-play decodes (`decode_on_play`), for the report's audio line; the report exchanges them.
     struct LoadStats {
         std::atomic<std::uint64_t> create_ns{0}, creates{0};
+        std::atomic<std::uint64_t> play_read_ns{0}, play_reads{0}, play_read_max_ns{0};
         std::atomic<std::uint64_t> play_decode_ns{0}, play_decodes{0}, play_decode_max_ns{0};
     };
     static LoadStats& load_stats() noexcept { static LoadStats st; return st; }
+    static constexpr std::uint64_t kSlowReadLogNs = 5'000'000ULL;
 
     using ReadFileFn = std::function<bool(const std::string& path, std::vector<std::uint8_t>& out)>;
+    using SlowReadFn = std::function<void(const std::string& name, std::uint64_t read_ns, std::size_t bytes)>;
     using HapticFn = std::function<void(const CombatHapticPulse& pulse)>;
     using CreatedHook = std::function<void(FmodSteam&)>;
 
@@ -122,6 +125,7 @@ public:
 
     // Embedder hooks (safe to configure from `created_hook()` or before `install()`).
     ReadFileFn read_file;
+    SlowReadFn on_slow_read;
     HapticFn on_haptic;
     // Reopens the output after a route change (headphones, Bluetooth). Runs on the mixer thread
     // WITHOUT the mixer lock, so game-thread FMOD calls never wait for a reopen; only the few
@@ -840,8 +844,10 @@ private:
         std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
         std::shared_ptr<const std::vector<std::uint8_t>> stream_bytes;
         std::unique_ptr<wse::asset::AudioStreamDecoder> initial_stream;
-        // A short Ogg or MP3 sound keeps its file bytes in `stream_bytes` until its first play decodes it.
+        // A short sound keeps nothing (if file-backed, `lazy_file`) or its file bytes (`from_mem`)
+        // until its first play decodes it; a file-backed stream also reloads its bytes on first play.
         bool decode_on_play = false;
+        bool lazy_file = false;
         std::int64_t counted_bytes = 0;  // in `sound_bytes_live()` while this sound exists
         Sound() = default;
         Sound(const Sound&) = delete;
@@ -1030,6 +1036,8 @@ private:
         }
         snd->is_stream = is_stream;
 
+        const bool allow_lazy_file = !from_mem && static_cast<bool>(read_file) && !sound_name.empty();
+
         if (!raw_bytes.empty()) {
             if (is_stream) {
                 auto shared_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
@@ -1041,8 +1049,14 @@ private:
                     snd->total_frames = probe->total_frames() > 0U ? static_cast<std::size_t>(probe->total_frames())
                                                                    : static_cast<std::size_t>(snd->sample_rate);
                     snd->default_frequency = static_cast<float>(snd->sample_rate);
-                    snd->stream_bytes = std::move(shared_bytes);
-                    snd->initial_stream = std::move(probe);
+                    if (allow_lazy_file) {
+                        // Drop file bytes and decoder state until first play so unplayed streams
+                        // hold zero anonymous RAM.
+                        snd->lazy_file = true;
+                    } else {
+                        snd->stream_bytes = std::move(shared_bytes);
+                        snd->initial_stream = std::move(probe);
+                    }
                 } else {
                     auto pcm = std::make_shared<wse::asset::AudioPcmBuffer>();
                     if (wse::asset::decode_audio_bytes(*shared_bytes, sound_name, codec.get(), *pcm, &err) &&
@@ -1055,7 +1069,7 @@ private:
                         snd->pcm = std::move(pcm);
                     }
                 }
-            } else if (!probe_compressed_sound(*snd, raw_bytes, sound_name, codec.get())) {
+            } else if (!probe_sound_header(*snd, raw_bytes, sound_name, codec.get(), allow_lazy_file)) {
                 auto pcm = std::make_shared<wse::asset::AudioPcmBuffer>();
                 std::string err;
                 if (wse::asset::decode_audio_bytes(raw_bytes, sound_name, codec.get(), *pcm, &err) && pcm->valid()) {
@@ -1063,16 +1077,18 @@ private:
                     snd->channels = pcm->channels;
                     snd->total_frames = pcm->frame_count();
                     snd->default_frequency = static_cast<float>(pcm->sample_rate);
-                    // A long compressed sound (an ambience) keeps only its file bytes: each channel
-                    // decodes its own stream while it plays, as for a stream. The full decode above
-                    // still gives the exact length. Short sounds stay decoded, so the many silent
-                    // battle channels cost nothing to mix.
+                    // A long compressed sound (an ambience) keeps only its file bytes (or loads
+                    // from disk on first play): each channel decodes its own stream while it plays.
                     constexpr std::size_t kStreamFromBytesAt = 2U << 20U;
                     const auto kind = wse::asset::detect_audio_codec(raw_bytes, sound_name);
                     if (pcm->samples.size() * sizeof(pcm->samples[0]) >= kStreamFromBytesAt &&
                         (kind == wse::asset::AudioCodecKind::ogg || kind == wse::asset::AudioCodecKind::mp3)) {
                         snd->is_stream = true;
-                        snd->stream_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
+                        if (allow_lazy_file) {
+                            snd->lazy_file = true;
+                        } else {
+                            snd->stream_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
+                        }
                     } else {
                         snd->pcm = std::move(pcm);
                     }
@@ -1098,14 +1114,30 @@ private:
                                          std::memory_order_relaxed);
     }
 
-    // An Ogg Vorbis or MP3 sound's length comes from its headers (the last Ogg page; every MP3
-    // frame header, not decoded): no full decode at createSound. A long one streams from its bytes
-    // as it plays (as before); a short one is decoded at its first play (`decode_on_play`), so the
-    // hundreds a module never plays cost neither the start-up decode nor their PCM in RAM. False
-    // (the caller decodes) for WAV or when the probe fails.
-    static bool probe_compressed_sound(Sound& snd, std::vector<std::uint8_t>& raw_bytes, const std::string& name,
-                                       wse::asset::AudioCodecBackend* codec) {
+    // Probes an Ogg Vorbis, MP3, or (when file-backed) WAV sound's headers without full PCM decode
+    // at createSound. When `allow_lazy_file` is true, the raw file bytes are dropped too and reloaded
+    // from `read_file` on first play, so the ~90% of module sounds never played hold zero RAM.
+    static bool probe_sound_header(Sound& snd, std::vector<std::uint8_t>& raw_bytes, const std::string& name,
+                                   wse::asset::AudioCodecBackend* codec, bool allow_lazy_file) {
         const auto kind = wse::asset::detect_audio_codec(raw_bytes, name);
+        constexpr std::size_t kStreamFromBytesAt = 2U << 20U;  // bytes of 16-bit PCM
+        if (kind == wse::asset::AudioCodecKind::wav) {
+            if (!allow_lazy_file) return false;
+            wse::asset::WavLayout lay{};
+            std::string err;
+            if (!wse::asset::parse_wav_layout(raw_bytes, lay, &err) || lay.frame_count() == 0U ||
+                lay.sample_rate == 0U || lay.channels == 0U) {
+                return false;
+            }
+            snd.sample_rate = lay.sample_rate;
+            snd.channels = (lay.channels <= 2U) ? lay.channels : 2U;
+            snd.total_frames = lay.frame_count();
+            snd.default_frequency = static_cast<float>(snd.sample_rate);
+            snd.is_stream = false;
+            snd.decode_on_play = true;
+            snd.lazy_file = true;
+            return true;
+        }
         if (kind != wse::asset::AudioCodecKind::ogg && kind != wse::asset::AudioCodecKind::mp3) return false;
         std::string err;
         const auto probe = wse::asset::open_audio_stream(raw_bytes, name, codec, &err);
@@ -1116,11 +1148,14 @@ private:
         snd.channels = static_cast<std::uint16_t>(probe->channels());
         snd.total_frames = static_cast<std::size_t>(probe->total_frames());
         snd.default_frequency = static_cast<float>(snd.sample_rate);
-        constexpr std::size_t kStreamFromBytesAt = 2U << 20U;  // bytes of 16-bit PCM
         const bool long_sound = snd.total_frames * snd.channels * 2U >= kStreamFromBytesAt;
         snd.is_stream = long_sound;
         snd.decode_on_play = !long_sound;
-        snd.stream_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
+        if (allow_lazy_file) {
+            snd.lazy_file = true;
+        } else {
+            snd.stream_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(raw_bytes));
+        }
         return true;
     }
 
@@ -1128,11 +1163,11 @@ private:
     // swap the PCM in for the file bytes.
     void decode_sound_now(Sound& snd, const std::shared_ptr<const std::vector<std::uint8_t>>& bytes,
                           const std::string& name, wse::asset::AudioCodecBackend* codec) {
-        if (!bytes) return;
         const auto t0 = std::chrono::steady_clock::now();
         auto pcm = std::make_shared<wse::asset::AudioPcmBuffer>();
         std::string err;
-        const bool ok = wse::asset::decode_audio_bytes(*bytes, name, codec, *pcm, &err) && pcm->valid();
+        const bool ok = bytes && !bytes->empty() &&
+                        wse::asset::decode_audio_bytes(*bytes, name, codec, *pcm, &err) && pcm->valid();
         const auto ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         LoadStats& st = load_stats();
@@ -1144,6 +1179,7 @@ private:
         const std::lock_guard<std::mutex> lock(m_);
         if (!snd.decode_on_play) return;  // another thread's play decoded it first
         snd.decode_on_play = false;
+        snd.lazy_file = false;
         if (!ok) return;  // plays silent, as a sound that failed to decode at createSound
         snd.total_frames = pcm->frame_count();
         const auto counted = static_cast<std::int64_t>(pcm->samples.size() * sizeof(pcm->samples[0]));
@@ -1173,6 +1209,8 @@ private:
             std::shared_ptr<const wse::asset::AudioPcmBuffer> pcm;
             std::shared_ptr<wse::asset::AudioCodecBackend> codec;
             std::shared_ptr<Sound> to_decode;
+            std::shared_ptr<Sound> to_load_stream;
+            bool need_read = false;
             std::string name;
             {
                 const std::lock_guard<std::mutex> lock(m_);
@@ -1180,19 +1218,58 @@ private:
                 if (sit != sounds_.end() && sit->second && sit->second->decode_on_play && !sit->second->pcm) {
                     to_decode = sit->second;
                     bytes = sit->second->stream_bytes;
+                    need_read = sit->second->lazy_file && !bytes;
                     name = sit->second->name;
                     codec = codec_backend_;
                 } else if (sit != sounds_.end() && sit->second && sit->second->is_stream && !sit->second->initial_stream) {
                     bytes = sit->second->stream_bytes;
+                    if (sit->second->lazy_file && !bytes) {
+                        to_load_stream = sit->second;
+                        need_read = true;
+                    }
                     name = sit->second->name;
                     codec = codec_backend_;
                 } else if (sit != sounds_.end() && sit->second) {
                     pcm = sit->second->pcm;
                 }
             }
+            if (need_read && read_file && !name.empty()) {
+                const auto t0 = std::chrono::steady_clock::now();
+                std::vector<std::uint8_t> disk_bytes;
+                const bool read_ok = read_file(name, disk_bytes) && !disk_bytes.empty();
+                const auto ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+                LoadStats& st = load_stats();
+                st.play_reads.fetch_add(1U, std::memory_order_relaxed);
+                st.play_read_ns.fetch_add(ns, std::memory_order_relaxed);
+                std::uint64_t prev = st.play_read_max_ns.load(std::memory_order_relaxed);
+                while (prev < ns && !st.play_read_max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+                }
+                const std::size_t sz = read_ok ? disk_bytes.size() : 0U;
+                if (read_ok) {
+                    bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(disk_bytes));
+                }
+                if (ns >= kSlowReadLogNs && on_slow_read) {
+                    on_slow_read(name, ns, sz);
+                }
+            }
             if (to_decode) {
                 decode_sound_now(*to_decode, bytes, name, codec.get());
                 bytes.reset();
+            }
+            if (to_load_stream) {
+                const std::lock_guard<std::mutex> lock(m_);
+                if (to_load_stream->lazy_file && !to_load_stream->stream_bytes) {
+                    to_load_stream->lazy_file = false;
+                    if (bytes) {
+                        const auto counted = static_cast<std::int64_t>(bytes->size());
+                        sound_bytes_live().fetch_add(counted - to_load_stream->counted_bytes, std::memory_order_relaxed);
+                        to_load_stream->counted_bytes = counted;
+                        to_load_stream->stream_bytes = bytes;
+                    }
+                } else if (to_load_stream->stream_bytes) {
+                    bytes = to_load_stream->stream_bytes;
+                }
             }
             if (pcm) {
                 const std::vector<std::int16_t>& v = pcm->samples;

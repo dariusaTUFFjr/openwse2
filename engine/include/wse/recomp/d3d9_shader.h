@@ -9,7 +9,10 @@
 // predication, shader model 1) fails with its name.
 //
 // The interface the R5 device builds against:
-//   constants   one std140 block per stage: `vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix;`
+//   constants   one std140 block per stage: `vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16];`
+//               (`posfix` is placed first for compact dynamic UBO packing; because the on-disk
+//               SPIR-V cache is keyed by GLSL text, moving `posfix` causes a one-time shader
+//               recompile in the first battle after upgrading, cached on disk afterward).
 //               vertex shader set 0 binding 0, pixel shader set 0 binding 1. `def`/`defi`/`defb`
 //               values are compiled in and win over the block for direct reads (relative reads
 //               of a `def` register read the block; none of the game's shaders do that).
@@ -652,7 +655,7 @@ private:
         std::string g = "#version 450\n";
         const char* binding = s_.pixel ? "1" : "0";
         g += std::string("layout(std140, set = 0, binding = ") + binding +
-             ") uniform Constants { vec4 c[256]; ivec4 i[16]; ivec4 b[16]; vec4 posfix; } u;\n";
+             ") uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;\n";
         for (std::size_t n = 0; n < 16; ++n) {
             if (s_.samplers[n] == 0 && !uses_sampler(static_cast<std::uint32_t>(n))) continue;
             const int dim = s_.samplers[n] == 0 ? 2 : s_.samplers[n];

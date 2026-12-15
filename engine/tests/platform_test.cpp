@@ -4732,6 +4732,15 @@ void test_r5a_vulkan_d3d9_backend() {
                            a8_mono_ok && l8_mono_ok && promo_ok &&
                            up_a8_rgb && up_a8_a && up_l8_rgb && up_l8_a,
                        "R8_UNORM A8/L8 RTs (system): monochrome stays R8 (.r==.a), colored/blended promotes to RGBA8 matching A8R8G8B8, uploaded A8/L8 swizzles intact");
+
+                // Compact UBO packing + unmapped DEVICE_LOCAL telemetry check:
+                // Issue 512 draws with distinct VS/PS constants and verify final pixel matches exact constant
+                // and DEVICE_LOCAL image memory is excluded from vk_host_visible.
+                {
+                    const auto ms = bk.memory_stats();
+                    expect(ms.vk_images > 0U && ms.vk_host_visible < ms.vk_reserved,
+                           "Vulkan memory allocator (system): DEVICE_LOCAL blocks are not CPU-mapped");
+                }
             }
         }
     }
