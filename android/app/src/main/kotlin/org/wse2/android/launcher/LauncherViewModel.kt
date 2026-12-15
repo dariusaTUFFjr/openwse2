@@ -9,6 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import org.json.JSONObject
 import org.wse2.android.AppLanguage
+import org.wse2.android.BuildConfig
 import org.wse2.android.R
 import org.wse2.android.WseSafBridge
 import org.wse2.android.WseVulkanProbeService
@@ -157,6 +159,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _preparedZipStatus = MutableStateFlow<String?>(null)
     val preparedZipStatus: StateFlow<String?> = _preparedZipStatus.asStateFlow()
 
+    private val _availableUpdate = MutableStateFlow<AvailableUpdate?>(null)
+    val availableUpdate: StateFlow<AvailableUpdate?> = _availableUpdate.asStateFlow()
+
     private var pendingExportSlot: SaveSlotEntry? = null
     private var pendingLaunchAfterZip = false
     private val _gameLaunch = MutableStateFlow(GameLaunchState.IDLE)
@@ -211,6 +216,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         // wrote before the crash as soon as the launcher opens again, not only after another run.
         R0Spikes.crashedRunReport(app)?.let { _r0State.value = R0UiState(report = it) }
         r4Runner.addListener(r4Listener)
+        checkForReleaseUpdate()
+    }
+
+    fun dismissAvailableUpdate() {
+        _availableUpdate.value = null
+    }
+
+    private fun checkForReleaseUpdate() {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
+        val currentVersion = BuildConfig.VERSION_NAME
+        Thread(
+            {
+                val update = UpdateChecker.fetchAvailableUpdate(currentVersion)
+                if (update != null && !isCleared.get()) {
+                    _availableUpdate.value = update
+                }
+            },
+            "wse2-update-check"
+        ).apply {
+            isDaemon = true
+            start()
+        }
     }
 
     override fun onCleared() {

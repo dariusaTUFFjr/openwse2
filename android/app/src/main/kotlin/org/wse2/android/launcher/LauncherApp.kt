@@ -1,6 +1,8 @@
 package org.wse2.android.launcher
 
+import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.wse2.android.AppLanguage
+import org.wse2.android.BuildConfig
 import org.wse2.android.R
 import org.wse2.android.launcher.art.ModuleArt
 import org.wse2.android.launcher.theme.LocalWseColors
@@ -112,6 +115,7 @@ fun LauncherApp(
     val pendingPreparedZip by viewModel.pendingPreparedZip.collectAsStateWithLifecycle()
     val safeModeOffer by viewModel.safeModeOffer.collectAsStateWithLifecycle()
     val preparedZipStatus by viewModel.preparedZipStatus.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val statusLog by viewModel.statusLog.collectAsStateWithLifecycle()
     val moduleArt by viewModel.moduleArt.collectAsStateWithLifecycle()
     val heroArt by viewModel.heroArt.collectAsStateWithLifecycle()
@@ -311,6 +315,45 @@ fun LauncherApp(
             text = status,
             confirm = WseDialogAction(stringResource(R.string.common_working)) {},
             onDismissRequest = {}
+        )
+    }
+
+    val updateToShow = availableUpdate
+    if (updateToShow != null &&
+        !safeModeOffer &&
+        pendingPreparedZip == null &&
+        preparedZipStatus == null &&
+        activeDialog == null &&
+        !controlsEditorOpen &&
+        !saveManagerState.visible
+    ) {
+        val installedLabel = if (BuildConfig.VERSION_NAME.startsWith("v", ignoreCase = true)) {
+            BuildConfig.VERSION_NAME
+        } else {
+            "v${BuildConfig.VERSION_NAME}"
+        }
+        val bodyText = if (updateToShow.notes.isNotEmpty()) {
+            stringResource(R.string.dialog_update_text_with_notes, installedLabel, updateToShow.notes)
+        } else {
+            stringResource(R.string.dialog_update_text, installedLabel)
+        }
+        WseDialog(
+            title = stringResource(R.string.dialog_update_title, updateToShow.versionLabel),
+            text = bodyText,
+            confirm = WseDialogAction(stringResource(R.string.dialog_update_confirm)) {
+                viewModel.dismissAvailableUpdate()
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(updateToShow.releaseUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            },
+            dismiss = WseDialogAction(stringResource(R.string.dialog_update_dismiss)) {
+                viewModel.dismissAvailableUpdate()
+            },
+            onDismissRequest = { viewModel.dismissAvailableUpdate() }
         )
     }
 
