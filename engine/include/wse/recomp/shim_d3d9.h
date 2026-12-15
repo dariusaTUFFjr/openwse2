@@ -28,11 +28,13 @@
 #include <bit>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <atomic>
@@ -2834,13 +2836,74 @@ inline void D3d9::build_vtables() {
             ret(s, 0);
         });
     };
-    auto set_word = [either, ok, ret]() {
-        return either(ok, [ret](CpuState& s, EffectState& st) {
+    // Convert one 32-bit scalar word between D3DX9 BOOL, INT, and FLOAT parameter types.
+    // Native D3DX9 coerces SetInt/SetBool/SetFloat (and their *Array variants) to the parameter's
+    // declared type instead of storing raw bits (e.g. SetInt on a float parameter converts 2 -> 2.0f).
+    auto convert_scalar_word = [](std::uint32_t raw, fx::ParamType src_ty, std::uint32_t dst_ty) noexcept -> std::uint32_t {
+        if (dst_ty == src_ty || (dst_ty != fx::kBool && dst_ty != fx::kInt && dst_ty != fx::kFloat)) return raw;
+        float fv = 0.0F;
+        if (src_ty == fx::kFloat) {
+            std::memcpy(&fv, &raw, 4);
+        } else if (src_ty == fx::kInt) {
+            fv = static_cast<float>(static_cast<std::int32_t>(raw));
+        } else {
+            fv = (raw != 0U) ? 1.0F : 0.0F;
+        }
+        if (dst_ty == fx::kFloat) {
+            std::uint32_t out = 0U;
+            std::memcpy(&out, &fv, 4);
+            return out;
+        }
+        if (dst_ty == fx::kBool) {
+            return (fv != 0.0F && !std::isnan(fv)) ? 1U : 0U;
+        }
+        // dst_ty == fx::kInt
+        if (src_ty == fx::kBool) return (raw != 0U) ? 1U : 0U;
+        if (std::isnan(fv)) return 0U;
+        if (fv >= 2147483648.0F) return static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+        if (fv <= -2147483648.0F) return static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::min());
+        return static_cast<std::uint32_t>(static_cast<std::int32_t>(fv));
+    };
+    auto set_typed_scalar = [either, ok, ret, convert_scalar_word](fx::ParamType src_ty) {
+        return either(ok, [ret, src_ty, convert_scalar_word](CpuState& s, EffectState& st) {
             std::uint32_t el = 0;
             const long i = resolve_param(st, win64_arg(s, 1), el);
             if (i < 0) return ret(s, kD3dErrInvalidCall);
-            const auto v = static_cast<std::uint32_t>(win64_arg(s, 2));
-            set_value(st, i, el, &v, 4);
+            std::uint32_t raw = 0U;
+            if (src_ty == fx::kFloat) {
+                std::memcpy(&raw, s.xmm[2], 4);
+            } else {
+                raw = static_cast<std::uint32_t>(win64_arg(s, 2));
+            }
+            const std::uint32_t dst_ty = st.effect.parameters[static_cast<std::size_t>(i)].type.type;
+            const std::uint32_t converted = convert_scalar_word(raw, src_ty, dst_ty);
+            set_value(st, i, el, &converted, 4);
+            ret(s, 0);
+        });
+    };
+    auto set_typed_array = [either, ok, ret, convert_scalar_word](fx::ParamType src_ty) {
+        return either(ok, [ret, src_ty, convert_scalar_word](CpuState& s, EffectState& st) {
+            std::uint32_t el = 0;
+            const long i = resolve_param(st, win64_arg(s, 1), el);
+            const std::uint64_t ptr = win64_arg(s, 2);
+            const auto cnt = static_cast<std::uint32_t>(win64_arg(s, 3));
+            if (i < 0) return ret(s, kD3dErrInvalidCall);
+            if (ptr == 0 || cnt == 0U) return ret(s, 0);
+            const std::uint32_t dst_ty = st.effect.parameters[static_cast<std::size_t>(i)].type.type;
+            const auto* src = reinterpret_cast<const std::uint32_t*>(static_cast<std::uintptr_t>(ptr));
+            if (dst_ty == src_ty || (dst_ty != fx::kBool && dst_ty != fx::kInt && dst_ty != fx::kFloat)) {
+                set_value(st, i, el, src, static_cast<std::size_t>(cnt) * 4U);
+            } else {
+                const auto& vals = st.inst ? st.inst->values : st.values;
+                const std::size_t off = element_offset(st, i, el);
+                const std::size_t avail = off < vals[static_cast<std::size_t>(i)].size()
+                                              ? (vals[static_cast<std::size_t>(i)].size() - off) / 4U
+                                              : 0U;
+                const std::size_t n = std::min<std::size_t>(cnt, avail);
+                std::vector<std::uint32_t> tmp(n);
+                for (std::size_t k = 0; k < n; ++k) tmp[k] = convert_scalar_word(src[k], src_ty, dst_ty);
+                if (!tmp.empty()) set_value(st, i, el, tmp.data(), tmp.size() * 4U);
+            }
             ret(s, 0);
         });
     };
@@ -3012,21 +3075,15 @@ inline void D3d9::build_vtables() {
                        static_cast<std::uint32_t>(win64_arg(s, 3)));
              ret(s, 0);
          })},
-        {"SetBool", set_word()},
-        {"SetBoolArray", set_array(4)},
-        {"SetInt", set_word()},
-        {"SetIntArray", set_array(4)},
+        {"SetBool", set_typed_scalar(fx::kBool)},
+        {"SetBoolArray", set_typed_array(fx::kBool)},
+        {"SetInt", set_typed_scalar(fx::kInt)},
+        {"SetIntArray", set_typed_array(fx::kInt)},
         // SetFloat(handle, float): the float is the third argument, in xmm2.
-        {"SetFloat", either(ok, [ret](CpuState& s, EffectState& st) {
-             std::uint32_t el = 0;
-            const long i = resolve_param(st, win64_arg(s, 1), el);
-             if (i < 0) return ret(s, kD3dErrInvalidCall);
-             set_value(st, i, el, s.xmm[2], 4);
-             ret(s, 0);
-         })},
+        {"SetFloat", set_typed_scalar(fx::kFloat)},
         {"SetVector", set_ptr(16)},
         {"SetMatrix", set_ptr(64)},
-        {"SetFloatArray", set_array(4)},
+        {"SetFloatArray", set_typed_array(fx::kFloat)},
         {"SetVectorArray", set_array(16)},
         {"SetMatrixArray", set_array(64)},
         {"SetMatrixTranspose", either(ok, [ret](CpuState& s, EffectState& st) {

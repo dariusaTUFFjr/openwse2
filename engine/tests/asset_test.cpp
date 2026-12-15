@@ -2996,6 +2996,41 @@ void test_d3d9_shader_translation() {
     expect(vs_compiles && ps_compiles && vs_skin_compiles && vs_no_in_compiles &&
                !vs_spv.empty() && !ps_spv.empty() && !vs_skin_spv.empty() && !vs_no_in_spv.empty(),
            "d3d9 shader: the translated GLSL (vs_2_0, ps_2_0, skinned vs_3_0, input-less vs_2_0) compiles to SPIR-V");
+
+    // Zero-domain D3D9 math guards (Viking Conquest flattened vs_2_0 motion-blur rsq(0)*0 / nrm(0) /
+    // rcp(0), and ps_2_0 gamma log(0) / pow(0, y)) plus D3D9 texkill (.xyz only, never .w).
+    {
+        // vs_2_0: dcl_position v0; rcp r0, c0.x; rsq r1, c0.x; nrm r2, c0; pow r3, c0.x, c0.y;
+        //         log r4, c0.x; add r0, r0, r1; add r0, r0, r2; add r0, r0, r3; add r0, r0, r4;
+        //         mad oPos, c0.x, r0, v0
+        const std::vector<std::uint32_t> vs_zero = {
+            0xFFFE0200U,
+            0x0200001FU, 0x80000000U, 0x900F0000U,
+            0x02000006U, 0x800F0000U, 0xA0000000U,              // rcp r0, c0.x
+            0x02000007U, 0x800F0001U, 0xA0000000U,              // rsq r1, c0.x
+            0x02000024U, 0x800F0002U, 0xA0E40000U,              // nrm r2, c0
+            0x03000020U, 0x800F0003U, 0xA0000000U, 0xA0550000U, // pow r3, c0.x, c0.y
+            0x0200000FU, 0x800F0004U, 0xA0000000U,              // log r4, c0.x
+            0x03000002U, 0x800F0000U, 0x80E40000U, 0x80E40001U, // add r0, r0, r1
+            0x03000002U, 0x800F0000U, 0x80E40000U, 0x80E40002U, // add r0, r0, r2
+            0x03000002U, 0x800F0000U, 0x80E40000U, 0x80E40003U, // add r0, r0, r3
+            0x03000002U, 0x800F0000U, 0x80E40000U, 0x80E40004U, // add r0, r0, r4
+            0x04000004U, 0xC00F0000U, 0xA0000000U, 0x80E40000U, 0x90E40000U,  // mad oPos, c0.x, r0, v0
+            0x0000FFFFU,
+        };
+        sh::Shader vz;
+        std::vector<std::uint32_t> vz_spv;
+        std::string vz_log;
+        const bool vz_ok = sh::translate(std::span<const std::uint32_t>(vs_zero), vz);
+        const bool vz_compiles = vz_ok && compiler->compile_vulkan_glsl_to_spirv(vz.glsl, SpirvStage::Vertex, "main", vz_spv, nullptr, &vz_log);
+        expect(vz_compiles && !vz_spv.empty() &&
+                   has(vz, "3.402823466e38") &&
+                   has(vz, "inversesqrt(max(abs(") &&
+                   has(vz, "inversesqrt(max(dot(") &&
+                   has(vz, "log2(max(abs(") &&
+                   has(p, "lessThan(r0.xyz, vec3(0.0))") && !has(p, "lessThan(r0.xyzw"),
+               "d3d9 shader: zero-safe rcp/rsq/nrm/log/pow guards and .xyz-only texkill translate and compile");
+    }
     const char* dump_dir = std::getenv("WSE_DUMP_SPIRV_DIR");
     if (dump_dir != nullptr && dump_dir[0] != '\0') {
         std::error_code ec;

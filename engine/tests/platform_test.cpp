@@ -4741,6 +4741,85 @@ void test_r5a_vulkan_d3d9_backend() {
                     expect(ms.vk_images > 0U && ms.vk_host_visible < ms.vk_reserved,
                            "Vulkan memory allocator (system): DEVICE_LOCAL blocks are not CPU-mapped");
                 }
+
+                // Viking Conquest Issue #1 proof (zero-safe D3D9 shader math + .xyz-only texkill):
+                // - VS executes flattened motion-blur rsq(dot(0,0))*0, nrm(0), rcp(0), and mad oPos, 0, bad, v0
+                //   (reproducing standart_noskin_bump_specmap vs_2_0 when bUseMotionBlur == false).
+                // - PS executes flora_season_grass log/exp gamma on a color with zero R & B channels (0, 0.5, 0, -1),
+                //   pow(0, 2), and texkill r0 (whose .w == -1.0 must NOT discard under D3D9 .xyz rules).
+                {
+                    const std::uint32_t f_zero = 0x00000000U;
+                    const std::uint32_t f_half = 0x3F000000U;
+                    const std::uint32_t f_two = 0x40000000U;
+                    const std::uint32_t f_g22 = 0x400CCCCDU;     // 2.2
+                    const std::uint32_t f_ginv = 0x3EE8BA2EU;    // 1/2.2 = 0.45454544
+                    const std::uint32_t f_neg1 = 0xBF800000U;    // -1.0
+                    const std::vector<std::uint32_t> vc_vs = {
+                        0xFFFE0200U,
+                        0x0200001FU, 0x80000000U, 0x900F0000U,  // dcl_position v0
+                        // r4 = c0 - c0 (== 0), r1.y = rsq(dp4(r4, r4)), r1.yzw = r1.y * r4.xyz
+                        0x03000003U, 0x800F0004U, 0xA0E40000U, 0xA0E40000U,  // sub r4, c0, c0
+                        0x03000009U, 0x80020001U, 0x80E40004U, 0x80E40004U,  // dp4 r1.y, r4, r4
+                        0x02000007U, 0x80020001U, 0x80550001U,               // rsq r1.y, r1.y
+                        0x03000005U, 0x800E0001U, 0x80550001U, 0x80E40004U,  // mul r1.yzw, r1.y, r4
+                        0x02000024U, 0x800F0002U, 0x80E40004U,               // nrm r2, r4
+                        0x02000006U, 0x800F0003U, 0x80000004U,               // rcp r3, r4.x
+                        0x03000002U, 0x800F0001U, 0x80E40001U, 0x80E40002U,  // add r1, r1, r2
+                        0x03000002U, 0x800F0001U, 0x80E40001U, 0x80E40003U,  // add r1, r1, r3
+                        0x04000004U, 0xC00F0000U, 0x80000004U, 0x80E40001U, 0x90E40000U,  // mad oPos, r4.x (0), r1, v0
+                        0x0000FFFFU,
+                    };
+                    const std::vector<std::uint32_t> vc_ps = {
+                        0xFFFF0200U,
+                        0x05000051U, 0xA00F0000U, f_zero, f_half, f_zero, f_neg1,  // def c0, 0, 0.5, 0, -1
+                        0x05000051U, 0xA00F0001U, f_g22, f_ginv, f_two, f_zero,    // def c1, 2.2, 0.4545, 2.0, 0.0
+                        0x02000001U, 0x800F0000U, 0xA0E40000U,                     // mov r0, c0
+                        0x01000041U, 0x800F0000U,                                  // texkill r0 (.xyz>=0, .w=-1 ignored!)
+                        // INPUT_TEX_GAMMA: log/mul/exp on r0.rgb (with R=0, B=0)
+                        0x0200000FU, 0x80010001U, 0x80000000U,                     // log r1.x, r0.x
+                        0x0200000FU, 0x80020001U, 0x80550000U,                     // log r1.y, r0.y
+                        0x0200000FU, 0x80040001U, 0x80AA0000U,                     // log r1.z, r0.z
+                        0x03000005U, 0x80070001U, 0x80E40001U, 0xA0000001U,        // mul r1.xyz, r1, c1.x (2.2)
+                        0x0200000EU, 0x80010000U, 0x80000001U,                     // exp r0.x, r1.x
+                        0x0200000EU, 0x80020000U, 0x80550001U,                     // exp r0.y, r1.y
+                        0x0200000EU, 0x80040000U, 0x80AA0001U,                     // exp r0.z, r1.z
+                        // pow(0, 2) added into r0.x (must stay 0, not NaN)
+                        0x03000020U, 0x80010002U, 0xA0FF0001U, 0xA0AA0001U,        // pow r2.x, c1.w (0), c1.z (2)
+                        0x03000002U, 0x80010000U, 0x80000000U, 0x80000002U,        // add r0.x, r0.x, r2.x
+                        // OUTPUT_GAMMA: log/mul/exp back to sRGB
+                        0x0200000FU, 0x80010001U, 0x80000000U,                     // log r1.x, r0.x
+                        0x0200000FU, 0x80020001U, 0x80550000U,                     // log r1.y, r0.y
+                        0x0200000FU, 0x80040001U, 0x80AA0000U,                     // log r1.z, r0.z
+                        0x03000005U, 0x80070001U, 0x80E40001U, 0xA0550001U,        // mul r1.xyz, r1, c1.y (1/2.2)
+                        0x0200000EU, 0x80010000U, 0x80000001U,                     // exp r0.x, r1.x
+                        0x0200000EU, 0x80020000U, 0x80550001U,                     // exp r0.y, r1.y
+                        0x0200000EU, 0x80040000U, 0x80AA0001U,                     // exp r0.z, r1.z
+                        0x02000001U, 0x800F0800U, 0x80E40000U,                     // mov oC0, r0
+                        0x0000FFFFU,
+                    };
+                    std::vector<std::uint8_t> vc_vs_b(vc_vs.size() * 4U), vc_ps_b(vc_ps.size() * 4U);
+                    std::memcpy(vc_vs_b.data(), vc_vs.data(), vc_vs_b.size());
+                    std::memcpy(vc_ps_b.data(), vc_ps.data(), vc_ps_b.size());
+                    bk.create_shader(108, false, vc_vs_b);
+                    bk.create_shader(109, true, vc_ps_b);
+                    wse::recomp::D3d9DrawState vc_st = st;
+                    vc_st.vs = 108;
+                    vc_st.ps = 109;
+                    vc_st.render_targets[0] = 0;
+                    vc_st.depth_stencil = 0;
+                    vc_st.rs[7] = 0;
+                    vc_st.rs[14] = 0;
+                    vc_st.rs[15] = 0;
+                    vc_st.rs[27] = 0;
+                    vc_st.streams[0] = {1, 0, sizeof(QuadVtx), 1};
+                    vc_st.indices = 2;
+                    bk.clear(vc_st, 3, 0xFF102030U, 1.0F, 0, {});
+                    bk.draw_indexed(vc_st, 4, 0, 0, 4, 0, 2);
+                    const bool vc_ok = bk.present(&rgba, &rw, &rh) && rw == 64U && rh == 64U &&
+                                       near(rgba[mid], 0, 3) && near(rgba[mid + 1], 128, 4) && near(rgba[mid + 2], 0, 3);
+                    expect(vc_ok,
+                           "Viking Conquest zero-safe shader math (system): flattened rsq(0)*0/nrm(0)/rcp(0) VS + log(0)/pow(0,2) gamma PS + .xyz texkill render clean green");
+                }
             }
         }
     }

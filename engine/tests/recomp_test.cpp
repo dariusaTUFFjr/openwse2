@@ -6357,6 +6357,27 @@ void test_fx_effects() {
         expect(set_vec && set_float && got_vec[0] == 3.0F && got_vec[3] == 6.0F && got_float[0] == 0.5F && got_float[1] == 4.0F &&
                    static_cast<std::uint32_t>(com(s, effect, ci::kID3DXEffect, "SetVector", {h_missing, va(vec)})) == sh::kD3dErrInvalidCall,
                "fx shim: setters store values (a name pointer works as a handle); an unknown handle is refused");
+
+        // D3DX9 scalar/array type coercion: SetInt / SetBool / SetIntArray on a float parameter
+        // must convert int/bool -> float rather than storing raw integer bits (1 -> 1.4e-45f).
+        {
+            const bool set_i = com(s, effect, ci::kID3DXEffect, "SetInt", {h_color, 2}) == 0;
+            const std::vector<std::uint8_t> after_i = d3d.effect_value(effect, "color");
+            float gi[4] = {};
+            if (after_i.size() == 16) std::memcpy(gi, after_i.data(), 16);
+            const bool set_b = com(s, effect, ci::kID3DXEffect, "SetBool", {h_color, 1}) == 0;
+            const std::vector<std::uint8_t> after_b = d3d.effect_value(effect, "color");
+            float gb[4] = {};
+            if (after_b.size() == 16) std::memcpy(gb, after_b.data(), 16);
+            const std::int32_t iarr[4] = {1, -2, 3, 0};
+            const bool set_ia = com(s, effect, ci::kID3DXEffect, "SetIntArray", {h_color, va(iarr), 4}) == 0;
+            const std::vector<std::uint8_t> after_ia = d3d.effect_value(effect, "color");
+            float gia[4] = {};
+            if (after_ia.size() == 16) std::memcpy(gia, after_ia.data(), 16);
+            expect(set_i && gi[0] == 2.0F && set_b && gb[0] == 1.0F && set_ia &&
+                       gia[0] == 1.0F && gia[1] == -2.0F && gia[2] == 3.0F && gia[3] == 0.0F,
+                   "fx shim: SetInt/SetBool/SetIntArray coerce to the parameter's declared float type");
+        }
     }
 
     // The user's install (local only): each effect parses to its last byte, with the shader count an

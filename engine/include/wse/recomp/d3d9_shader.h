@@ -26,9 +26,10 @@
 //               `posfix.xy * w` (the device sets it for D3D9's half-pixel offset); depth 0..1 is
 //               already Vulkan's. vPos is gl_FragCoord.xy - 0.5 (D3D9 pixel centres are integer).
 //
-// D3D9 rules kept: rcp/rsq of 0 give infinity, log of 0 gives -infinity, pow(x, y) is
-// 2^(y * log2|x|), mova rounds to nearest, cmp selects on >= 0, texkill tests the masked
-// components, saturate clamps to [0, 1]. Precision hints (_pp, centroid) are ignored.
+// D3D9 rules kept: rcp/rsq/nrm/log/pow guard zero/subnormal inputs (FLT_MIN / FLT_MAX) so
+// flattened branches (`0 * rsq(0)`, `nrm(0)`, `log2(0)` in gamma) stay finite instead of producing
+// NaN or undefined GLSL values; mova rounds to nearest; cmp selects on >= 0; texkill tests `.xyz`;
+// saturate clamps to [0, 1]. Precision hints (_pp, centroid) are ignored.
 
 #pragma once
 
@@ -493,8 +494,13 @@ private:
         case 3: if (!need(2)) break; write(d, src(sv[0]) + " - " + src(sv[1])); return true;                 // sub
         case 4: if (!need(3)) break; write(d, src(sv[0]) + " * " + src(sv[1]) + " + " + src(sv[2])); return true;  // mad
         case 5: if (!need(2)) break; write(d, src(sv[0]) + " * " + src(sv[1])); return true;                 // mul
-        case 6: if (!need(1)) break; write(d, "vec4(1.0 / " + scalar(sv[0]) + ")"); return true;              // rcp
-        case 7: if (!need(1)) break; write(d, "vec4(inversesqrt(abs(" + scalar(sv[0]) + ")))"); return true;  // rsq
+        case 6: {                                                                                              // rcp
+            if (!need(1)) break;
+            const std::string a = scalar(sv[0]);
+            write(d, "vec4((abs(" + a + ") < 1.17549435e-38) ? ((" + a + " < 0.0) ? -3.402823466e38 : 3.402823466e38) : (1.0 / " + a + "))");
+            return true;
+        }
+        case 7: if (!need(1)) break; write(d, "vec4(inversesqrt(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38)))"); return true;  // rsq
         case 8: if (!need(2)) break; write(d, "vec4(dot(" + src(sv[0]) + ".xyz, " + src(sv[1]) + ".xyz))"); return true;  // dp3
         case 9: if (!need(2)) break; write(d, "vec4(dot(" + src(sv[0]) + ", " + src(sv[1]) + "))"); return true;  // dp4
         case 10: if (!need(2)) break; write(d, bin("min")); return true;
@@ -502,14 +508,14 @@ private:
         case 12: if (!need(2)) break; write(d, "vec4(lessThan(" + src(sv[0]) + ", " + src(sv[1]) + "))"); return true;  // slt
         case 13: if (!need(2)) break; write(d, "vec4(greaterThanEqual(" + src(sv[0]) + ", " + src(sv[1]) + "))"); return true;  // sge
         case 14: if (!need(1)) break; write(d, "vec4(exp2(" + scalar(sv[0]) + "))"); return true;            // exp
-        case 15: if (!need(1)) break; write(d, "vec4(log2(abs(" + scalar(sv[0]) + ")))"); return true;       // log
+        case 15: if (!need(1)) break; write(d, "vec4(log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38)))"); return true;  // log
         case 18: if (!need(3)) break; write(d, "mix(" + src(sv[2]) + ", " + src(sv[1]) + ", " + src(sv[0]) + ")"); return true;  // lrp
         case 19: if (!need(1)) break; write(d, "fract(" + src(sv[0]) + ")"); return true;                    // frc
-        case 32: if (!need(2)) break; write(d, "vec4(exp2(" + scalar(sv[1]) + " * log2(abs(" + scalar(sv[0]) + "))))"); return true;  // pow
+        case 32: if (!need(2)) break; write(d, "vec4(exp2(" + scalar(sv[1]) + " * log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38))))"); return true;  // pow
         case 33: if (!need(2)) break; write(d, "vec4(cross(" + src(sv[0]) + ".xyz, " + src(sv[1]) + ".xyz), 0.0)"); return true;  // crs
         case 34: if (!need(1)) break; write(d, "sign(" + src(sv[0]) + ")"); return true;                     // sgn
         case 35: if (!need(1)) break; write(d, "abs(" + src(sv[0]) + ")"); return true;                      // abs
-        case 36: if (!need(1)) break; write(d, src(sv[0]) + " * inversesqrt(dot(" + src(sv[0]) + ".xyz, " + src(sv[0]) + ".xyz))"); return true;  // nrm
+        case 36: if (!need(1)) break; write(d, src(sv[0]) + " * inversesqrt(max(dot(" + src(sv[0]) + ".xyz, " + src(sv[0]) + ".xyz), 1.17549435e-38))"); return true;  // nrm
         case 37: {                                                                                             // sincos
             if (!need(1)) break;
             const std::string a = scalar(sv[0]);
@@ -556,13 +562,13 @@ private:
             write(d, e);
             return true;
         }
-        case 65: {                                                                                             // texkill
-            const std::uint32_t mask = (d.token >> 16) & 0xFU;
+        case 65: {                                                                                             // texkill (D3D9: .xyz only)
+            const std::uint32_t mask = (d.token >> 16) & 0x7U;
             std::string m;
-            for (int c = 0; c < 4; ++c) {
+            for (int c = 0; c < 3; ++c) {
                 if ((mask >> c) & 1U) m += kComp[c];
             }
-            if (m.empty()) m = "xyzw";
+            if (m.empty()) m = "xyz";
             const std::string r = reg_name(d, false);
             line(m.size() == 1 ? "if (" + r + "." + m + " < 0.0) discard;"
                                : "if (any(lessThan(" + r + "." + m + ", vec" + std::to_string(m.size()) + "(0.0)))) discard;");
