@@ -124,7 +124,7 @@ std::unique_ptr<PerformanceHintSession> PerformanceHintSession::create(
 }
 
 PerformanceHintSession::PerformanceHintSession(void* session, std::int32_t initial_tid,
-                                               std::int64_t target_ns) noexcept
+                                               std::int64_t target_ns)
     : session_(session), tids_{initial_tid}, target_ns_(target_ns) {}
 
 PerformanceHintSession::~PerformanceHintSession() {
@@ -159,7 +159,7 @@ void PerformanceHintSession::update_target(std::int64_t target_frame_ns) noexcep
     }
 }
 
-bool PerformanceHintSession::add_current_thread() noexcept {
+bool PerformanceHintSession::add_current_thread() {
     if (session_ == nullptr) {
         return false;
     }

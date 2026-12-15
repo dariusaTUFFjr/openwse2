@@ -194,6 +194,19 @@ inline std::size_t find_unique_oc0_w_write(std::string_view g, std::string_view&
     return found_pos;
 }
 
+// Finds `needle` only when anchored at the start of a line (so `"    ..."` cannot match the
+// trailing 4 spaces of an 8-space indented statement inside an `if`/`else` branch).
+inline std::size_t find_line_anchored(std::string_view gv, std::string_view needle, std::size_t from = 0) {
+    std::size_t pos = from;
+    while (pos < gv.size()) {
+        pos = gv.find(needle, pos);
+        if (pos == std::string_view::npos) return std::string_view::npos;
+        if (pos == 0 || gv[pos - 1U] == '\n') return pos;
+        ++pos;
+    }
+    return std::string_view::npos;
+}
+
 inline std::string early_quad_alpha_block(const std::string& pre_stmt, const std::string& alpha_expr) {
     return "    if (wse_alpha_func != 0) {\n" + pre_stmt +
            "        float wse_ea = " + alpha_expr + ";\n"
@@ -235,8 +248,8 @@ inline bool hoist_alpha_test_before_shadow(std::string& g) {
     if (g.find("if (wse_alpha_func != 0)") == std::string::npos) return false;
 
     const std::string_view gv(g);
-    const std::size_t shadow_if = gv.find("    if (((wse_bool_mask & 1u) != 0u)) {\n");
-    const std::size_t body_start = gv.find("    int aL0 = 0;\n");
+    const std::size_t shadow_if = find_line_anchored(gv, "    if (((wse_bool_mask & 1u) != 0u)) {\n");
+    const std::size_t body_start = find_line_anchored(gv, "    int aL0 = 0;\n");
     if (shadow_if == std::string_view::npos || body_start == std::string_view::npos || shadow_if < body_start) {
         return false;
     }
@@ -253,9 +266,9 @@ inline bool hoist_alpha_test_before_shadow(std::string& g) {
         const std::string want_oc = "    oC0.w = ((" + rn + ").wwww * (v1).wwww).w;";
         if (oc_line != want_oc) continue;
         const std::string s9_stmt = "    " + rn + ".xyzw = (texture(s9, (v3).xy)).xyzw;\n";
-        const std::size_t s9_pos = gv.find(s9_stmt);
+        const std::size_t s9_pos = find_line_anchored(gv, s9_stmt);
         if (s9_pos == std::string_view::npos || s9_pos <= shadow_if || s9_pos >= oc_pos) return false;
-        if (gv.find(s9_stmt, s9_pos + 1U) != std::string_view::npos) return false;
+        if (find_line_anchored(gv, s9_stmt, s9_pos + 1U) != std::string_view::npos) return false;
         if (writes_reg_comp(gv.substr(s9_pos + s9_stmt.size(), oc_pos - (s9_pos + s9_stmt.size())), rn, 'w')) {
             return false;
         }
@@ -282,11 +295,11 @@ inline bool hoist_alpha_test_before_shadow(std::string& g) {
         constexpr std::string_view kC1 = "    r0.x = ((r2).wwww).x;\n";
         constexpr std::string_view kC2 =
             "    r1.w = ((r0).xxxx * (u.c[11]).xxxx).w;\n    r1.xyzw = ((r1) * (v0)).xyzw;\n";
-        const std::size_t p0 = gv.find(kS9);
-        const std::size_t p1 = p0 == std::string_view::npos ? std::string_view::npos : gv.find(kC1, p0 + kS9.size());
-        const std::size_t p2 = p1 == std::string_view::npos ? std::string_view::npos : gv.find(kC2, p1 + kC1.size());
+        const std::size_t p0 = find_line_anchored(gv, kS9);
+        const std::size_t p1 = p0 == std::string_view::npos ? std::string_view::npos : find_line_anchored(gv, kC1, p0 + kS9.size());
+        const std::size_t p2 = p1 == std::string_view::npos ? std::string_view::npos : find_line_anchored(gv, kC2, p1 + kC1.size());
         if (p0 != std::string_view::npos && p0 > shadow_if && p2 != std::string_view::npos && p2 < oc_pos &&
-            gv.find(kS9, p0 + 1U) == std::string_view::npos &&
+            find_line_anchored(gv, kS9, p0 + 1U) == std::string_view::npos &&
             !writes_reg_comp(gv.substr(p0 + kS9.size(), p1 - (p0 + kS9.size())), "r2", 'w') &&
             !writes_reg_comp(gv.substr(p1 + kC1.size(), p2 - (p1 + kC1.size())), "r0", 'x') &&
             !writes_reg_comp(gv.substr(p2 + kC2.size(), oc_pos - (p2 + kC2.size())), "r1", 'w')) {
@@ -314,8 +327,8 @@ inline bool hoist_alpha_test_before_shadow(std::string& g) {
         constexpr std::string_view kC0 = "    r0.xyzw = ((r0) * (u.c[8])).xyzw;\n";
         constexpr std::string_view kC1 =
             "    r2.w = ((r0).wwww).w;\n    r1.w = ((v0).wwww).w;\n    r0.xyzw = ((r1) * (r2)).xyzw;\n";
-        const std::size_t p0 = gv.find(kC0);
-        const std::size_t p1 = gv.find(kC1);
+        const std::size_t p0 = find_line_anchored(gv, kC0);
+        const std::size_t p1 = find_line_anchored(gv, kC1);
         if (p0 != std::string_view::npos && p0 < shadow_if && p1 != std::string_view::npos && p1 > shadow_if &&
             p1 < oc_pos &&
             !writes_reg_comp(gv.substr(p0 + kC0.size(), p1 - (p0 + kC0.size())), "r0", 'w') &&

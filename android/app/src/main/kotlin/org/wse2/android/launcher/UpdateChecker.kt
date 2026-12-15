@@ -3,6 +3,7 @@ package org.wse2.android.launcher
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 data class AvailableUpdate(
@@ -67,6 +68,19 @@ object UpdateChecker {
         return !remote.isPreRelease && current.isPreRelease
     }
 
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
+    internal fun isAllowedReleaseUrl(url: String): Boolean {
+        if (url.isEmpty() || url.any { it.isWhitespace() || it.code < 0x20 }) return false
+        val normalized = try {
+            URI(url).normalize().toString()
+        } catch (_: Exception) {
+            return false
+        }
+        return normalized.startsWith(ALLOWED_RELEASE_URL_PREFIX)
+    }
+
     internal fun formatReleaseNotes(rawBody: String): String {
         val cleaned = rawBody
             .replace("\r\n", "\n")
@@ -80,7 +94,11 @@ object UpdateChecker {
             .joinToString("\n")
             .trim()
         if (cleaned.length <= MAX_NOTES_CHARS) return cleaned
-        val cut = cleaned.substring(0, MAX_NOTES_CHARS)
+        var cutEnd = MAX_NOTES_CHARS
+        if (cutEnd > 0 && Character.isHighSurrogate(cleaned[cutEnd - 1])) {
+            cutEnd -= 1
+        }
+        val cut = cleaned.substring(0, cutEnd)
         val lastBreak = cut.lastIndexOf('\n')
         val prefix = if (lastBreak >= MAX_NOTES_CHARS / 2) cut.substring(0, lastBreak) else cut.trimEnd()
         return "$prefix…"
@@ -95,18 +113,18 @@ object UpdateChecker {
         if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) {
             return null
         }
-        val tagName = obj.optString("tag_name", "").trim()
+        val tagName = obj.optNonNullString("tag_name").trim()
         if (tagName.isEmpty() || !isNewerVersion(tagName, currentVersion)) {
             return null
         }
-        val htmlUrl = obj.optString("html_url", "").trim()
+        val htmlUrl = obj.optNonNullString("html_url").trim()
         val releaseUrl = when {
             htmlUrl.isEmpty() -> "${ALLOWED_RELEASE_URL_PREFIX}latest"
-            htmlUrl.startsWith(ALLOWED_RELEASE_URL_PREFIX) -> htmlUrl
+            isAllowedReleaseUrl(htmlUrl) -> htmlUrl
             else -> return null
         }
         val versionLabel = if (tagName.startsWith("v", ignoreCase = true)) tagName else "v$tagName"
-        val notes = formatReleaseNotes(obj.optString("body", ""))
+        val notes = formatReleaseNotes(obj.optNonNullString("body"))
         return AvailableUpdate(
             tagName = tagName,
             versionLabel = versionLabel,

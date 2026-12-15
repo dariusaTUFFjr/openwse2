@@ -70,6 +70,16 @@ class UpdateCheckerTest {
         val evilUrl = """{"tag_name":"v0.1.8","html_url":"https://evil.example/malware.apk"}"""
         assertNull(UpdateChecker.parseLatestRelease(evilUrl, "0.1.7"))
 
+        val traversalUrl =
+            """{"tag_name":"v0.1.8","html_url":"https://github.com/dariusaTUFFjr/openwse2/releases/../../other/repo"}"""
+        assertNull(UpdateChecker.parseLatestRelease(traversalUrl, "0.1.7"))
+
+        val nullFields = """{"tag_name":"v0.1.8","html_url":null,"body":null}"""
+        val okNullFields = UpdateChecker.parseLatestRelease(nullFields, "0.1.7")
+        assertNotNull(okNullFields)
+        assertEquals("", okNullFields!!.notes)
+        assertEquals("https://github.com/dariusaTUFFjr/openwse2/releases/latest", okNullFields.releaseUrl)
+
         val fallbackUrl = """{"tag_name":"0.1.8","html_url":""}"""
         val okFallback = UpdateChecker.parseLatestRelease(fallbackUrl, "0.1.7")
         assertNotNull(okFallback)
@@ -85,5 +95,11 @@ class UpdateCheckerTest {
         val formatted = UpdateChecker.formatReleaseNotes(longBody)
         assertTrue(formatted.length <= 602)
         assertTrue(formatted.endsWith("…"))
+
+        // Surrogate pair (emoji) spanning index 599..600 must not leave an unpaired high surrogate.
+        val emojiBoundary = "a".repeat(599) + "\uD83D\uDE80" + "trailing"
+        val truncated = UpdateChecker.formatReleaseNotes(emojiBoundary)
+        assertTrue(truncated.endsWith("…"))
+        assertFalse(Character.isHighSurrogate(truncated[truncated.length - 2]))
     }
 }

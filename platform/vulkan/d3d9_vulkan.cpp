@@ -1235,12 +1235,17 @@ struct VulkanD3d9Backend::Impl {
         VkImage img = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkFramebuffer fb = VK_NULL_HANDLE;  // a render target's framebuffer
+        VkDescriptorSet ubo_set = VK_NULL_HANDLE;  // retired UBO descriptor set, recycled after fence
     };
+    std::vector<VkDescriptorSet> free_ubo_sets;
     void free_retired_one(RetiredBuf& rb) noexcept {
         if (rb.fb != VK_NULL_HANDLE) vk.destroy_framebuffer(h.device, rb.fb, nullptr);
         if (rb.view != VK_NULL_HANDLE) vk.destroy_image_view(h.device, rb.view, nullptr);
         if (rb.img != VK_NULL_HANDLE) vk.destroy_image(h.device, rb.img, nullptr);
         if (rb.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, rb.buf, nullptr);
+        if (rb.ubo_set != VK_NULL_HANDLE && ubo_desc_pool != VK_NULL_HANDLE) {
+            try { free_ubo_sets.push_back(rb.ubo_set); } catch (...) {}
+        }
         alloc.free(rb.mem);
     }
     std::vector<RetiredBuf> retired_bufs;
@@ -3269,6 +3274,7 @@ struct VulkanD3d9Backend::Impl {
                 ubo_desc_pool = VK_NULL_HANDLE;
                 ubo_desc_set = VK_NULL_HANDLE;
             }
+            free_ubo_sets.clear();
             if (dsl_samplers != VK_NULL_HANDLE) {
                 vk.destroy_desc_set_layout(h.device, dsl_samplers, nullptr);
                 dsl_samplers = VK_NULL_HANDLE;
@@ -5242,15 +5248,20 @@ void main() {
     }
 
     bool bind_ubo_desc_set(VkBuffer ubo_buf, VkDescriptorSet& out_set, std::string* err = nullptr) {
-        VkDescriptorSetAllocateInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        ai.descriptorPool = ubo_desc_pool;
-        ai.descriptorSetCount = 1U;
-        ai.pSetLayouts = &dsl_ubo;
         VkDescriptorSet ds = VK_NULL_HANDLE;
-        if (vk.allocate_desc_sets(h.device, &ai, &ds) != VK_SUCCESS) {
-            set_err(err, "vkAllocateDescriptorSets(ubo) failed");
-            return false;
+        if (!free_ubo_sets.empty()) {
+            ds = free_ubo_sets.back();
+            free_ubo_sets.pop_back();
+        } else {
+            VkDescriptorSetAllocateInfo ai{};
+            ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            ai.descriptorPool = ubo_desc_pool;
+            ai.descriptorSetCount = 1U;
+            ai.pSetLayouts = &dsl_ubo;
+            if (vk.allocate_desc_sets(h.device, &ai, &ds) != VK_SUCCESS) {
+                set_err(err, "vkAllocateDescriptorSets(ubo) failed");
+                return false;
+            }
         }
         update_ubo_desc_set(ds, ubo_buf);
         out_set = ds;
@@ -5276,9 +5287,20 @@ void main() {
         const VkDeviceSize new_cap = std::max(ubo_ring.cap * 2U, align_up(min_need * 2U, 1024ULL * 1024ULL));
         RingBuf next{};
         if (!create_host_ring(next, new_cap, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) return false;
-        if (ubo_ring.buf != VK_NULL_HANDLE) retired_bufs.push_back({ubo_ring.buf, ubo_ring.mem});
+        VkDescriptorSet next_set = VK_NULL_HANDLE;
+        if (!bind_ubo_desc_set(next.buf, next_set, &last_error)) {
+            destroy_ring(next);
+            return false;
+        }
+        if (ubo_ring.buf != VK_NULL_HANDLE || ubo_desc_set != VK_NULL_HANDLE) {
+            RetiredBuf rb{};
+            rb.buf = ubo_ring.buf;
+            rb.mem = ubo_ring.mem;
+            rb.ubo_set = ubo_desc_set;
+            retired_bufs.push_back(rb);
+        }
         ubo_ring = next;
-        if (!bind_ubo_desc_set(ubo_ring.buf, ubo_desc_set, &last_error)) return false;
+        ubo_desc_set = next_set;
         has_last_vs_ubo = false;
         has_last_ps_ubo = false;
         last_vs_valid_c = 0U;
@@ -6648,6 +6670,13 @@ void main() {
                               (st.rs[206] == 0U || (st.rs[207] == 2U && st.rs[208] == 1U && st.rs[209] == 1U));
             if (!noop) {
                 if (blend_reads_dst_alpha(sb) || blend_reads_dst_alpha(db)) return true;
+                if (sb == 14U || sb == 15U || db == 14U || db == 15U) {
+                    const std::uint32_t bf = st.rs[193];
+                    const std::uint32_t b0 = bf & 0xFFU;
+                    if (((bf >> 8U) & 0xFFU) != b0 || ((bf >> 16U) & 0xFFU) != b0 || ((bf >> 24U) & 0xFFU) != b0) {
+                        return true;
+                    }
+                }
                 if (st.rs[206] != 0U && (st.rs[207] != sb || st.rs[208] != db || st.rs[209] != op)) return true;
             }
         }
@@ -9490,6 +9519,9 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
         atts[att_cnt].clearValue.color.float32[2] = b;
         atts[att_cnt].clearValue.color.float32[3] = a;
         ++att_cnt;
+        if (impl_->active_rt != 0U && ct.fmt == VK_FORMAT_R8_UNORM) {
+            impl_->mark_r8_target_drawn(impl_->active_rt, true);
+        }
     }
     if (clr_d || clr_s) {
         atts[att_cnt].aspectMask = (clr_d ? VK_IMAGE_ASPECT_DEPTH_BIT : 0U) |

@@ -2890,7 +2890,7 @@ inline void D3d9::build_vtables() {
             if (i < 0) return ret(s, kD3dErrInvalidCall);
             if (ptr == 0 || cnt == 0U) return ret(s, 0);
             const std::uint32_t dst_ty = st.effect.parameters[static_cast<std::size_t>(i)].type.type;
-            const auto* src = reinterpret_cast<const std::uint32_t*>(static_cast<std::uintptr_t>(ptr));
+            const auto* src = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(ptr));
             if (dst_ty == src_ty || (dst_ty != fx::kBool && dst_ty != fx::kInt && dst_ty != fx::kFloat)) {
                 set_value(st, i, el, src, static_cast<std::size_t>(cnt) * 4U);
             } else {
@@ -2901,7 +2901,11 @@ inline void D3d9::build_vtables() {
                                               : 0U;
                 const std::size_t n = std::min<std::size_t>(cnt, avail);
                 std::vector<std::uint32_t> tmp(n);
-                for (std::size_t k = 0; k < n; ++k) tmp[k] = convert_scalar_word(src[k], src_ty, dst_ty);
+                for (std::size_t k = 0; k < n; ++k) {
+                    std::uint32_t raw = 0U;
+                    std::memcpy(&raw, src + k * 4U, 4U);
+                    tmp[k] = convert_scalar_word(raw, src_ty, dst_ty);
+                }
                 if (!tmp.empty()) set_value(st, i, el, tmp.data(), tmp.size() * 4U);
             }
             ret(s, 0);

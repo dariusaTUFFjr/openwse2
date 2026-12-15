@@ -32,10 +32,10 @@ public:
     void update_target(std::int64_t target_frame_ns) noexcept;
     // Adds the calling thread's TID (e.g. Vulkan render thread) to this session so ADPF manages
     // both simulation and rendering threads together. Idempotent.
-    bool add_current_thread() noexcept;
+    bool add_current_thread();
 
 private:
-    PerformanceHintSession(void* session, std::int32_t initial_tid, std::int64_t target_ns) noexcept;
+    PerformanceHintSession(void* session, std::int32_t initial_tid, std::int64_t target_ns);
 
     void* session_ = nullptr;
     std::vector<std::int32_t> tids_;
