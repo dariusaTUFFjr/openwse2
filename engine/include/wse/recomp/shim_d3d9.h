@@ -1197,6 +1197,9 @@ private:
         st.draw.stream_mask = 0U;
         st.draw.viewport = {0, 0, d.width, d.height, 0.0F, 1.0F};
         st.draw.scissor = {0, 0, static_cast<std::int32_t>(d.width), static_cast<std::int32_t>(d.height)};
+        if (input_hub != nullptr) {
+            input_hub->set_screen_size(static_cast<int>(d.width), static_cast<int>(d.height));
+        }
         if (backend != nullptr) {
             if (is_reset) {
                 (void)backend->reset(d.width, d.height, d.format, depth_fmt);
@@ -1750,9 +1753,12 @@ inline void D3d9::build_vtables() {
         const std::uint32_t v[4] = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), static_cast<std::uint32_t>(cfg_.refresh), kD3dFmtX8R8G8B8};
         std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p)), v, sizeof(v));
     };
-    // Display modes: the usual list up to the screen's size, then the screen itself (a 20:9 phone
-    // offers its own 2412 x 1080 last, as Windows lists the native mode).
-    static constexpr int kStdModes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 1024}, {1366, 768}, {1600, 900}, {1920, 1080}};
+    // Display modes: standard 4:3, 3:2, 16:10, and 16:9 modes up to the screen's size, then the
+    // screen itself (a 20:9 phone offers 2412 x 1080 last, a 4:3 tablet 1440 x 1080, etc.).
+    static constexpr int kStdModes[][2] = {
+        {640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
+        {1366, 768}, {1440, 900}, {1440, 1080}, {1600, 900}, {1620, 1080}, {1680, 1050}, {1920, 1080},
+    };
     std::vector<std::array<int, 2>> modes_list;
     for (const auto& m : kStdModes) {
         if (m[0] <= cfg_.width && m[1] <= cfg_.height && !(m[0] == cfg_.width && m[1] == cfg_.height)) modes_list.push_back({m[0], m[1]});

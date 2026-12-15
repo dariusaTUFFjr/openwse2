@@ -44,10 +44,15 @@ class WseLauncherActivity : ComponentActivity() {
     // Controller in the launcher: the D-pad and left stick move between items (Android turns the
     // stick into D-pad presses), A selects, B goes back, L1 / R1 switch tabs.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
-                !viewModel.controlsEditorOpen.value
-            ) {
+        // When the visual controller editor is waiting for a button press, forward raw controller
+        // keys (including A, B, L1, R1) straight to Compose without translating or swallowing them.
+        if (LauncherFocusBridge.capturingRawInput) {
+            return super.dispatchKeyEvent(event)
+        }
+        if ((event.keyCode == KeyEvent.KEYCODE_BUTTON_L1 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) &&
+            !viewModel.controlsEditorOpen.value
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val tabs = LauncherTab.entries
                 val step = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1
                 val cur = tabs.indexOf(viewModel.selectedTab.value)

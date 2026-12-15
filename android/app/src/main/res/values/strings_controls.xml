@@ -76,7 +76,7 @@
     <string name="controls_hw_help_text">Controller (used as soon as it is connected): left stick moves or moves the cursor · right stick looks, turns the map or scrolls · R2 attack · L2 block · A/✕ jump · Y/△ use · X/□ kick · B/○ weapon mode · R1 next weapon · hold L1 for the orders wheel · R3 zoom · L3 camera · D-pad orders · in menus A/✕ selects and B/○ goes back · Start pauses · Select opens this app\'s menu. Change them under Controller buttons.\nKeyboard &amp; Mouse: Full native mouse capture in battle, 5 mouse buttons, full keyboard (Shift+Esc or F11 opens Launcher Options).</string>
 
     <string name="controls_reset_dialog_title">Reset %1$s controls?</string>
-    <string name="controls_reset_dialog_text">Restores default button positions, names, icons, and Iron &amp; Gold colors for %1$s.</string>
+    <string name="controls_reset_dialog_text">Restores default touch positions, names, icons, Iron &amp; Gold colors, and controller bindings for %1$s.</string>
 
     <string name="controls_inspector_title">Edit button: %1$s</string>
     <string name="controls_inspector_button_name">Button name</string>
@@ -221,4 +221,47 @@
     <string name="pad_action_menu_confirm">Confirm</string>
     <string name="pad_action_menu_stack">Move a whole stack (hold)</string>
     <string name="pad_action_menu_ten">Move ten (hold)</string>
+
+    <!-- Visual controls editor tabs & interactive diagrams -->
+    <string name="controls_tab_touch">Touch</string>
+    <string name="controls_tab_controller">Controller</string>
+    <string name="controls_tab_keyboard">Keyboard &amp; Mouse</string>
+
+    <string name="pad_visual_glyph_xbox">Xbox</string>
+    <string name="pad_visual_glyph_ps">PlayStation</string>
+    <string name="pad_visual_glyph_both">Both</string>
+    <string name="pad_visual_tap_hint">Tap any button on the controller to inspect or rebind it</string>
+    <string name="pad_visual_pick_banner">Tap a button on the controller (or press it on your gamepad) for: %1$s</string>
+    <string name="pad_visual_button_inspector_title">Button: %1$s</string>
+    <string name="pad_visual_currently_bound">Bound to: %1$s</string>
+    <string name="pad_visual_unbound">Not assigned in %1$s</string>
+    <string name="pad_visual_fixed_start">Fixed: Pauses the game (Esc)</string>
+    <string name="pad_visual_fixed_select">Fixed: Opens this app\'s quick menu</string>
+    <string name="pad_visual_stick_move">Move</string>
+    <string name="pad_visual_stick_look">Look</string>
+    <string name="pad_visual_stick_cursor">Cursor</string>
+    <string name="pad_visual_stick_scroll">Scroll</string>
+    <string name="pad_visual_stick_pan">Pan</string>
+    <string name="pad_visual_stick_orbit">Rotate</string>
+    <string name="pad_visual_assign_action">Assign action in %1$s</string>
+    <string name="pad_visual_clear_button">Unbind button</string>
+    <string name="pad_visual_section_actions">Button bindings</string>
+    <string name="pad_visual_section_sticks">Sticks &amp; sensitivity</string>
+
+    <string name="kbd_context_battle">Battle</string>
+    <string name="kbd_context_map">World map</string>
+    <string name="kbd_context_orders">Orders</string>
+    <string name="kbd_context_menus">Menus</string>
+    <string name="kbd_visual_tap_hint">Tap any key or mouse button — or press a key on your keyboard to test it live</string>
+    <string name="kbd_visual_live_pressed">Live key pressed: %1$s</string>
+    <string name="kbd_visual_mouse_title">Mouse</string>
+    <string name="kbd_visual_mouse_lmb">Left click</string>
+    <string name="kbd_visual_mouse_rmb">Right click</string>
+    <string name="kbd_visual_mouse_wheel">Scroll wheel</string>
+    <string name="kbd_visual_mouse_side4">Side 4</string>
+    <string name="kbd_visual_mouse_side5">Side 5</string>
+    <string name="kbd_visual_no_default_binding">Native PC key (rebindable inside Warband\'s Options → Controls)</string>
+    <string name="kbd_visual_native_note">Physical USB &amp; Bluetooth keyboards work natively like on PC: full scan codes, key repeat, modifiers, international layouts, and 5-button mouse capture. Press Shift+Esc (or F11) for this app\'s menu; customize in-game binds anytime inside Warband\'s Options → Controls.</string>
+    <string name="kbd_visual_section_bindings">Default PC keys (%1$s)</string>
+    <string name="kbd_visual_typing_auto_note">A connected physical keyboard is detected automatically so the on-screen keyboard stays out of your way.</string>
 </resources>

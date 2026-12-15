@@ -92,8 +92,10 @@ inline constexpr std::uint8_t kComma = 0x33U;
 inline constexpr std::uint8_t kPeriod = 0x34U;
 inline constexpr std::uint8_t kSlash = 0x35U;
 inline constexpr std::uint8_t kRShift = 0x36U;
+inline constexpr std::uint8_t kNumpadMultiply = 0x37U;
 inline constexpr std::uint8_t kLAlt = 0x38U;
 inline constexpr std::uint8_t kSpace = 0x39U;
+inline constexpr std::uint8_t kCapsLock = 0x3AU;
 inline constexpr std::uint8_t kF1 = 0x3BU;
 inline constexpr std::uint8_t kF2 = 0x3CU;
 inline constexpr std::uint8_t kF3 = 0x3DU;
@@ -104,11 +106,32 @@ inline constexpr std::uint8_t kF7 = 0x41U;
 inline constexpr std::uint8_t kF8 = 0x42U;
 inline constexpr std::uint8_t kF9 = 0x43U;
 inline constexpr std::uint8_t kF10 = 0x44U;
+inline constexpr std::uint8_t kNumLock = 0x45U;
+inline constexpr std::uint8_t kScrollLock = 0x46U;
+inline constexpr std::uint8_t kNumpad7 = 0x47U;
+inline constexpr std::uint8_t kNumpad8 = 0x48U;
+inline constexpr std::uint8_t kNumpad9 = 0x49U;
+inline constexpr std::uint8_t kNumpadSubtract = 0x4AU;
+inline constexpr std::uint8_t kNumpad4 = 0x4BU;
+inline constexpr std::uint8_t kNumpad5 = 0x4CU;
+inline constexpr std::uint8_t kNumpad6 = 0x4DU;
+inline constexpr std::uint8_t kNumpadAdd = 0x4EU;
+inline constexpr std::uint8_t kNumpad1 = 0x4FU;
+inline constexpr std::uint8_t kNumpad2 = 0x50U;
+inline constexpr std::uint8_t kNumpad3 = 0x51U;
+inline constexpr std::uint8_t kNumpad0 = 0x52U;
+inline constexpr std::uint8_t kNumpadDecimal = 0x53U;
+inline constexpr std::uint8_t kOem102 = 0x56U;
 inline constexpr std::uint8_t kF11 = 0x57U;
 inline constexpr std::uint8_t kF12 = 0x58U;
+inline constexpr std::uint8_t kNumpadEquals = 0x8DU;
 inline constexpr std::uint8_t kNumPadEnter = 0x9CU;
 inline constexpr std::uint8_t kRCtrl = 0x9DU;
+inline constexpr std::uint8_t kNumpadComma = 0xB3U;
+inline constexpr std::uint8_t kNumpadDivide = 0xB5U;
+inline constexpr std::uint8_t kSysRq = 0xB7U;
 inline constexpr std::uint8_t kRAlt = 0xB8U;
+inline constexpr std::uint8_t kPause = 0xC5U;
 inline constexpr std::uint8_t kHome = 0xC7U;
 inline constexpr std::uint8_t kUp = 0xC8U;
 inline constexpr std::uint8_t kPgUp = 0xC9U;
@@ -119,6 +142,9 @@ inline constexpr std::uint8_t kDown = 0xD0U;
 inline constexpr std::uint8_t kPgDown = 0xD1U;
 inline constexpr std::uint8_t kInsert = 0xD2U;
 inline constexpr std::uint8_t kDelete = 0xD3U;
+inline constexpr std::uint8_t kLWin = 0xDBU;
+inline constexpr std::uint8_t kRWin = 0xDCU;
+inline constexpr std::uint8_t kApps = 0xDDU;
 }  // namespace dik
 
 enum class TouchScene : std::uint8_t {
@@ -567,13 +593,15 @@ public:
         surface_h_ = std::max(1, height);
     }
 
-    // Releases all held touches, stick keys, mouse buttons, and modifiers (called on app pause).
+    // Releases all held touches, stick keys, physical keys, mouse buttons, and modifiers (called on app pause).
     void release_all() {
         PostWindowMsgFn sink;
         int cx = 0;
         int cy = 0;
         bool release_lmb = false;
         bool release_rmb = false;
+        bool release_mmb = false;
+        std::vector<std::pair<std::uint32_t, std::uint64_t>> released_vks;
         {
             const std::lock_guard<std::mutex> lock(m_);
             sink = post_msg_;
@@ -603,13 +631,13 @@ public:
                     if (b.dik_code != 0U) set_key_locked(b.dik_code, false);
                 }
             }
-            if (mouse_buttons_[0] != 0U) {
-                set_mouse_button_locked(0, false);
-                release_lmb = true;
-            }
-            if (mouse_buttons_[1] != 0U) {
-                set_mouse_button_locked(1, false);
-                release_rmb = true;
+            for (int mb = 0; mb < 8; ++mb) {
+                if (mouse_buttons_[static_cast<std::size_t>(mb)] != 0U) {
+                    set_mouse_button_locked(mb, false);
+                    if (mb == 0) release_lmb = true;
+                    else if (mb == 1) release_rmb = true;
+                    else if (mb == 2) release_mmb = true;
+                }
             }
             tap_phase_ = TapPhase::idle;
             tap_release_queued_ = false;
@@ -630,11 +658,32 @@ public:
             macro_keys_.clear();
             macro_hold_frames_ = 0;
             macro_gap_frames_ = 0;
+            // Release every remaining held physical key (e.g. WASD, RShift, RCtrl, RAlt) so
+            // pausing or opening Quick Options never leaves a key stuck down. Left modifiers are
+            // reconciled below by recompute_modifiers_locked() so latched toggles don't glitch.
+            for (std::size_t k = 1U; k < keys_.size(); ++k) {
+                const auto dik = static_cast<std::uint8_t>(k);
+                if (dik == dik::kLCtrl || dik == dik::kLShift || dik == dik::kLAlt) continue;
+                if (keys_[k] != 0U) {
+                    set_key_locked(dik, false);
+                }
+            }
+            for (std::size_t k = 1U; k < held_phys_dik_vk_.size(); ++k) {
+                if (held_phys_dik_vk_[k] != 0U) {
+                    const auto dik = static_cast<std::uint8_t>(k);
+                    released_vks.emplace_back(held_phys_dik_vk_[k], make_key_lparam(dik, false, true));
+                    held_phys_dik_vk_[k] = 0U;
+                }
+            }
             recompute_modifiers_locked();
         }
         if (sink) {
+            for (const auto& kv : released_vks) {
+                sink(0x0101U, kv.first, kv.second);  // WM_KEYUP
+            }
             if (release_lmb) sink(0x0202U, 0U, pack_lparam(cx, cy));
             if (release_rmb) sink(0x0205U, 0U, pack_lparam(cx, cy));
+            if (release_mmb) sink(0x0208U, 0U, pack_lparam(cx, cy));
         }
     }
 
@@ -965,25 +1014,41 @@ public:
         return applied > 0U;
     }
 
-    // Returns live backbuffer-space circles for visible buttons using user-picked external PNG icons.
-    // Empty when touch controls are hidden or no button uses an external image.
+    // Returns live viewport-space circles for visible buttons using user-picked external PNG icons.
+    // Maps through the same letterbox rect as Vulkan Present when viewport aspect differs from
+    // the game backbuffer, so custom icons stay aligned on 16:9 / 4:3 / tablet displays.
     [[nodiscard]] std::vector<CustomIconButtonPos> visible_custom_icon_buttons(std::uint32_t viewport_w,
                                                                                std::uint32_t viewport_h) const {
         std::vector<CustomIconButtonPos> out;
         if (viewport_w == 0U || viewport_h == 0U) return out;
         const std::lock_guard<std::mutex> lock(m_);
         if (!cfg_.show_touch_controls || input_mode_ != ActiveInputMode::touch) return out;
-        const float w = static_cast<float>(viewport_w);
-        const float h = static_cast<float>(viewport_h);
+        float rx = 0.0F;
+        float ry = 0.0F;
+        float rw = static_cast<float>(viewport_w);
+        float rh = static_cast<float>(viewport_h);
+        if (screen_w_ > 0 && screen_h_ > 0) {
+            const std::int64_t lhs = static_cast<std::int64_t>(viewport_w) * screen_h_;
+            const std::int64_t rhs = static_cast<std::int64_t>(viewport_h) * screen_w_;
+            if (lhs > rhs) {
+                rh = static_cast<float>(viewport_h);
+                rw = std::max(1.0F, static_cast<float>(rhs) / static_cast<float>(screen_h_));
+                rx = (static_cast<float>(viewport_w) - rw) * 0.5F;
+            } else if (lhs < rhs) {
+                rw = static_cast<float>(viewport_w);
+                rh = std::max(1.0F, static_cast<float>(lhs) / static_cast<float>(screen_w_));
+                ry = (static_cast<float>(viewport_h) - rh) * 0.5F;
+            }
+        }
         const float idle_a = cfg_.opacity;
         const float press_a = std::min(0.92F, cfg_.opacity + 0.30F);
         for (const auto& b : buttons_) {
             if (!b.custom_icon || !is_button_visible_locked(b)) continue;
             float cx = 0.0F, cy = 0.0F, cr = 0.0F;
-            button_pixel_circle_locked(b, w, h, cx, cy, cr);
+            button_pixel_circle_locked(b, rw, rh, cx, cy, cr);
             const bool hi = b.pressed || b.latched;
             const float a = !b.enabled ? (idle_a * 0.32F) : (hi ? press_a : idle_a);
-            out.push_back(CustomIconButtonPos{b.id, cx, cy, cr, std::min(1.0F, a + 0.25F)});
+            out.push_back(CustomIconButtonPos{b.id, rx + cx, ry + cy, cr, std::min(1.0F, a + 0.25F)});
         }
         return out;
     }
@@ -1121,15 +1186,36 @@ public:
     }
 
     // ---- Physical Keyboard & Mouse (Desktop Mode / DeX / Host) ----
+    // Encodes Win32 WM_KEYDOWN / WM_KEYUP lParam: repeat count (1), 7-bit OEM scan code,
+    // extended-key flag (bit 24 for arrows/nav/RCtrl/RAlt/NumpadEnter/NumpadDivide/Win/Apps),
+    // previous-key-state (bit 30), and transition-state (bit 31).
+    [[nodiscard]] static std::uint64_t make_key_lparam(std::uint8_t dik_code, bool down, bool was_down) noexcept {
+        std::uint64_t lp = 1ULL;  // repeat count = 1
+        lp |= static_cast<std::uint64_t>(dik_code & 0x7FU) << 16U;
+        if ((dik_code & 0x80U) != 0U) {
+            lp |= (1ULL << 24U);  // extended key
+        }
+        if (was_down || !down) {
+            lp |= (1ULL << 30U);  // previous key state
+        }
+        if (!down) {
+            lp |= (1ULL << 31U);  // transition state (key release)
+        }
+        return lp;
+    }
+
     void inject_key(std::uint8_t dik_code, bool down, std::uint32_t vk_code = 0U, bool switch_input_mode = true) {
         record_session_input(SessionEventTag::input_key, static_cast<std::int32_t>(dik_code), down ? 1 : 0);
         PostWindowMsgFn sink;
+        std::uint64_t lparam = 0U;
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (switch_input_mode) {
                 if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
                 input_mode_ = ActiveInputMode::keyboard_mouse;
             }
+            const bool was_down = (dik_code != 0U && keys_[dik_code] != 0U);
+            lparam = make_key_lparam(dik_code, down, was_down);
             if (dik_code == dik::kLCtrl) {
                 phys_ctrl_ = down;
                 recompute_modifiers_locked();
@@ -1142,11 +1228,29 @@ public:
             } else {
                 set_key_locked(dik_code, down);
             }
+            if (dik_code != 0U && vk_code != 0U) {
+                held_phys_dik_vk_[dik_code] = down ? vk_code : 0U;
+            }
             sink = post_msg_;
         }
         if (sink && vk_code != 0U) {
-            sink(down ? 0x0100U : 0x0101U, vk_code, 0U);  // WM_KEYDOWN / WM_KEYUP
+            sink(down ? 0x0100U : 0x0101U, vk_code, lparam);  // WM_KEYDOWN / WM_KEYUP
         }
+    }
+
+    // Injects a single character directly into USER32 `WM_CHAR` for physical keyboard typing
+    // (after `inject_key` already delivered `WM_KEYDOWN`), avoiding duplicate `WM_KEYDOWN`/`WM_KEYUP`
+    // pairs on Backspace and Enter.
+    void inject_char(std::uint32_t codepoint, std::uint8_t dik_code = 0U) {
+        if (codepoint == 0U || codepoint > 0xFFFFU) return;
+        PostWindowMsgFn sink;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            sink = post_msg_;
+        }
+        if (!sink) return;
+        const std::uint64_t lp = 1ULL | (static_cast<std::uint64_t>(dik_code & 0x7FU) << 16U);
+        sink(0x0102U, codepoint, lp);  // WM_CHAR
     }
 
     // Injects UTF-16 / ASCII text from Android's soft keyboard or physical keyboard into USER32 `WM_CHAR`.
@@ -1728,7 +1832,9 @@ public:
         if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
             const float sx = stick_center_px_x(w);
             const float sy = stick_center_px_y(h);
-            const float sr = short_side * 0.135F * cfg_.button_scale;
+            const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
+            const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
+            const float sr = short_side * 0.135F * cfg_.button_scale * aspect_button_scale(uw, uh);
             const bool active = (stick_pointer_ >= 0);
             const float a = active ? press_a : idle_a;
             emit_disc(out_frame, base_vtx, sx, sy, sr, th.fill_r, th.fill_g, th.fill_b, a * 0.55F);
@@ -1905,6 +2011,14 @@ private:
         return top + usable_h * 0.72F;
     }
 
+    // Default touch spacing was authored for ~20:9 phones (aspect >= 1.85). On narrower displays
+    // (16:9, 16:10, 3:2, 4:3 tablets), scale control radii smoothly so adjacent buttons stay
+    // separated and tablet controls remain ergonomically proportioned.
+    [[nodiscard]] static float aspect_button_scale(float uw, float uh) noexcept {
+        if (uw <= 1.0F || uh <= 1.0F) return 1.0F;
+        return std::clamp((uw / uh) / 1.85F, 0.70F, 1.0F);
+    }
+
     void button_pixel_circle_locked(const TouchButtonSpec& btn, float w, float h,
                                     float& out_cx, float& out_cy, float& out_r) const noexcept {
         const float left = safe_area_.left * w;
@@ -1912,7 +2026,7 @@ private:
         const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
         const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
         const float short_side = std::min(w, h);
-        out_r = std::max(14.0F, 0.5F * short_side * btn.size_short * cfg_.button_scale);
+        out_r = std::max(14.0F, 0.5F * short_side * btn.size_short * cfg_.button_scale * aspect_button_scale(uw, uh));
         out_cx = std::clamp(left + btn.nx * uw, left + out_r + 4.0F, left + uw - out_r - 4.0F);
         out_cy = std::clamp(top + btn.ny * uh, top + out_r + 4.0F, top + uh - out_r - 4.0F);
     }
@@ -2093,7 +2207,9 @@ private:
             if ((scene_ == TouchScene::battle || scene_ == TouchScene::orders) && stick_pointer_ < 0) {
                 const float sx = stick_center_px_x(w);
                 const float sy = stick_center_px_y(h);
-                const float sr = short_side * 0.16F * cfg_.button_scale;
+                const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
+                const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
+                const float sr = short_side * 0.16F * cfg_.button_scale * aspect_button_scale(uw, uh);
                 const float dx = x_px - sx;
                 const float dy = y_px - sy;
                 if (dx * dx + dy * dy <= sr * sr) {
@@ -2226,7 +2342,9 @@ private:
         if (t->is_stick) {
             const float sx = stick_center_px_x(w);
             const float sy = stick_center_px_y(h);
-            const float norm = std::max(short_side * 0.135F * cfg_.button_scale, 1.0F);
+            const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
+            const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
+            const float norm = std::max(short_side * 0.135F * cfg_.button_scale * aspect_button_scale(uw, uh), 1.0F);
             float vx = (x_px - sx) / norm;
             float vy = (y_px - sy) / norm;
             const float len = std::sqrt(vx * vx + vy * vy);
@@ -2248,12 +2366,15 @@ private:
                     radial_cursor_dx_ = total_dx;
                     radial_cursor_dy_ = total_dy;
                     const float dist = std::sqrt(total_dx * total_dx + total_dy * total_dy);
-                    const float open_r = std::max(36.0F, short_side * 0.048F);
+                    const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
+                    const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
+                    const float ascale = aspect_button_scale(uw, uh);
+                    const float open_r = std::max(36.0F, short_side * 0.048F * ascale);
                     if (!radial_open_ && (dist >= open_r || (now_ms_locked() - radial_down_ms_) >= 220U)) {
                         radial_open_ = true;
                     }
                     if (radial_open_) {
-                        select_radial_wedge_locked(total_dx, total_dy, dist, std::max(26.0F, short_side * 0.036F));
+                        select_radial_wedge_locked(total_dx, total_dy, dist, std::max(26.0F, short_side * 0.036F * ascale));
                     }
                 }
                 return;
@@ -2873,7 +2994,9 @@ private:
         const TouchThemeColors& th = cfg_.theme;
         const bool is_orders = (radial_mode_ == RadialMode::orders);
         const int wedges = is_orders ? 6 : 4;
-        const float r_out = short_side * (is_orders ? 0.195F : 0.160F);
+        const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
+        const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
+        const float r_out = short_side * (is_orders ? 0.195F : 0.160F) * aspect_button_scale(uw, uh);
         const float r_in = r_out * 0.34F;
         const bool pad_wheel = (radial_pointer_ == kPadRadialPointer);  // controller: screen middle
         const float cx = std::clamp(pad_wheel ? w * 0.5F : radial_anchor_x_, r_out + 12.0F, w - r_out - 12.0F);
@@ -3589,6 +3712,7 @@ private:
     MenuZoomView menu_zoom_{};
 
     std::array<std::uint8_t, 256> keys_{};
+    std::array<std::uint32_t, 256> held_phys_dik_vk_{};
     std::array<std::uint8_t, 8> mouse_buttons_{};
     int mouse_dx_ = 0;
     int mouse_dy_ = 0;

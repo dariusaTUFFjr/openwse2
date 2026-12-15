@@ -1,5 +1,6 @@
 package org.wse2.android.launcher
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,26 +12,34 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.wse2.android.R
 import org.wse2.android.launcher.theme.LocalWseColors
-import org.wse2.android.launcher.ui.WseDialogAction
+import org.wse2.android.launcher.ui.LauncherFocusBridge
 import org.wse2.android.launcher.ui.WseContentDialog
+import org.wse2.android.launcher.ui.WseDialogAction
 import org.wse2.android.launcher.ui.WseListRow
 import org.wse2.android.launcher.ui.WseSecondaryButton
 import org.wse2.android.launcher.ui.WseSegmented
 import org.wse2.android.launcher.ui.WseTextButton
 
 /**
- * Controller editor: what each controller button does in battle, on the world map and in menus,
- * saved per module like the touch layout. Works with touch and with the controller itself.
+ * Standalone controller dialog embedding the interactive Iron & Gold controller visual, saved per
+ * module like the touch layout. Works with touch and with the controller itself.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -40,6 +49,19 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
     var bindings by remember(moduleName) { mutableStateOf(GamepadBindings.load(filesDir, moduleName)) }
     var context by remember { mutableStateOf(PadContext.BATTLE) }
     var picking by remember { mutableStateOf<PadAction?>(null) }
+    var selectedButton by remember { mutableStateOf<PadButton?>(null) }
+    var swallowKeyUpCode by remember { mutableStateOf<Int?>(null) }
+    val captureFocus = remember { FocusRequester() }
+
+    DisposableEffect(picking, swallowKeyUpCode) {
+        LauncherFocusBridge.capturingRawInput = (picking != null || swallowKeyUpCode != null)
+        onDispose { LauncherFocusBridge.capturingRawInput = false }
+    }
+    LaunchedEffect(picking) {
+        if (picking != null) {
+            runCatching { captureFocus.requestFocus() }
+        }
+    }
 
     WseContentDialog(
         title = stringResource(R.string.pad_editor_title),
@@ -50,13 +72,55 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
         dismiss = WseDialogAction(stringResource(R.string.common_cancel), onClose)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(captureFocus)
+                .focusable()
+                .onPreviewKeyEvent { e ->
+                    val code = e.nativeKeyEvent.keyCode
+                    if (e.type == KeyEventType.KeyUp && swallowKeyUpCode == code) {
+                        swallowKeyUpCode = null
+                        return@onPreviewKeyEvent true
+                    }
+                    val target = picking ?: return@onPreviewKeyEvent false
+                    if (e.type == KeyEventType.KeyDown) {
+                        val pressed = androidKeyCodeToPadButton(code)
+                        if (pressed != null) {
+                            swallowKeyUpCode = code
+                            bindings = bindings.assign(target, pressed)
+                            selectedButton = pressed
+                            picking = null
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    false
+                }
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             WseSegmented(
                 options = PadContext.entries.map { stringResource(it.titleRes) },
                 selectedIndex = context.ordinal,
-                onSelected = { context = PadContext.entries[it]; picking = null }
+                onSelected = { context = PadContext.entries[it]; picking = null; selectedButton = null }
+            )
+            InteractiveGamepadDiagram(
+                bindings = bindings,
+                context = context,
+                glyphStyle = PadGlyphStyle.XBOX,
+                selectedButton = picking?.let { bindings.buttonFor(it) } ?: selectedButton,
+                selectedFixed = null,
+                isPicking = picking != null,
+                onTapButton = { btn ->
+                    val pick = picking
+                    if (pick != null) {
+                        bindings = bindings.assign(pick, btn)
+                        selectedButton = btn
+                        picking = null
+                    } else {
+                        selectedButton = if (selectedButton == btn) null else btn
+                    }
+                },
+                onTapFixed = {}
             )
             PadAction.entries.filter { it.context == context }.forEach { action ->
                 val label = stringResource(action.labelRes)
@@ -69,7 +133,10 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
                             color = colors.primary
                         )
                     },
-                    onClick = { picking = if (picking == action) null else action },
+                    onClick = {
+                        picking = if (picking == action) null else action
+                        selectedButton = bindings.buttonFor(action)
+                    },
                     showDivider = picking != action
                 )
                 if (picking == action) {
@@ -87,6 +154,7 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
                         PadButton.entries.forEach { b ->
                             WseTextButton(text = b.label, onClick = {
                                 bindings = bindings.assign(action, b)
+                                selectedButton = b
                                 picking = null
                             })
                         }
@@ -121,7 +189,7 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
             )
             WseSecondaryButton(
                 text = stringResource(R.string.pad_editor_reset),
-                onClick = { bindings = GamepadBindings(); picking = null }
+                onClick = { bindings = GamepadBindings(); picking = null; selectedButton = null }
             )
         }
     }

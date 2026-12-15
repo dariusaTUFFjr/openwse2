@@ -57,6 +57,8 @@ object LauncherGamepadKeys {
 fun Modifier.wseDialogGamepadKeys(onBack: () -> Unit): Modifier = composed {
     val view = LocalView.current
     onPreviewKeyEvent { e ->
+        // When the controller editor is waiting for a live button press, let A/B reach the picker raw.
+        if (LauncherFocusBridge.capturingRawInput) return@onPreviewKeyEvent false
         val native = e.nativeKeyEvent
         when {
             LauncherGamepadKeys.isBack(native.keyCode) -> {
@@ -78,6 +80,8 @@ fun Modifier.wseDialogGamepadKeys(onBack: () -> Unit): Modifier = composed {
  */
 object LauncherFocusBridge {
     @Volatile var onEnter: (() -> Boolean)? = null
+    /** True while the visual controller editor is waiting for a raw button press to bind. */
+    @Volatile var capturingRawInput: Boolean = false
     fun enter(): Boolean = onEnter?.invoke() ?: false
 }
 

@@ -5020,10 +5020,14 @@ void test_d3d9() {
     const std::uint64_t d9 = call(rt, s, "d3d9.dll", "Direct3DCreate9", {32});
     std::uint32_t mode[4] = {};
     alignas(8) std::uint8_t caps[304] = {};
+    const std::uint64_t mode_count = com(s, d9, ci::kIDirect3D9, "GetAdapterModeCount", {0, sh::kD3dFmtX8R8G8B8});
+    std::uint32_t tablet_mode[4] = {};
     expect(d9 != 0 && com(s, d9, ci::kIDirect3D9, "GetAdapterCount", {}) == 1 &&
-               com(s, d9, ci::kIDirect3D9, "GetAdapterModeCount", {0, sh::kD3dFmtX8R8G8B8}) == 8 &&
-               com(s, d9, ci::kIDirect3D9, "EnumAdapterModes", {0, sh::kD3dFmtX8R8G8B8, 7, va(mode)}) == 0 && mode[0] == 1920 &&
-               mode[1] == 1080 && lo(com(s, d9, ci::kIDirect3D9, "EnumAdapterModes", {0, sh::kD3dFmtX8R8G8B8, 8, va(mode)})) == sh::kD3dErrInvalidCall &&
+               mode_count == 13 &&
+               com(s, d9, ci::kIDirect3D9, "EnumAdapterModes", {0, sh::kD3dFmtX8R8G8B8, 4, va(tablet_mode)}) == 0 &&
+               tablet_mode[0] == 1280 && tablet_mode[1] == 800 &&
+               com(s, d9, ci::kIDirect3D9, "EnumAdapterModes", {0, sh::kD3dFmtX8R8G8B8, mode_count - 1, va(mode)}) == 0 && mode[0] == 1920 &&
+               mode[1] == 1080 && lo(com(s, d9, ci::kIDirect3D9, "EnumAdapterModes", {0, sh::kD3dFmtX8R8G8B8, mode_count, va(mode)})) == sh::kD3dErrInvalidCall &&
                com(s, d9, ci::kIDirect3D9, "GetDeviceCaps", {0, 1, va(caps)}) == 0,
            "d3d9: Direct3DCreate9, adapter count, display modes, caps");
     auto cap = [&](std::size_t off) {
@@ -9024,6 +9028,167 @@ void test_r8_wave_features() {
     }
 }
 
+void test_native_keyboard_and_non_widescreen() {
+    namespace sh = wse::recomp::shim;
+
+    // 1. Native PC keyboard: Win32 lParam encoding, repeat handling, non-duplicating inject_char,
+    //    and release_all clearing every held physical key + posting WM_KEYUP.
+    {
+        sh::RecompInputHub hub;
+        struct WmMsg {
+            std::uint32_t msg;
+            std::uint64_t wp;
+            std::uint64_t lp;
+        };
+        std::vector<WmMsg> msgs;
+        hub.set_window_msg_sink([&](std::uint32_t m, std::uint64_t wp, std::uint64_t lp) {
+            msgs.push_back({m, wp, lp});
+        });
+
+        // Initial press of Left Arrow (extended DIK 0xCB, VK_LEFT 0x25).
+        hub.inject_key(sh::dik::kLeft, true, 0x25U);
+        // Key repeat of Left Arrow: DirectInput stays deduplicated (1 event), USER32 gets repeat WM_KEYDOWN.
+        hub.inject_key(sh::dik::kLeft, true, 0x25U);
+        std::array<std::uint8_t, 256> ks{};
+        hub.fill_dinput_keyboard_state(ks.data(), ks.size());
+        std::uint8_t ev_buf[24 * 8]{};
+        const std::uint32_t di_events = hub.read_dinput_events(false, 24U, ev_buf, 8U, false);
+        expect(ks[sh::dik::kLeft] == 0x80U && di_events == 1U,
+               "Keyboard: DirectInput holds key without duplicate buffered edges on key repeat");
+        expect(msgs.size() == 2U && msgs[0].msg == 0x0100U && msgs[0].wp == 0x25U &&
+                   ((msgs[0].lp >> 16U) & 0x7FU) == (sh::dik::kLeft & 0x7FU) &&
+                   ((msgs[0].lp >> 24U) & 1U) == 1U && ((msgs[0].lp >> 30U) & 1U) == 0U &&
+                   msgs[1].msg == 0x0100U && ((msgs[1].lp >> 30U) & 1U) == 1U,
+               "Keyboard: WM_KEYDOWN carries scan code, extended bit, and previous-down repeat bit");
+
+        // Physical Backspace: inject_key + inject_char(0x08) must emit 1 WM_KEYDOWN + 1 WM_CHAR (no premature WM_KEYUP).
+        msgs.clear();
+        hub.inject_key(sh::dik::kBackspace, true, 0x08U);
+        hub.inject_char(0x08U, sh::dik::kBackspace);
+        expect(msgs.size() == 2U && msgs[0].msg == 0x0100U && msgs[0].wp == 0x08U &&
+                   msgs[1].msg == 0x0102U && msgs[1].wp == 0x08U,
+               "Keyboard: physical Backspace sends WM_KEYDOWN + WM_CHAR without duplicate key events");
+
+        // Hold W + RShift + RCtrl, then call release_all(): every physical key must release cleanly.
+        msgs.clear();
+        hub.inject_key(sh::dik::kW, true, 'W');
+        hub.inject_key(sh::dik::kRShift, true, 0x10U);
+        hub.inject_key(sh::dik::kRCtrl, true, 0x11U);
+        msgs.clear();
+        hub.release_all();
+        hub.fill_dinput_keyboard_state(ks.data(), ks.size());
+        bool any_still_down = false;
+        for (std::size_t k = 1U; k < ks.size(); ++k) {
+            if (ks[k] != 0U) any_still_down = true;
+        }
+        bool saw_w_up = false;
+        for (const auto& m : msgs) {
+            if (m.msg == 0x0101U && m.wp == 'W' && ((m.lp >> 31U) & 1U) == 1U) saw_w_up = true;
+        }
+        expect(!any_still_down && saw_w_up,
+               "Keyboard: release_all clears all held physical DirectInput keys and posts WM_KEYUP");
+
+        // Shared VK (LShift + RShift both VK_SHIFT=0x10) and middle mouse button must release cleanly on release_all().
+        hub.inject_key(sh::dik::kLShift, true, 0x10U);
+        hub.inject_key(sh::dik::kRShift, true, 0x10U);
+        hub.inject_key(sh::dik::kRShift, false, 0x10U);
+        hub.inject_mouse_button(2, true);
+        msgs.clear();
+        hub.release_all();
+        hub.fill_dinput_keyboard_state(ks.data(), ks.size());
+        std::array<std::uint8_t, 20> ms{};
+        hub.fill_dinput_mouse_state(ms.data(), ms.size());
+        bool saw_lshift_up = false;
+        bool saw_mbutton_up = false;
+        for (const auto& m : msgs) {
+            if (m.msg == 0x0101U && m.wp == 0x10U && ((m.lp >> 16U) & 0x7FU) == sh::dik::kLShift) {
+                saw_lshift_up = true;
+            }
+            if (m.msg == 0x0208U) saw_mbutton_up = true;
+        }
+        expect(ks[sh::dik::kLShift] == 0U && ms[14] == 0U && saw_lshift_up && saw_mbutton_up,
+               "Keyboard & Mouse: shared-VK LShift and middle mouse button release cleanly on release_all");
+    }
+
+    // 2. Non-widescreen & tablet aspect ratios: 4:3, 3:2, 16:10, 16:9, 20:9.
+    {
+        const int cases[][2] = {
+            {1440, 1080},  // 4:3 tablet
+            {1620, 1080},  // 3:2 tablet
+            {1728, 1080},  // 16:10 tablet
+            {1920, 1080},  // 16:9 display
+            {2412, 1080},  // 20:9 phone
+        };
+        for (const auto& c : cases) {
+            const int w = c[0];
+            const int h = c[1];
+            sh::RecompInputHub hub;
+            hub.set_screen_size(w, h);
+            hub.set_surface_size(w, h);
+
+            // Check Campaign Map adjacent buttons never overlap (previously stop_rest & fast_travel overlapped on 4:3).
+            hub.set_inferred_scene(sh::TouchScene::campaign_map);
+            hub.on_show_cursor(true);
+            // Mark stop_rest, fast_travel, map_camera, map_look as custom_icon in JSON to query exact rendered circles.
+            const std::string custom_json =
+                "{\"version\":2,\"meta\":{"
+                "\"stop_rest\":{\"label\":\"Rest\",\"icon\":\"rest\",\"custom_icon\":1},"
+                "\"fast_travel\":{\"label\":\"Fast\",\"icon\":\"fast_travel\",\"custom_icon\":1},"
+                "\"map_camera\":{\"label\":\"Follow\",\"icon\":\"map_follow\",\"custom_icon\":1},"
+                "\"map_look\":{\"label\":\"Look\",\"icon\":\"map_look\",\"custom_icon\":1},"
+                "\"attack\":{\"label\":\"Attack\",\"icon\":\"sword\",\"custom_icon\":1},"
+                "\"defend\":{\"label\":\"Defend\",\"icon\":\"shield\",\"custom_icon\":1},"
+                "\"switch_weapon\":{\"label\":\"Weapon\",\"icon\":\"weapon\",\"custom_icon\":1}"
+                "}}";
+            expect(hub.import_layout_json(custom_json), "Non-widescreen: import custom_icon metadata");
+            const auto map_pos = hub.visible_custom_icon_buttons(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+            auto find_pos = [](const std::vector<sh::CustomIconButtonPos>& v, std::string_view id) -> const sh::CustomIconButtonPos* {
+                for (const auto& it : v) {
+                    if (it.id == id) return &it;
+                }
+                return nullptr;
+            };
+            const auto* rest = find_pos(map_pos, "stop_rest");
+            const auto* fast = find_pos(map_pos, "fast_travel");
+            const auto* cam = find_pos(map_pos, "map_camera");
+            const auto* look = find_pos(map_pos, "map_look");
+            expect(rest != nullptr && fast != nullptr && cam != nullptr && look != nullptr,
+                   "Non-widescreen: campaign map buttons visible");
+            if (rest != nullptr && fast != nullptr && cam != nullptr && look != nullptr) {
+                const float d_left = std::hypot(fast->cx - rest->cx, fast->cy - rest->cy);
+                const float d_right = std::hypot(look->cx - cam->cx, look->cy - cam->cy);
+                expect(d_left > rest->radius + fast->radius && d_right > cam->radius + look->radius,
+                       "Non-widescreen: campaign map adjacent buttons do not overlap");
+            }
+
+            // Battle cluster non-overlap check.
+            hub.set_inferred_scene(sh::TouchScene::battle);
+            hub.on_show_cursor(false);
+            const auto bat_pos = hub.visible_custom_icon_buttons(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+            const auto* atk = find_pos(bat_pos, "attack");
+            const auto* def = find_pos(bat_pos, "defend");
+            const auto* swp = find_pos(bat_pos, "switch_weapon");
+            expect(atk != nullptr && def != nullptr && swp != nullptr, "Non-widescreen: battle buttons visible");
+            if (atk != nullptr && def != nullptr && swp != nullptr) {
+                const float d_ad = std::hypot(atk->cx - def->cx, atk->cy - def->cy);
+                const float d_ds = std::hypot(def->cx - swp->cx, def->cy - swp->cy);
+                expect(d_ad > atk->radius + def->radius && d_ds > def->radius + swp->radius,
+                       "Non-widescreen: battle attack/defend/weapon buttons do not overlap");
+            }
+
+            // Letterbox check: 16:9 backbuffer (1280x720) inside a 4:3 viewport (1440x1080) stays inside [135..945] Y.
+            if (w == 1440 && h == 1080) {
+                hub.set_screen_size(1280, 720);
+                hub.set_surface_size(1440, 1080);
+                const auto lb_pos = hub.visible_custom_icon_buttons(1440U, 1080U);
+                const auto* lb_atk = find_pos(lb_pos, "attack");
+                expect(lb_atk != nullptr && lb_atk->cy >= 135.0F && lb_atk->cy <= 945.0F,
+                       "Non-widescreen: custom icon positions map inside 16:9 letterbox on 4:3 tablet");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 namespace wse::selftest {
@@ -9080,6 +9245,7 @@ int run_recomp_suite(const char* fixture_path) {
     test_cpu_topology_classify();
     test_r7_scripted_input_and_d3d9_hooks();
     test_r8_wave_features();
+    test_native_keyboard_and_non_widescreen();
     // R9 Wave 4 & 5: shader active-constant tracking, texture cache LRU pruning, on_missing_library,
     // and Runtime::current_thread_state().
     {

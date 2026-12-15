@@ -1571,14 +1571,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         g_paused_duration = std::chrono::steady_clock::duration::zero();
     }
 
-    // Widescreen: the game draws at the screen's own shape (e.g. 2412 x 1080 on a 20:9 phone) when
-    // the shims report it as the desktop; without a window it stays 1920 x 1080.
+    // Display shape: the game draws at the screen's own aspect (20:9 phone, 16:9 display, 16:10 /
+    // 4:3 tablet) when the shims report it as the desktop; without a window it stays 1920 x 1080.
     if (init_win != nullptr) {
         const int sw = ANativeWindow_getWidth(init_win);
         const int sh = ANativeWindow_getHeight(init_win);
         wse::recomp::shim::set_screen_size(sw, sh);
-        wse::recomp::shim::RecompInputHub::shared().set_screen_size(sw, sh);
-    } else {
+    }
+    {
         const auto sz = wse::recomp::shim::screen_size();
         wse::recomp::shim::RecompInputHub::shared().set_screen_size(sz.width, sz.height);
     }
@@ -2136,7 +2136,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         const int lh = ANativeWindow_getHeight(late_win);
         if (lw > 0 && lh > 0) {
             wse::recomp::shim::set_screen_size(lw, lh);
-            wse::recomp::shim::RecompInputHub::shared().set_screen_size(lw, lh);
+            const auto sz = wse::recomp::shim::screen_size();
+            wse::recomp::shim::RecompInputHub::shared().set_screen_size(sz.width, sz.height);
             // The touch surface stays the view's size (nativeSetSurfaceSize): with a capped
             // render size the window's buffer is smaller than the view the touches come from.
         }
@@ -2424,6 +2425,14 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     const std::string utf8 = jstring_to_utf8(env, jutf8);
     if (!utf8.empty()) {
         wse::recomp::shim::RecompInputHub::shared().inject_text_utf8(utf8);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeCharInput(
+    JNIEnv*, jclass, jint codepoint, jint dik_code) {
+    if (codepoint > 0 && codepoint <= 0xFFFF) {
+        wse::recomp::shim::RecompInputHub::shared().inject_char(
+            static_cast<std::uint32_t>(codepoint), static_cast<std::uint8_t>(dik_code & 0xFF));
     }
 }
 

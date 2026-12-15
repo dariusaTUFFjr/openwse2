@@ -59,6 +59,7 @@ import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
 import org.wse2.android.launcher.ModuleProfileStore
 import org.wse2.android.launcher.R4Native
+import org.wse2.android.launcher.detectConnectedInputDevices
 import org.wse2.android.launcher.theme.Wse2Theme
 import java.io.File
 import java.util.Locale
@@ -156,6 +157,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var lastMouseButtonState = 0
     private var syntheticMouseLmb = false
 
+    // Physical keyboard tracking: prevents stuck keys (e.g. Shift from Shift+Esc) when overlays open
+    // or window focus is lost, and composes international dead-key accents natively.
+    private val pressedPhysicalKeys = HashMap<Int, NativeKeyboardMapper.KeyMapping>()
+    private val deadKeyAccumulator = NativeKeyboardMapper.DeadKeyAccumulator()
+
     // Gamepad state snapshot for XInput 1.3 (D-pad keys and analog hat tracked separately).
     private var padKeyButtons = 0
     private var padHatButtons = 0
@@ -246,6 +252,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
         root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             updateSafeArea(v, lastInsets)
+            if (surfaceView.width > 0 && surfaceView.height > 0 && R4Native.loadError == null) {
+                R4Native.nativeSetSurfaceSize(surfaceView.width, surfaceView.height)
+            }
             applyHudPillPosition()
         }
 
@@ -459,6 +468,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onPause() {
         super.onPause()
         activityResumed = false
+        pressedPhysicalKeys.clear()
+        deadKeyAccumulator.reset()
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
         if (started.get() && R4Native.loadError == null) {
@@ -483,7 +494,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersiveFullscreen()
+        if (hasFocus) {
+            applyImmersiveFullscreen()
+        } else {
+            releasePressedPhysicalKeys()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -497,12 +512,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var renderSize: Pair<Int, Int>? = null
     private var renderSizeChosen = false
 
-    private fun cappedRenderSize(viewW: Int, viewH: Int): Pair<Int, Int>? {
-        val short = minOf(viewW, viewH)
-        if (short <= MAX_RENDER_LINES) return null
-        val scale = MAX_RENDER_LINES.toFloat() / short
-        return ((viewW * scale).roundToInt() and 1.inv()) to ((viewH * scale).roundToInt() and 1.inv())
-    }
+    private fun cappedRenderSize(viewW: Int, viewH: Int): Pair<Int, Int>? =
+        NativeKeyboardMapper.cappedLandscapeRenderSize(viewW, viewH, MAX_RENDER_LINES)
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (R4Native.loadError == null && !renderSizeChosen && surfaceView.width > 0 && surfaceView.height > 0) {
@@ -788,9 +799,31 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         return false
     }
 
+    private fun releasePressedPhysicalKeys() {
+        deadKeyAccumulator.reset()
+        if (pressedPhysicalKeys.isEmpty()) return
+        if (started.get() && R4Native.loadError == null) {
+            for (mapping in pressedPhysicalKeys.values) {
+                R4Native.nativeKeyEvent(mapping.dik, mapping.vk, false)
+            }
+        }
+        pressedPhysicalKeys.clear()
+    }
+
+    @Suppress("DEPRECATION")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!started.get() || R4Native.loadError != null) return super.dispatchKeyEvent(event)
         if (keyboardOverlay?.isShowing == true && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            return super.dispatchKeyEvent(event)
+        }
+        // Some Bluetooth keyboards / IMEs emit ACTION_MULTIPLE with a UTF-8 characters string.
+        if (event.action == KeyEvent.ACTION_MULTIPLE) {
+            val chars = event.characters
+            if (!chars.isNullOrEmpty() && quickOptionsOverlay?.isShowing != true) {
+                deadKeyAccumulator.reset()
+                R4Native.nativeTextInput(chars)
+                return true
+            }
             return super.dispatchKeyEvent(event)
         }
         val down = event.action == KeyEvent.ACTION_DOWN
@@ -804,7 +837,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             return true
         }
         if (quickOptionsOverlay?.isShowing == true) {
+            val isPlainF11 = event.keyCode == KeyEvent.KEYCODE_F11 &&
+                !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed
             if (event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                isPlainF11 ||
                 event.keyCode == KeyEvent.KEYCODE_BUTTON_B ||
                 event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||
                 event.keyCode == KeyEvent.KEYCODE_BACK
@@ -823,24 +859,32 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
             return super.dispatchKeyEvent(event)
         }
-        // Physical keyboard shortcut for Launcher Quick Options: Shift+Esc or F11 (plain Esc goes to Warband!).
+        // Normalize OEM/Bluetooth keyboards that send Linux KEY_ESC (scanCode=1) as KEYCODE_BACK.
+        val isHardwareEscAsBack = event.keyCode == KeyEvent.KEYCODE_BACK &&
+            event.scanCode == NativeKeyboardMapper.LINUX_SCANCODE_ESC
+        val effectiveKeyCode = if (isHardwareEscAsBack) KeyEvent.KEYCODE_ESCAPE else event.keyCode
+
+        // Physical keyboard shortcut for Launcher Quick Options: Shift+Esc or plain F11
+        // (plain Esc and Ctrl+F11 Edit Mode Stop Time go straight to Warband like on PC!).
         if (down && event.repeatCount == 0 &&
-            ((event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.isShiftPressed) ||
-                event.keyCode == KeyEvent.KEYCODE_F11)
+            NativeKeyboardMapper.isLauncherQuickMenuShortcut(
+                effectiveKeyCode, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed
+            )
         ) {
-            if (quickOptionsOverlay?.isShowing == true) {
-                quickOptionsOverlay?.dismiss()
-            } else {
-                showQuickDrawer()
-            }
+            showQuickDrawer()
             return true
         }
         // Many controllers send their D-pad as plain D-pad keys (source DPAD, not GAMEPAD): they
-        // are still controller buttons, never the keyboard's arrow keys.
-        val fromGamepad = (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
-            KeyEvent.isGamepadButton(event.keyCode) ||
-            (isDpadKey(event.keyCode) && isGamepadDevice(event.device))
+        // are still controller buttons, never the keyboard's arrow keys. Exclude alphabetic
+        // physical keyboards from joystick/DPAD heuristic so composite USB/BT keyboards never
+        // lose their arrow keys, while still allowing dedicated SOURCE_GAMEPAD buttons on hybrids.
+        val isPhysKeyboard = NativeKeyboardMapper.isAlphabeticPhysicalKeyboard(event.device)
+        val fromGamepad = KeyEvent.isGamepadButton(event.keyCode) ||
+            (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (!isPhysKeyboard && (
+                (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                    (isDpadKey(event.keyCode) && isGamepadDevice(event.device))
+                ))
         if (fromGamepad) {
             // Digital L2/R2 trigger fallback for controllers that report key events instead of analog axes.
             if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
@@ -867,25 +911,78 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 return true
             }
         }
-        val dik = mapAndroidKeyToDik(event.keyCode)
-        val vk = mapAndroidKeyToVk(event.keyCode)
+        val mapping = NativeKeyboardMapper.mapKey(event.keyCode, event.scanCode)
+        val dik = mapping.dik
+        val vk = mapping.vk
         if (dik != 0 || vk != 0) {
-            if (!down || event.repeatCount == 0) {
-                R4Native.nativeKeyEvent(dik, vk, down)
+            val physKey = (dik shl 16) or (vk and 0xFFFF)
+            if (down) {
+                pressedPhysicalKeys[physKey] = mapping
+            } else {
+                pressedPhysicalKeys.remove(physKey)
             }
-            if (down && !event.isCtrlPressed) {
-                if (event.keyCode == KeyEvent.KEYCODE_DEL) {
-                    R4Native.nativeTextInput("\b")
-                } else if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                    R4Native.nativeTextInput("\n")
-                } else if (event.unicodeChar != 0) {
-                    R4Native.nativeTextInput(event.unicodeChar.toChar().toString())
+            // Forward repeats as well: DirectInput deduplicates held keys while USER32 receives
+            // native WM_KEYDOWN repeats (so holding arrows/Backspace/Delete works just like PC).
+            R4Native.nativeKeyEvent(dik, vk, down)
+            if (down && (!event.isCtrlPressed || event.isAltPressed)) {
+                when (effectiveKeyCode) {
+                    KeyEvent.KEYCODE_DEL -> {
+                        deadKeyAccumulator.reset()
+                        R4Native.nativeCharInput(0x08, dik)
+                    }
+                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        deadKeyAccumulator.reset()
+                        R4Native.nativeCharInput(0x0D, dik)
+                    }
+                    KeyEvent.KEYCODE_TAB -> {
+                        deadKeyAccumulator.reset()
+                        R4Native.nativeCharInput(0x09, dik)
+                    }
+                    KeyEvent.KEYCODE_ESCAPE,
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_MOVE_HOME,
+                    KeyEvent.KEYCODE_MOVE_END,
+                    KeyEvent.KEYCODE_PAGE_UP,
+                    KeyEvent.KEYCODE_PAGE_DOWN,
+                    KeyEvent.KEYCODE_INSERT,
+                    KeyEvent.KEYCODE_FORWARD_DEL,
+                    KeyEvent.KEYCODE_F1,
+                    KeyEvent.KEYCODE_F2,
+                    KeyEvent.KEYCODE_F3,
+                    KeyEvent.KEYCODE_F4,
+                    KeyEvent.KEYCODE_F5,
+                    KeyEvent.KEYCODE_F6,
+                    KeyEvent.KEYCODE_F7,
+                    KeyEvent.KEYCODE_F8,
+                    KeyEvent.KEYCODE_F9,
+                    KeyEvent.KEYCODE_F10,
+                    KeyEvent.KEYCODE_F11,
+                    KeyEvent.KEYCODE_F12 -> {
+                        deadKeyAccumulator.reset()
+                    }
+                    else -> {
+                        val uni = event.unicodeChar
+                        if (uni != 0) {
+                            for (cp in deadKeyAccumulator.consume(uni)) {
+                                if (cp in 0x20..0xFFFF) {
+                                    R4Native.nativeCharInput(cp, dik)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             return true
         }
-        if (down && event.unicodeChar != 0 && !event.isCtrlPressed) {
-            R4Native.nativeTextInput(event.unicodeChar.toChar().toString())
+        if (down && event.unicodeChar != 0 && (!event.isCtrlPressed || event.isAltPressed)) {
+            for (cp in deadKeyAccumulator.consume(event.unicodeChar)) {
+                if (cp in 0x20..0xFFFF) {
+                    R4Native.nativeCharInput(cp, 0)
+                }
+            }
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -941,85 +1038,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         KeyEvent.KEYCODE_BUTTON_B -> 0x2000
         KeyEvent.KEYCODE_BUTTON_X -> 0x4000
         KeyEvent.KEYCODE_BUTTON_Y -> 0x8000
-        else -> 0
-    }
-
-    private fun mapAndroidKeyToDik(keyCode: Int): Int = when (keyCode) {
-        KeyEvent.KEYCODE_ESCAPE -> 0x01
-        KeyEvent.KEYCODE_1 -> 0x02; KeyEvent.KEYCODE_2 -> 0x03; KeyEvent.KEYCODE_3 -> 0x04
-        KeyEvent.KEYCODE_4 -> 0x05; KeyEvent.KEYCODE_5 -> 0x06; KeyEvent.KEYCODE_6 -> 0x07
-        KeyEvent.KEYCODE_7 -> 0x08; KeyEvent.KEYCODE_8 -> 0x09; KeyEvent.KEYCODE_9 -> 0x0A
-        KeyEvent.KEYCODE_0 -> 0x0B; KeyEvent.KEYCODE_MINUS -> 0x0C; KeyEvent.KEYCODE_EQUALS -> 0x0D
-        KeyEvent.KEYCODE_DEL -> 0x0E; KeyEvent.KEYCODE_TAB -> 0x0F
-        KeyEvent.KEYCODE_Q -> 0x10; KeyEvent.KEYCODE_W -> 0x11; KeyEvent.KEYCODE_E -> 0x12
-        KeyEvent.KEYCODE_R -> 0x13; KeyEvent.KEYCODE_T -> 0x14; KeyEvent.KEYCODE_Y -> 0x15
-        KeyEvent.KEYCODE_U -> 0x16; KeyEvent.KEYCODE_I -> 0x17; KeyEvent.KEYCODE_O -> 0x18
-        KeyEvent.KEYCODE_P -> 0x19; KeyEvent.KEYCODE_LEFT_BRACKET -> 0x1A; KeyEvent.KEYCODE_RIGHT_BRACKET -> 0x1B
-        KeyEvent.KEYCODE_ENTER -> 0x1C; KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x9C
-        KeyEvent.KEYCODE_CTRL_LEFT -> 0x1D; KeyEvent.KEYCODE_CTRL_RIGHT -> 0x9D
-        KeyEvent.KEYCODE_A -> 0x1E; KeyEvent.KEYCODE_S -> 0x1F
-        KeyEvent.KEYCODE_D -> 0x20; KeyEvent.KEYCODE_F -> 0x21; KeyEvent.KEYCODE_G -> 0x22
-        KeyEvent.KEYCODE_H -> 0x23; KeyEvent.KEYCODE_J -> 0x24; KeyEvent.KEYCODE_K -> 0x25
-        KeyEvent.KEYCODE_L -> 0x26; KeyEvent.KEYCODE_SEMICOLON -> 0x27; KeyEvent.KEYCODE_APOSTROPHE -> 0x28
-        KeyEvent.KEYCODE_GRAVE -> 0x29; KeyEvent.KEYCODE_SHIFT_LEFT -> 0x2A; KeyEvent.KEYCODE_BACKSLASH -> 0x2B
-        KeyEvent.KEYCODE_Z -> 0x2C; KeyEvent.KEYCODE_X -> 0x2D; KeyEvent.KEYCODE_C -> 0x2E
-        KeyEvent.KEYCODE_V -> 0x2F; KeyEvent.KEYCODE_B -> 0x30; KeyEvent.KEYCODE_N -> 0x31
-        KeyEvent.KEYCODE_M -> 0x32; KeyEvent.KEYCODE_COMMA -> 0x33; KeyEvent.KEYCODE_PERIOD -> 0x34
-        KeyEvent.KEYCODE_SLASH -> 0x35; KeyEvent.KEYCODE_SHIFT_RIGHT -> 0x36
-        KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 0x37
-        KeyEvent.KEYCODE_ALT_LEFT -> 0x38; KeyEvent.KEYCODE_ALT_RIGHT -> 0xB8
-        KeyEvent.KEYCODE_SPACE -> 0x39; KeyEvent.KEYCODE_CAPS_LOCK -> 0x3A
-        KeyEvent.KEYCODE_F1 -> 0x3B; KeyEvent.KEYCODE_F2 -> 0x3C; KeyEvent.KEYCODE_F3 -> 0x3D
-        KeyEvent.KEYCODE_F4 -> 0x3E; KeyEvent.KEYCODE_F5 -> 0x3F; KeyEvent.KEYCODE_F6 -> 0x40
-        KeyEvent.KEYCODE_F7 -> 0x41; KeyEvent.KEYCODE_F8 -> 0x42; KeyEvent.KEYCODE_F9 -> 0x43
-        KeyEvent.KEYCODE_F10 -> 0x44; KeyEvent.KEYCODE_NUM_LOCK -> 0x45; KeyEvent.KEYCODE_SCROLL_LOCK -> 0x46
-        KeyEvent.KEYCODE_NUMPAD_7 -> 0x47; KeyEvent.KEYCODE_NUMPAD_8 -> 0x48; KeyEvent.KEYCODE_NUMPAD_9 -> 0x49
-        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 0x4A
-        KeyEvent.KEYCODE_NUMPAD_4 -> 0x4B; KeyEvent.KEYCODE_NUMPAD_5 -> 0x4C; KeyEvent.KEYCODE_NUMPAD_6 -> 0x4D
-        KeyEvent.KEYCODE_NUMPAD_ADD -> 0x4E
-        KeyEvent.KEYCODE_NUMPAD_1 -> 0x4F; KeyEvent.KEYCODE_NUMPAD_2 -> 0x50; KeyEvent.KEYCODE_NUMPAD_3 -> 0x51
-        KeyEvent.KEYCODE_NUMPAD_0 -> 0x52; KeyEvent.KEYCODE_NUMPAD_DOT -> 0x53
-        KeyEvent.KEYCODE_F11 -> 0x57; KeyEvent.KEYCODE_F12 -> 0x58
-        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 0xB5; KeyEvent.KEYCODE_SYSRQ -> 0xB7; KeyEvent.KEYCODE_BREAK -> 0xC5
-        KeyEvent.KEYCODE_MOVE_HOME -> 0xC7; KeyEvent.KEYCODE_DPAD_UP -> 0xC8; KeyEvent.KEYCODE_PAGE_UP -> 0xC9
-        KeyEvent.KEYCODE_DPAD_LEFT -> 0xCB; KeyEvent.KEYCODE_DPAD_RIGHT -> 0xCD
-        KeyEvent.KEYCODE_MOVE_END -> 0xCF; KeyEvent.KEYCODE_DPAD_DOWN -> 0xD0; KeyEvent.KEYCODE_PAGE_DOWN -> 0xD1
-        KeyEvent.KEYCODE_INSERT -> 0xD2; KeyEvent.KEYCODE_FORWARD_DEL -> 0xD3
-        else -> 0
-    }
-
-    private fun mapAndroidKeyToVk(keyCode: Int): Int = when (keyCode) {
-        KeyEvent.KEYCODE_DEL -> 0x08          // VK_BACK
-        KeyEvent.KEYCODE_TAB -> 0x09          // VK_TAB
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x0D // VK_RETURN
-        KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> 0x10 // VK_SHIFT
-        KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> 0x11   // VK_CONTROL
-        KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> 0x12     // VK_MENU
-        KeyEvent.KEYCODE_BREAK -> 0x13        // VK_PAUSE
-        KeyEvent.KEYCODE_CAPS_LOCK -> 0x14    // VK_CAPITAL
-        KeyEvent.KEYCODE_ESCAPE -> 0x1B       // VK_ESCAPE
-        KeyEvent.KEYCODE_SPACE -> 0x20        // VK_SPACE
-        KeyEvent.KEYCODE_PAGE_UP -> 0x21; KeyEvent.KEYCODE_PAGE_DOWN -> 0x22
-        KeyEvent.KEYCODE_MOVE_END -> 0x23; KeyEvent.KEYCODE_MOVE_HOME -> 0x24
-        KeyEvent.KEYCODE_DPAD_LEFT -> 0x25; KeyEvent.KEYCODE_DPAD_UP -> 0x26
-        KeyEvent.KEYCODE_DPAD_RIGHT -> 0x27; KeyEvent.KEYCODE_DPAD_DOWN -> 0x28
-        KeyEvent.KEYCODE_SYSRQ -> 0x2C        // VK_SNAPSHOT
-        KeyEvent.KEYCODE_INSERT -> 0x2D       // VK_INSERT
-        KeyEvent.KEYCODE_FORWARD_DEL -> 0x2E  // VK_DELETE
-        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 0x30 + (keyCode - KeyEvent.KEYCODE_0)
-        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 0x41 + (keyCode - KeyEvent.KEYCODE_A)
-        in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> 0x60 + (keyCode - KeyEvent.KEYCODE_NUMPAD_0)
-        KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 0x6A; KeyEvent.KEYCODE_NUMPAD_ADD -> 0x6B
-        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 0x6D; KeyEvent.KEYCODE_NUMPAD_DOT -> 0x6E
-        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 0x6F
-        in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0x70 + (keyCode - KeyEvent.KEYCODE_F1)
-        KeyEvent.KEYCODE_NUM_LOCK -> 0x90; KeyEvent.KEYCODE_SCROLL_LOCK -> 0x91
-        KeyEvent.KEYCODE_SEMICOLON -> 0xBA; KeyEvent.KEYCODE_EQUALS -> 0xBB
-        KeyEvent.KEYCODE_COMMA -> 0xBC; KeyEvent.KEYCODE_MINUS -> 0xBD
-        KeyEvent.KEYCODE_PERIOD -> 0xBE; KeyEvent.KEYCODE_SLASH -> 0xBF
-        KeyEvent.KEYCODE_GRAVE -> 0xC0; KeyEvent.KEYCODE_LEFT_BRACKET -> 0xDB
-        KeyEvent.KEYCODE_BACKSLASH -> 0xDC; KeyEvent.KEYCODE_RIGHT_BRACKET -> 0xDD
-        KeyEvent.KEYCODE_APOSTROPHE -> 0xDE
         else -> 0
     }
 
@@ -1095,6 +1113,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun showSoftKeyboardDialog() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            releasePressedPhysicalKeys()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
                 surfaceView.releasePointerCapture()
             }
@@ -1125,6 +1144,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun showQuickDrawer() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            releasePressedPhysicalKeys()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
                 surfaceView.releasePointerCapture()
             }
@@ -1253,7 +1273,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (focused) {
-                if (externalKeyboard || keyboardOverlay?.isShowing == true) return@runOnUiThread
+                if (externalKeyboard || detectConnectedInputDevices().hasKeyboard || keyboardOverlay?.isShowing == true) {
+                    return@runOnUiThread
+                }
                 if (controlsEditorDialog != null || quickOptionsOverlay?.isShowing == true) return@runOnUiThread
                 showSoftKeyboardDialog() // on the UI thread this runs at once
                 keyboardOpenedByGame = keyboardOverlay?.isShowing == true
@@ -1269,6 +1291,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun showControlsEditor() {
         runOnUiThread {
             if (isFinishing || isDestroyed || controlsEditorDialog != null) return@runOnUiThread
+            releasePressedPhysicalKeys()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
                 surfaceView.releasePointerCapture()
             }

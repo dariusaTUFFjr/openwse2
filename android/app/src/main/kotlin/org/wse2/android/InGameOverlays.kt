@@ -383,7 +383,10 @@ internal class QuickOptionsOverlay(
         }
 
         val screenW = activity.resources.displayMetrics.widthPixels
-        val cardW = min(s.dp(400), (screenW * 0.44f).roundToInt()).coerceAtLeast(s.dp(300))
+        val maxCardW = (screenW - s.dp(24)).coerceAtLeast(s.dp(220))
+        val cardW = min(s.dp(400), (screenW * 0.44f).roundToInt())
+            .coerceAtLeast(s.dp(300))
+            .coerceAtMost(maxCardW)
 
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL

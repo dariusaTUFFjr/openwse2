@@ -1,7 +1,6 @@
 package org.wse2.android.launcher
 
 import androidx.compose.ui.focus.focusProperties
-import org.wse2.android.launcher.ui.WseListRow
 import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.Context
 import android.graphics.Bitmap
@@ -66,8 +65,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import org.wse2.android.NativeKeyboardMapper
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -100,6 +101,12 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+enum class ControlsInputTab(@StringRes val labelRes: Int) {
+    TOUCH(R.string.controls_tab_touch),
+    CONTROLLER(R.string.controls_tab_controller),
+    KEYBOARD(R.string.controls_tab_keyboard)
+}
 
 enum class EditorScene(@StringRes val labelRes: Int) {
     BATTLE(R.string.controls_scene_battle),
@@ -438,6 +445,9 @@ fun ControlsEditorScreen(
     var prefs by remember(moduleName) {
         mutableStateOf(ModuleProfileStore.loadControlsPrefs(filesDir, moduleName))
     }
+    var gamepadBindings by remember(moduleName) {
+        mutableStateOf(GamepadBindings.load(filesDir, moduleName))
+    }
     val initialLayoutJson = remember(moduleName) {
         ModuleProfileStore.loadTouchLayoutJson(filesDir, moduleName)
     }
@@ -446,15 +456,12 @@ fun ControlsEditorScreen(
     }
     var buttons by remember(moduleName) { mutableStateOf(initialParsed.first) }
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
+    var activeInputTab by rememberSaveable { mutableStateOf(ControlsInputTab.TOUCH) }
     var selectedScene by rememberSaveable { mutableStateOf(EditorScene.BATTLE) }
     var selectedButtonId by rememberSaveable { mutableStateOf<String?>(null) }
     var wheelPreviewMode by rememberSaveable { mutableStateOf(WheelPreviewMode.OFF) }
     var wheelPreviewWedge by rememberSaveable { mutableIntStateOf(0) }
     var showResetDialog by remember { mutableStateOf(false) }
-    var showGamepadEditor by remember { mutableStateOf(false) }
-    if (showGamepadEditor) {
-        GamepadEditorDialog(moduleName = moduleName, onClose = { showGamepadEditor = false })
-    }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
     // Reload custom button PNG bitmaps off the UI thread whenever user picks a new external image.
@@ -485,6 +492,7 @@ fun ControlsEditorScreen(
 
     fun persistAll() {
         ModuleProfileStore.saveControlsPrefs(filesDir, moduleName, prefs)
+        GamepadBindings.save(filesDir, moduleName, gamepadBindings)
         ModuleProfileStore.saveTouchLayoutJson(
             filesDir,
             moduleName,
@@ -548,7 +556,7 @@ fun ControlsEditorScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 760.dp)
+                .widthIn(max = 860.dp)
                 .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -569,357 +577,320 @@ fun ControlsEditorScreen(
                 }
             )
 
-            WseStatusDot(
-                text = stringResource(R.string.controls_editor_subtitle, moduleName),
-                tone = WseStatusTone.Ready
-            )
-
+            // Primary Input Mode Selector: Touch | Controller | Keyboard & Mouse
+            val inputModeTabs = ControlsInputTab.entries.map { WseCategoryTab(stringResource(it.labelRes)) }
             WseCategoryStrip(
-                tabs = sceneTabs,
-                selectedIndex = sceneList.indexOf(selectedScene).coerceAtLeast(0),
+                tabs = inputModeTabs,
+                selectedIndex = activeInputTab.ordinal,
                 onSelect = { idx ->
-                    selectedScene = sceneList[idx]
+                    activeInputTab = ControlsInputTab.entries[idx]
                     selectedButtonId = null
                 }
             )
 
-            // Interactive Touch Layout Preview Canvas (16:9 landscape frame)
-            val effectiveWheelMode = when {
-                wheelPreviewMode != WheelPreviewMode.OFF -> wheelPreviewMode
-                selectedScene == EditorScene.BATTLE && selectedButtonId == "orders" -> WheelPreviewMode.ORDERS
-                selectedScene == EditorScene.BATTLE && selectedButtonId == "switch_weapon" -> WheelPreviewMode.WEAPON
-                else -> WheelPreviewMode.OFF
-            }
-            ControlsPreviewCanvas(
-                scene = selectedScene,
-                buttons = visibleInScene,
-                selectedButtonId = selectedButtonId,
-                wheelPreviewMode = effectiveWheelMode,
-                wheelPreviewWedge = wheelPreviewWedge,
-                prefs = prefs,
-                theme = theme,
-                customIcons = customIconBitmaps,
-                onSelectButton = { id -> selectedButtonId = if (selectedButtonId == id) null else id },
-                onDragStartButton = { id -> selectedButtonId = id },
-                onDragDelta = { id, dxNorm, dyNorm ->
-                    buttons = buttons.map { b ->
-                        if (b.id == id) {
-                            b.copy(
-                                nx = (b.nx + dxNorm).coerceIn(0.03f, 0.97f),
-                                ny = (b.ny + dyNorm).coerceIn(0.04f, 0.96f)
-                            )
-                        } else {
-                            b
-                        }
-                    }
-                }
-            )
-
-            // Progressive disclosure: Per-button inspector appears when any button on the canvas is tapped!
-            if (selectedButton != null) {
-                ButtonInspectorCard(
-                    button = selectedButton,
-                    hasExternalImage = customIconBitmaps.containsKey(selectedButton.id),
-                    onUpdate = { updated ->
-                        buttons = buttons.map { if (it.id == updated.id) updated else it }
-                    },
-                    onPickExternalImage = { onRequestPickExternalIcon(selectedButton.id) },
-                    onClearExternalImage = {
-                        ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, selectedButton.id)
-                        customIconBitmaps = customIconBitmaps - selectedButton.id
-                        buttons = buttons.map {
-                            if (it.id == selectedButton.id) it.copy(customIcon = false) else it
-                        }
-                    },
-                    onClose = { selectedButtonId = null }
-                )
-            }
-
-            // Core controls & gesture preferences
-            LauncherSectionHeader(title = stringResource(R.string.controls_section_buttons_gestures))
-            LauncherGroupedCard {
-                SwitchListItem(
-                    headline = stringResource(R.string.controls_show_button_names),
-                    supporting = stringResource(R.string.controls_show_button_names_supporting),
-                    checked = prefs.showButtonLabels,
-                    enabled = true,
-                    onCheckedChange = { v -> prefs = prefs.copy(showButtonLabels = v) }
-                )
-                LauncherSectionDivider()
-                SwitchListItem(
-                    headline = stringResource(R.string.controls_map_gestures),
-                    supporting = stringResource(R.string.controls_map_gestures_supporting),
-                    checked = prefs.reduceMapButtonsToGestures,
-                    enabled = true,
-                    onCheckedChange = { v -> prefs = prefs.copy(reduceMapButtonsToGestures = v) }
-                )
-                LauncherSectionDivider()
-                val ctrlOptions = listOf(
-                    stringResource(R.string.controls_inventory_ctrl_toggle),
-                    stringResource(R.string.controls_inventory_ctrl_hold),
-                    stringResource(R.string.controls_inventory_ctrl_none)
-                )
-                TileGridListItem(
-                    headline = stringResource(R.string.controls_inventory_ctrl_title),
-                    supporting = stringResource(R.string.controls_inventory_ctrl_supporting),
-                    options = ctrlOptions,
-                    selectedIndex = prefs.tradeCtrlMode.coerceIn(0, 2),
-                    columns = 3,
-                    enabled = true,
-                    onSelected = { idx -> prefs = prefs.copy(tradeCtrlMode = idx) }
-                )
-                LauncherSectionDivider()
-                FloatSliderListItem(
-                    headline = stringResource(R.string.controls_touch_opacity),
-                    persistedValue = prefs.touchOpacity,
-                    minValue = 0.20f,
-                    maxValue = 1.0f,
-                    step = 0.05f,
-                    enabled = true,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    onCommitValue = { v -> prefs = prefs.copy(touchOpacity = v) }
-                )
-                LauncherSectionDivider()
-                FloatSliderListItem(
-                    headline = stringResource(R.string.controls_overall_button_size),
-                    persistedValue = prefs.buttonScale,
-                    minValue = 0.70f,
-                    maxValue = 1.45f,
-                    step = 0.05f,
-                    enabled = true,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    onCommitValue = { v -> prefs = prefs.copy(buttonScale = v) }
-                )
-            }
-
-            // Which keyboard the player types with when the game asks for text (names, saves).
-            LauncherSectionHeader(title = stringResource(R.string.controls_section_typing))
-            LauncherGroupedCard {
-                TileGridListItem(
-                    headline = stringResource(R.string.controls_typing_keyboard_title),
-                    supporting = if (prefs.externalKeyboard) {
-                        stringResource(R.string.controls_typing_external_supporting)
-                    } else {
-                        stringResource(R.string.controls_typing_phone_supporting)
-                    },
-                    options = listOf(
-                        stringResource(R.string.controls_typing_option_phone),
-                        stringResource(R.string.controls_typing_option_external)
-                    ),
-                    selectedIndex = if (prefs.externalKeyboard) 1 else 0,
-                    columns = 2,
-                    enabled = true,
-                    onSelected = { idx -> prefs = prefs.copy(externalKeyboard = idx == 1) }
-                )
-            }
-
-            // Theme presets + progressive custom colors for buttons & radial scroll wheels
-            LauncherSectionHeader(title = stringResource(R.string.controls_section_theme_colors))
-            LauncherGroupedCard {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.controls_theme_style_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.onSurface
+            when (activeInputTab) {
+                ControlsInputTab.TOUCH -> {
+                    WseStatusDot(
+                        text = stringResource(R.string.controls_editor_subtitle, moduleName),
+                        tone = WseStatusTone.Ready
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        for (preset in ControlsEditorCodec.THEME_PRESETS) {
-                            val selected = preset.fill == theme.fill && preset.activeRim == theme.activeRim
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) colors.primary.copy(alpha = 0.18f) else colors.surfaceContainer)
-                                    .border(
-                                        1.dp,
-                                        if (selected) colors.primary else colors.outline,
-                                        RoundedCornerShape(10.dp)
+
+                    WseCategoryStrip(
+                        tabs = sceneTabs,
+                        selectedIndex = sceneList.indexOf(selectedScene).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            selectedScene = sceneList[idx]
+                            selectedButtonId = null
+                        }
+                    )
+
+                    // Interactive Touch Layout Preview Canvas (adapts to device aspect ratio: 4:3..21:9)
+                    val effectiveWheelMode = when {
+                        wheelPreviewMode != WheelPreviewMode.OFF -> wheelPreviewMode
+                        selectedScene == EditorScene.BATTLE && selectedButtonId == "orders" -> WheelPreviewMode.ORDERS
+                        selectedScene == EditorScene.BATTLE && selectedButtonId == "switch_weapon" -> WheelPreviewMode.WEAPON
+                        else -> WheelPreviewMode.OFF
+                    }
+                    ControlsPreviewCanvas(
+                        scene = selectedScene,
+                        buttons = visibleInScene,
+                        selectedButtonId = selectedButtonId,
+                        wheelPreviewMode = effectiveWheelMode,
+                        wheelPreviewWedge = wheelPreviewWedge,
+                        prefs = prefs,
+                        theme = theme,
+                        customIcons = customIconBitmaps,
+                        onSelectButton = { id -> selectedButtonId = if (selectedButtonId == id) null else id },
+                        onDragStartButton = { id -> selectedButtonId = id },
+                        onDragDelta = { id, dxNorm, dyNorm ->
+                            buttons = buttons.map { b ->
+                                if (b.id == id) {
+                                    b.copy(
+                                        nx = (b.nx + dxNorm).coerceIn(0.03f, 0.97f),
+                                        ny = (b.ny + dyNorm).coerceIn(0.04f, 0.96f)
                                     )
-                                    .wseFocusRing()
-                                    .clickable { theme = preset }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(ControlsEditorCodec.parseHexColor(preset.fill))
-                                        .border(2.dp, ControlsEditorCodec.parseHexColor(preset.activeRim), CircleShape)
-                                )
-                                Text(
-                                    text = themePresetDisplayName(preset.name),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) colors.primary else colors.onSurface
-                                )
+                                } else {
+                                    b
+                                }
                             }
                         }
-                    }
-                }
-            }
+                    )
 
-            ProgressiveDisclosureCard(
-                title = stringResource(R.string.controls_customize_colors_title),
-                subtitle = stringResource(R.string.controls_customize_colors_subtitle)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Interactive live radial scroll-wheel preview: toggle Orders / Weapon / Off
-                    // and tap wedges directly to test highlight & icon colors live.
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF0E1117))
-                            .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .wseFocusRing()
-                                .clickable {
-                                    wheelPreviewMode = when (wheelPreviewMode) {
-                                        WheelPreviewMode.OFF -> WheelPreviewMode.ORDERS
-                                        WheelPreviewMode.ORDERS -> WheelPreviewMode.WEAPON
-                                        WheelPreviewMode.WEAPON -> WheelPreviewMode.OFF
-                                    }
-                                    wheelPreviewWedge = 0
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    // Progressive disclosure: Per-button inspector appears when any button on the canvas is tapped!
+                    if (selectedButton != null) {
+                        ButtonInspectorCard(
+                            button = selectedButton,
+                            hasExternalImage = customIconBitmaps.containsKey(selectedButton.id),
+                            onUpdate = { updated ->
+                                buttons = buttons.map { if (it.id == updated.id) updated else it }
+                            },
+                            onPickExternalImage = { onRequestPickExternalIcon(selectedButton.id) },
+                            onClearExternalImage = {
+                                ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, selectedButton.id)
+                                customIconBitmaps = customIconBitmaps - selectedButton.id
+                                buttons = buttons.map {
+                                    if (it.id == selectedButton.id) it.copy(customIcon = false) else it
+                                }
+                            },
+                            onClose = { selectedButtonId = null }
+                        )
+                    }
+
+                    // Core controls & gesture preferences
+                    LauncherSectionHeader(title = stringResource(R.string.controls_section_buttons_gestures))
+                    LauncherGroupedCard {
+                        SwitchListItem(
+                            headline = stringResource(R.string.controls_show_button_names),
+                            supporting = stringResource(R.string.controls_show_button_names_supporting),
+                            checked = prefs.showButtonLabels,
+                            enabled = true,
+                            onCheckedChange = { v -> prefs = prefs.copy(showButtonLabels = v) }
+                        )
+                        LauncherSectionDivider()
+                        SwitchListItem(
+                            headline = stringResource(R.string.controls_map_gestures),
+                            supporting = stringResource(R.string.controls_map_gestures_supporting),
+                            checked = prefs.reduceMapButtonsToGestures,
+                            enabled = true,
+                            onCheckedChange = { v -> prefs = prefs.copy(reduceMapButtonsToGestures = v) }
+                        )
+                        LauncherSectionDivider()
+                        val ctrlOptions = listOf(
+                            stringResource(R.string.controls_inventory_ctrl_toggle),
+                            stringResource(R.string.controls_inventory_ctrl_hold),
+                            stringResource(R.string.controls_inventory_ctrl_none)
+                        )
+                        TileGridListItem(
+                            headline = stringResource(R.string.controls_inventory_ctrl_title),
+                            supporting = stringResource(R.string.controls_inventory_ctrl_supporting),
+                            options = ctrlOptions,
+                            selectedIndex = prefs.tradeCtrlMode.coerceIn(0, 2),
+                            columns = 3,
+                            enabled = true,
+                            onSelected = { idx -> prefs = prefs.copy(tradeCtrlMode = idx) }
+                        )
+                        LauncherSectionDivider()
+                        FloatSliderListItem(
+                            headline = stringResource(R.string.controls_touch_opacity),
+                            persistedValue = prefs.touchOpacity,
+                            minValue = 0.20f,
+                            maxValue = 1.0f,
+                            step = 0.05f,
+                            enabled = true,
+                            formatValue = { "${(it * 100f).roundToInt()}%" },
+                            onCommitValue = { v -> prefs = prefs.copy(touchOpacity = v) }
+                        )
+                        LauncherSectionDivider()
+                        FloatSliderListItem(
+                            headline = stringResource(R.string.controls_overall_button_size),
+                            persistedValue = prefs.buttonScale,
+                            minValue = 0.70f,
+                            maxValue = 1.45f,
+                            step = 0.05f,
+                            enabled = true,
+                            formatValue = { "${(it * 100f).roundToInt()}%" },
+                            onCommitValue = { v -> prefs = prefs.copy(buttonScale = v) }
+                        )
+                    }
+
+                    // Theme presets + progressive custom colors for buttons & radial scroll wheels
+                    LauncherSectionHeader(title = stringResource(R.string.controls_section_theme_colors))
+                    LauncherGroupedCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Text(
+                                text = stringResource(R.string.controls_theme_style_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.controls_wheel_preview_title),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.onSurface
-                                )
-                                Text(
-                                    text = if (wheelPreviewMode == WheelPreviewMode.OFF) {
-                                        stringResource(R.string.controls_wheel_preview_idle)
-                                    } else {
-                                        stringResource(R.string.controls_wheel_preview_active)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                for (mode in WheelPreviewMode.entries) {
-                                    val active = wheelPreviewMode == mode
-                                    Box(
+                                for (preset in ControlsEditorCodec.THEME_PRESETS) {
+                                    val selected = preset.fill == theme.fill && preset.activeRim == theme.activeRim
+                                    Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (active) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
-                                            .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) colors.primary.copy(alpha = 0.18f) else colors.surfaceContainer)
+                                            .border(
+                                                1.dp,
+                                                if (selected) colors.primary else colors.outline,
+                                                RoundedCornerShape(10.dp)
+                                            )
                                             .wseFocusRing()
-                                            .clickable {
-                                                wheelPreviewMode = mode
-                                                wheelPreviewWedge = 0
-                                            }
-                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                            .clickable { theme = preset }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(ControlsEditorCodec.parseHexColor(preset.fill))
+                                                .border(2.dp, ControlsEditorCodec.parseHexColor(preset.activeRim), CircleShape)
+                                        )
                                         Text(
-                                            text = stringResource(mode.labelRes),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) colors.primary else colors.onSurface
+                                            text = themePresetDisplayName(preset.name),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) colors.primary else colors.onSurface
                                         )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if (wheelPreviewMode != WheelPreviewMode.OFF) {
-                            InteractiveRadialWheelPreview(
-                                mode = wheelPreviewMode,
-                                selectedWedge = wheelPreviewWedge,
-                                theme = theme,
-                                onSelectWedge = { wheelPreviewWedge = it }
-                            )
+                    ProgressiveDisclosureCard(
+                        title = stringResource(R.string.controls_customize_colors_title),
+                        subtitle = stringResource(R.string.controls_customize_colors_subtitle)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            // Interactive live radial scroll-wheel preview: toggle Orders / Weapon / Off
+                            // and tap wedges directly to test highlight & icon colors live.
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0E1117))
+                                    .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .wseFocusRing()
+                                        .clickable {
+                                            wheelPreviewMode = when (wheelPreviewMode) {
+                                                WheelPreviewMode.OFF -> WheelPreviewMode.ORDERS
+                                                WheelPreviewMode.ORDERS -> WheelPreviewMode.WEAPON
+                                                WheelPreviewMode.WEAPON -> WheelPreviewMode.OFF
+                                            }
+                                            wheelPreviewWedge = 0
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.controls_wheel_preview_title),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurface
+                                        )
+                                        Text(
+                                            text = if (wheelPreviewMode == WheelPreviewMode.OFF) {
+                                                stringResource(R.string.controls_wheel_preview_idle)
+                                            } else {
+                                                stringResource(R.string.controls_wheel_preview_active)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        for (mode in WheelPreviewMode.entries) {
+                                            val active = wheelPreviewMode == mode
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (active) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
+                                                    .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                                                    .wseFocusRing()
+                                                    .clickable {
+                                                        wheelPreviewMode = mode
+                                                        wheelPreviewWedge = 0
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(mode.labelRes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (active) colors.primary else colors.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (wheelPreviewMode != WheelPreviewMode.OFF) {
+                                    InteractiveRadialWheelPreview(
+                                        mode = wheelPreviewMode,
+                                        selectedWedge = wheelPreviewWedge,
+                                        theme = theme,
+                                        onSelectWedge = { wheelPreviewWedge = it }
+                                    )
+                                }
+                            }
+                            ColorSwatchPickerRow(stringResource(R.string.controls_color_button_fill), theme.fill) {
+                                theme = theme.copy(name = "Custom", fill = it)
+                            }
+                            ColorSwatchPickerRow(stringResource(R.string.controls_color_button_border), theme.rim) {
+                                theme = theme.copy(name = "Custom", rim = it)
+                            }
+                            ColorSwatchPickerRow(stringResource(R.string.controls_color_active_highlight), theme.activeRim) {
+                                theme = theme.copy(name = "Custom", activeRim = it, wheelRim = it)
+                            }
+                            ColorSwatchPickerRow(stringResource(R.string.controls_color_icon_name), theme.icon) {
+                                theme = theme.copy(name = "Custom", icon = it)
+                            }
+                            ColorSwatchPickerRow(stringResource(R.string.controls_color_wheel_bg), theme.wheelFill) {
+                                theme = theme.copy(name = "Custom", wheelFill = it)
+                            }
+                            ColorSwatchPickerRow(stringResource(R.string.controls_color_wheel_active), theme.wheelActive) {
+                                theme = theme.copy(name = "Custom", wheelActive = it)
+                            }
                         }
                     }
-                    ColorSwatchPickerRow(stringResource(R.string.controls_color_button_fill), theme.fill) {
-                        theme = theme.copy(name = "Custom", fill = it)
-                    }
-                    ColorSwatchPickerRow(stringResource(R.string.controls_color_button_border), theme.rim) {
-                        theme = theme.copy(name = "Custom", rim = it)
-                    }
-                    ColorSwatchPickerRow(stringResource(R.string.controls_color_active_highlight), theme.activeRim) {
-                        theme = theme.copy(name = "Custom", activeRim = it, wheelRim = it)
-                    }
-                    ColorSwatchPickerRow(stringResource(R.string.controls_color_icon_name), theme.icon) {
-                        theme = theme.copy(name = "Custom", icon = it)
-                    }
-                    ColorSwatchPickerRow(stringResource(R.string.controls_color_wheel_bg), theme.wheelFill) {
-                        theme = theme.copy(name = "Custom", wheelFill = it)
-                    }
-                    ColorSwatchPickerRow(stringResource(R.string.controls_color_wheel_active), theme.wheelActive) {
-                        theme = theme.copy(name = "Custom", wheelActive = it)
-                    }
                 }
-            }
 
-            // Native Controller & Keyboard/Mouse status & settings (progressive disclosure)
-            val hwSubtitle = buildList {
-                if (connectedDevices.hasController) add(stringResource(R.string.controls_hw_controller_connected))
-                if (connectedDevices.hasKeyboard) add(stringResource(R.string.controls_hw_keyboard_connected))
-                if (connectedDevices.hasMouse) add(stringResource(R.string.controls_hw_mouse_connected))
-            }.let { active ->
-                if (active.isEmpty()) stringResource(R.string.controls_hw_none_connected) else active.joinToString(" · ")
-            }
-            ProgressiveDisclosureCard(
-                title = stringResource(R.string.controls_hw_card_title),
-                subtitle = hwSubtitle
-            ) {
-                // A connected controller is always used; here only what its buttons do.
-                WseListRow(
-                    title = stringResource(R.string.pad_editor_title),
-                    supporting = stringResource(R.string.pad_editor_open_supporting),
-                    onClick = { showGamepadEditor = true },
-                    showDivider = false
-                )
-                LauncherSectionDivider()
-                FloatSliderListItem(
-                    headline = stringResource(R.string.controls_hw_controller_speed),
-                    persistedValue = prefs.gamepadSensitivity,
-                    minValue = 0.25f,
-                    maxValue = 2.5f,
-                    step = 0.05f,
-                    enabled = true,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    onCommitValue = { v -> prefs = prefs.copy(gamepadSensitivity = v) }
-                )
-                LauncherSectionDivider()
-                FloatSliderListItem(
-                    headline = stringResource(R.string.controls_hw_stick_deadzone),
-                    persistedValue = prefs.gamepadDeadzone,
-                    minValue = 0.05f,
-                    maxValue = 0.40f,
-                    step = 0.01f,
-                    enabled = true,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    onCommitValue = { v -> prefs = prefs.copy(gamepadDeadzone = v) }
-                )
-                LauncherSectionDivider()
-                Text(
-                    text = stringResource(R.string.controls_hw_help_text),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(14.dp)
-                )
+                ControlsInputTab.CONTROLLER -> {
+                    VisualGamepadPanel(
+                        bindings = gamepadBindings,
+                        onBindingsChange = { gamepadBindings = it },
+                        prefs = prefs,
+                        onPrefsChange = { prefs = it },
+                        controllerConnected = connectedDevices.hasController
+                    )
+                }
+
+                ControlsInputTab.KEYBOARD -> {
+                    VisualKeyboardPanel(
+                        prefs = prefs,
+                        onPrefsChange = { prefs = it },
+                        keyboardConnected = connectedDevices.hasKeyboard,
+                        mouseConnected = connectedDevices.hasMouse
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -935,11 +906,13 @@ fun ControlsEditorScreen(
                 buttons = ControlsEditorCodec.defaultButtons()
                 theme = TouchThemeSpec()
                 prefs = ModuleControlsPrefs()
+                gamepadBindings = GamepadBindings()
                 selectedButtonId = null
                 ModuleProfileStore.buttonIconsDir(filesDir, moduleName).deleteRecursively()
                 customIconBitmaps = emptyMap()
                 ModuleProfileStore.clearTouchLayout(filesDir, moduleName)
                 ModuleProfileStore.saveControlsPrefs(filesDir, moduleName, prefs)
+                GamepadBindings.save(filesDir, moduleName, gamepadBindings)
             },
             dismiss = WseDialogAction(stringResource(R.string.common_cancel)) { showResetDialog = false },
             onDismissRequest = { showResetDialog = false }
@@ -1138,10 +1111,17 @@ private fun ControlsPreviewCanvas(
     val wheelActiveCol = ControlsEditorCodec.parseHexColor(theme.wheelActive)
     val wheelRimCol = ControlsEditorCodec.parseHexColor(theme.wheelRim)
 
+    val cfg = LocalConfiguration.current
+    val previewAspect = remember(cfg.screenWidthDp, cfg.screenHeightDp) {
+        val landW = maxOf(cfg.screenWidthDp, cfg.screenHeightDp).coerceAtLeast(1).toFloat()
+        val landH = minOf(cfg.screenWidthDp, cfg.screenHeightDp).coerceAtLeast(1).toFloat()
+        (landW / landH).coerceIn(4f / 3f, 21f / 9f)
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 9f)
+            .aspectRatio(previewAspect)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF0E1117))
             .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
@@ -1150,6 +1130,7 @@ private fun ControlsPreviewCanvas(
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val shortPx = min(widthPx, heightPx)
+        val aspectScale = NativeKeyboardMapper.aspectButtonScale(widthPx, heightPx)
 
         // Subtle battlefield / map grid backdrop + Battle virtual stick preview + radial wheel preview
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1165,7 +1146,7 @@ private fun ControlsPreviewCanvas(
             if (scene == EditorScene.BATTLE) {
                 val sx = size.width * 0.135f
                 val sy = size.height * 0.72f
-                val sr = shortPx * 0.135f * prefs.buttonScale
+                val sr = shortPx * 0.135f * prefs.buttonScale * aspectScale
                 drawCircle(fillCol.copy(alpha = prefs.touchOpacity * 0.6f), sr, Offset(sx, sy))
                 drawCircle(rimCol.copy(alpha = prefs.touchOpacity), sr, Offset(sx, sy), style = Stroke(2f))
                 drawCircle(iconCol.copy(alpha = prefs.touchOpacity), sr * 0.35f, Offset(sx, sy))
@@ -1178,7 +1159,7 @@ private fun ControlsPreviewCanvas(
                     val activeIdx = wheelPreviewWedge.coerceIn(0, count - 1)
                     val wx = size.width * 0.50f
                     val wy = size.height * 0.45f
-                    val wr = shortPx * 0.24f
+                    val wr = shortPx * 0.24f * aspectScale
                     val rIn = wr * 0.35f
                     drawCircle(wheelFillCol.copy(alpha = 0.88f), wr, Offset(wx, wy))
                     drawArc(
@@ -1221,7 +1202,7 @@ private fun ControlsPreviewCanvas(
         val btnLabelHPx = with(density) { 12.dp.toPx() }
         for (btn in buttons) {
             val isSelected = btn.id == selectedButtonId
-            val rPx = (0.5f * shortPx * btn.sizeShort * prefs.buttonScale).coerceAtLeast(14f)
+            val rPx = (0.5f * shortPx * btn.sizeShort * prefs.buttonScale * aspectScale).coerceAtLeast(14f)
             val dDp = with(density) { (rPx * 2f).toDp() }
             val cxPx = (btn.nx * widthPx).coerceIn(rPx + canvasPadPx, (widthPx - rPx - canvasPadPx).coerceAtLeast(rPx + canvasPadPx))
             val cyPx = (btn.ny * heightPx).coerceIn(rPx + canvasPadPx, (heightPx - rPx - canvasPadPx).coerceAtLeast(rPx + canvasPadPx))

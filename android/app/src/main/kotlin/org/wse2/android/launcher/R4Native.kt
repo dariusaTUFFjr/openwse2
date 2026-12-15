@@ -111,6 +111,9 @@ object R4Native {
     external fun nativeTextInput(utf8: String)
 
     @JvmStatic
+    external fun nativeCharInput(codepoint: Int, dikCode: Int)
+
+    @JvmStatic
     external fun nativeMouseMove(x: Int, y: Int, relative: Boolean)
 
     @JvmStatic
