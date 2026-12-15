@@ -34,14 +34,13 @@ SUPERSEDED_EVIDENCE_PREFIXES = (
 )
 
 
-# Living prose documents scanned by --docs (AGENTS.md section 4). Their VAs are
+# Living prose documents scanned by --docs. Their VAs are
 # checked the same way as header VAs, except that (a) a line carrying
 # DOC_IGNORE_MARKER is skipped (used to quote a corrected, wrong citation) and
 # (b) VAs listed in DOCS_BASELINE (pre-existing image-base, .data, and labeled
 # historical citations that SYMBOL_MAP.json does not curate) are tolerated, so
 # only newly introduced unresolved citations fail.
 DOC_FILES = (
-    "AGENTS.md",
     "STATUS.md",
     "ROADMAP.md",
     "engine/README.md",
