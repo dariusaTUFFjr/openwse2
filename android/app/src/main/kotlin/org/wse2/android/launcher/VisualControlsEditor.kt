@@ -1068,8 +1068,8 @@ internal fun InteractiveGamepadDiagram(
     val aspect = 1.50f
     BoxWithConstraints(
         modifier = modifier
+            .widthIn(max = 520.dp)
             .fillMaxWidth()
-            .widthIn(max = 540.dp)
             .aspectRatio(aspect)
     ) {
         val density = LocalDensity.current
@@ -1380,19 +1380,20 @@ private fun GamepadFixedPill(
 ) {
     val colors = LocalWseColors.current
     PlaceDiagramControl(wPx, hPx, nx, ny, 0.118f, 0.100f) { _, hDp ->
-        val fontSp = (hDp.value * 0.42f).coerceIn(7.5f, 10f).sp
+        val fontSp = (hDp.value * 0.42f).coerceIn(7.5f, 10.5f).sp
+        val pillShape = RoundedCornerShape(50)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(pillShape)
                 .background(if (selected) colors.secondary else colors.surfaceContainerLow)
                 .border(
                     1.dp,
                     if (selected) colors.secondary else colors.secondary.copy(alpha = 0.55f),
-                    RoundedCornerShape(10.dp)
+                    pillShape
                 )
-                .wseFocusRing(RoundedCornerShape(10.dp))
+                .wseFocusRing(pillShape)
                 .clickable { onTap(fixed) }
         ) {
             Text(
