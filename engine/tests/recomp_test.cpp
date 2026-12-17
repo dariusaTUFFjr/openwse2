@@ -6611,6 +6611,25 @@ void test_d3d9_backend_and_preshader() {
                "d3d9 shader: a relative access names its CTAB array (the bones, c0..c95)");
         expect(rel_ok && rel.uses_rel_c && rel.max_c_reg == 104U,
                "d3d9 shader: a relative constant access is bounded by the CTAB's float registers (104, not 256)");
+
+        // Direct constant read AFTER a relative constant read must NOT poison max_c_reg_named to 256:
+        // mova a0.x, v0.x; mov r0, c0[a0.x]; add oPos, r0, c100.
+        std::vector<std::uint8_t> rel_post_bc;
+        put32(rel_post_bc, 0xFFFE0200U);
+        rel_post_bc.insert(rel_post_bc.end(), rel_ctab.begin(), rel_ctab.end());
+        put32(rel_post_bc, 0x0200001FU); put32(rel_post_bc, 0x80000000U); put32(rel_post_bc, 0x900F0000U);  // dcl_position v0
+        put32(rel_post_bc, 0x0200002EU); put32(rel_post_bc, 0xB0010000U); put32(rel_post_bc, 0x90000000U);  // mova a0.x, v0.x
+        put32(rel_post_bc, 0x03000001U); put32(rel_post_bc, 0x800F0000U); put32(rel_post_bc, 0xA0E42000U);  // mov r0, c0[a0.x]
+        put32(rel_post_bc, 0xB0000000U);
+        put32(rel_post_bc, 0x03000002U); put32(rel_post_bc, 0xC00F0000U); put32(rel_post_bc, 0x80E40000U);  // add oPos, r0, c100
+        put32(rel_post_bc, 0xA0E40064U);
+        put32(rel_post_bc, 0x0000FFFFU);
+        sh::Shader rel_post;
+        const bool rel_post_ok = sh::translate(std::span<const std::uint8_t>(rel_post_bc), rel_post);
+        expect(rel_post_ok && rel_post.uses_rel_c && rel_post.max_c_reg == 104U &&
+                   rel_post.glsl.find(", 0, 103)]") != std::string::npos &&
+                   rel_post.glsl.find(", 0, 255)]") == std::string::npos,
+               "d3d9 shader: direct constant read after relative read keeps CTAB bound (104, not 256)");
     }
 
     sh::Ctab parsed_ctab;

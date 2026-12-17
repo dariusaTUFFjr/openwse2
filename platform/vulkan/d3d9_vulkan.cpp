@@ -8896,7 +8896,12 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     std::uint32_t out_h = std::max<std::uint32_t>(1U, view.height >> first_mip);
     std::uint32_t out_levels = view.mip_count - first_mip;
 
-    const bool want_etc2 = !use_bc && !bc3_as_rgba8 && ((prefer_etc2 && etc2_supported) || simulate_etc2);
+    // BC3/DXT5nm normal maps pack (0, G, 0/255, A); ETC2's shared RGB luminance modifier leaks
+    // into R and trips shaders that test NormalTextureSampler(0.5, 0.5).r > 0.005 (e.g. Viking
+    // Conquest parallax_ground). Keep them in lossless RGBA8 and skip any stale ETC2 cache file.
+    const bool dxt5nm_as_rgba8 = !use_bc && !bc3_as_rgba8 && wse::asset::bc3_is_dxt5nm(view, first_mip);
+    const bool want_etc2 =
+        !use_bc && !bc3_as_rgba8 && !dxt5nm_as_rgba8 && ((prefer_etc2 && etc2_supported) || simulate_etc2);
     wse::asset::etc2::Image etc_img;
     bool from_cache = false;
     std::uint64_t transcode_ns = 0U, cache_written = 0U;

@@ -522,6 +522,47 @@ inline bool parse_dds(std::span<const std::byte> data,
     return true;
 }
 
+// Detects DXT5nm / BC3 normal maps that pack X in alpha and Y in green with R == 0 and a constant
+// B channel (0 or 255 in every BC3 RGB565 endpoint) and non-zero green somewhere in the texture.
+// Transcoding such textures to ETC2 leaks the shared RGB luminance modifier into R and B, which
+// breaks Warband shaders that probe `tex2D(NormalTextureSampler, (0.5, 0.5)).r > 0.005` to
+// distinguish RGB normal maps from DXT5nm (e.g. Viking Conquest's parallax_ground -> black grass).
+[[nodiscard]] inline bool bc3_is_dxt5nm(const DdsImageView& image, std::uint32_t first_mip = 0U) noexcept {
+    if (image.format != DdsFormat::BC3_UNORM || image.face_count == 0U || image.mip_count == 0U ||
+        first_mip >= image.mip_count) {
+        return false;
+    }
+    const std::size_t expected_slices =
+        static_cast<std::size_t>(image.face_count) * static_cast<std::size_t>(image.mip_count);
+    if (image.slices.size() < expected_slices) return false;
+
+    bool all_b_zero = true;
+    bool all_b_max = true;
+    bool any_green = false;
+    for (std::uint32_t face = 0; face < image.face_count; ++face) {
+        for (std::uint32_t mip = first_mip; mip < image.mip_count; ++mip) {
+            const DdsMipSlice& slice = image.slices[static_cast<std::size_t>(face) * image.mip_count + mip];
+            if (slice.width == 0U || slice.height == 0U || slice.data.data() == nullptr) return false;
+            const std::uint32_t blocks_x = (slice.width + 3U) / 4U;
+            const std::uint32_t blocks_y = (slice.height + 3U) / 4U;
+            const std::size_t num_blocks = static_cast<std::size_t>(blocks_x) * static_cast<std::size_t>(blocks_y);
+            if (slice.data.size() < num_blocks * 16U) return false;
+            const std::byte* src = slice.data.data();
+            for (std::size_t i = 0; i < num_blocks; ++i) {
+                const std::byte* blk = src + i * 16U;
+                const std::uint16_t c0 = dds_detail::read_u16_le(blk + 8);
+                const std::uint16_t c1 = dds_detail::read_u16_le(blk + 10);
+                if (((c0 | c1) & 0xF800U) != 0U) return false;  // non-zero R5
+                if (((c0 | c1) & 0x001FU) != 0U) all_b_zero = false;
+                if (((c0 & c1) & 0x001FU) != 0x001FU) all_b_max = false;
+                if (!all_b_zero && !all_b_max) return false;
+                if (((c0 | c1) & 0x07E0U) != 0U) any_green = true;
+            }
+        }
+    }
+    return any_green && (all_b_zero || all_b_max);
+}
+
 // `image` must come from parse_dds, and the buffer passed to parse_dds must outlive it:
 // the slices are non-owning views into that buffer. The slice table and each slice's
 // byte size are re-validated here so a hand-built or modified view cannot read out of

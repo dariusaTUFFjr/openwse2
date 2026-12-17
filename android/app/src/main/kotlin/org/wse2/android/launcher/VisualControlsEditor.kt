@@ -929,7 +929,7 @@ internal object PcKeyboardCatalog {
         // Row 0: Function bar (15u)
         listOf(
             VisualKeySpec(
-                id = "esc", label = "Esc", widthUnits = 1.25f,
+                id = "esc", label = "Esc", widthUnits = 1.38f,
                 keyCodes = setOf(AndroidKeyEvent.KEYCODE_ESCAPE),
                 bindings = mapOf(
                     KeyboardContext.BATTLE to "Pause / Game Menu",
@@ -938,26 +938,26 @@ internal object PcKeyboardCatalog {
                 ),
                 extraNote = "Shift + Esc opens Launcher Quick Options"
             ),
-            VisualKeySpec("f1", "F1", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F1), mapOf(KeyboardContext.ORDERS to "Movement orders (Hold / Follow / Charge)")),
-            VisualKeySpec("f2", "F2", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F2), mapOf(KeyboardContext.ORDERS to "Formation orders (Advance / Spread / Stand Closer)")),
-            VisualKeySpec("f3", "F3", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F3), mapOf(KeyboardContext.ORDERS to "Fire / Weapon orders (Hold Fire / Fire at Will)")),
-            VisualKeySpec("f4", "F4", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F4), mapOf(KeyboardContext.ORDERS to "Dismount / Mount order")),
-            VisualKeySpec("f5", "F5", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F5), mapOf(KeyboardContext.ORDERS to "Order slot 5 / AI Control (with Ctrl in cheats)")),
-            VisualKeySpec("f6", "F6", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F6), mapOf(KeyboardContext.ORDERS to "Order slot 6")),
-            VisualKeySpec("f7", "F7", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F7), mapOf(KeyboardContext.ORDERS to "Order slot 7")),
-            VisualKeySpec("f8", "F8", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F8), mapOf(KeyboardContext.ORDERS to "Order slot 8")),
-            VisualKeySpec("f9", "F9", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F9), mapOf(KeyboardContext.ORDERS to "Slow Motion (with Ctrl in cheat mode)")),
-            VisualKeySpec("f10", "F10", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F10)),
+            VisualKeySpec("f1", "F1", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F1), mapOf(KeyboardContext.ORDERS to "Movement orders (Hold / Follow / Charge)")),
+            VisualKeySpec("f2", "F2", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F2), mapOf(KeyboardContext.ORDERS to "Formation orders (Advance / Spread / Stand Closer)")),
+            VisualKeySpec("f3", "F3", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F3), mapOf(KeyboardContext.ORDERS to "Fire / Weapon orders (Hold Fire / Fire at Will)")),
+            VisualKeySpec("f4", "F4", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F4), mapOf(KeyboardContext.ORDERS to "Dismount / Mount order")),
+            VisualKeySpec("f5", "F5", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F5), mapOf(KeyboardContext.ORDERS to "Order slot 5 / AI Control (with Ctrl in cheats)")),
+            VisualKeySpec("f6", "F6", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F6), mapOf(KeyboardContext.ORDERS to "Order slot 6")),
+            VisualKeySpec("f7", "F7", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F7), mapOf(KeyboardContext.ORDERS to "Order slot 7")),
+            VisualKeySpec("f8", "F8", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F8), mapOf(KeyboardContext.ORDERS to "Order slot 8")),
+            VisualKeySpec("f9", "F9", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F9), mapOf(KeyboardContext.ORDERS to "Slow Motion (with Ctrl in cheat mode)")),
+            VisualKeySpec("f10", "F10", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F10)),
             VisualKeySpec(
-                "f11", "F11", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F11),
+                "f11", "F11", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F11),
                 bindings = mapOf(KeyboardContext.MENUS to "Launcher Quick Options"),
                 extraNote = "Ctrl + F11 passes directly to Warband (Edit Mode Stop Time)"
             ),
             VisualKeySpec(
-                "f12", "F12", 0.96f, setOf(AndroidKeyEvent.KEYCODE_F12),
+                "f12", "F12", 1.02f, setOf(AndroidKeyEvent.KEYCODE_F12),
                 bindings = mapOf(KeyboardContext.MAP to "Quick Save", KeyboardContext.MENUS to "Quick Save")
             ),
-            VisualKeySpec("del", "Del", 1.23f, setOf(AndroidKeyEvent.KEYCODE_FORWARD_DEL), mapOf(KeyboardContext.MENUS to "Delete character forward"))
+            VisualKeySpec("del", "Del", 1.38f, setOf(AndroidKeyEvent.KEYCODE_FORWARD_DEL), mapOf(KeyboardContext.MENUS to "Delete character forward"))
         ),
         // Row 1: Number row (15u)
         listOf(

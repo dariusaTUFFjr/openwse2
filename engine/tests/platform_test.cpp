@@ -53,6 +53,7 @@
 #include "wse/platform/saf_vfs.h"
 #include "wse/platform/sleep.h"
 #include "wse/platform/vfs.h"
+#include "wse/asset/etc2.h"
 #include "wse/asset/texture_cache.h"
 
 namespace {
@@ -4819,6 +4820,145 @@ void test_r5a_vulkan_d3d9_backend() {
                                        near(rgba[mid], 0, 3) && near(rgba[mid + 1], 128, 4) && near(rgba[mid + 2], 0, 3);
                     expect(vc_ok,
                            "Viking Conquest zero-safe shader math (system): flattened rsq(0)*0/nrm(0)/rcp(0) VS + log(0)/pow(0,2) gamma PS + .xyz texkill render clean green");
+                }
+
+                // Viking Conquest Issue #1 proof (DXT5nm normal map bypasses ETC2 to preserve R == 0):
+                // BC3/DXT5nm normal maps (like VC grassy_ground_bump.dds) store (0, G, 0, A). ETC2's
+                // shared RGB luminance modifier leaks into R (> 0.005) and trips VC parallax_ground's
+                // `if (tex2D(NormalTextureSampler, (0.5, 0.5)).r > 0.005)` branch -> black grass.
+                // Verify that under simulate_etc2=true (and even with a stale ETC2 cache file on disk),
+                // upload_texture_dds keeps DXT5nm in lossless RGBA8 so R stays 0 and the shader takes
+                // the DXT5nm branch (green output instead of black).
+                {
+                    std::vector<std::uint8_t> dxt5nm_dds(128U + 5U * 16U, 0U);
+                    auto put32 = [&](std::size_t off, std::uint32_t v) {
+                        dxt5nm_dds[off + 0U] = static_cast<std::uint8_t>(v & 0xFFU);
+                        dxt5nm_dds[off + 1U] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
+                        dxt5nm_dds[off + 2U] = static_cast<std::uint8_t>((v >> 16U) & 0xFFU);
+                        dxt5nm_dds[off + 3U] = static_cast<std::uint8_t>((v >> 24U) & 0xFFU);
+                    };
+                    dxt5nm_dds[0] = 'D'; dxt5nm_dds[1] = 'D'; dxt5nm_dds[2] = 'S'; dxt5nm_dds[3] = ' ';
+                    put32(4U, 124U);
+                    put32(8U, 0x000A1007U);
+                    put32(12U, 8U);
+                    put32(16U, 8U);
+                    put32(28U, 2U);           // 8x8 + 4x4 = 5 blocks
+                    put32(76U, 32U);
+                    put32(80U, 0x4U);
+                    put32(84U, 0x35545844U);  // 'DXT5'
+                    // High-contrast green (G565 = 53 vs 9, i.e. G = 214 vs 36) with exact R=0, B=0.
+                    // ETC2 transcoding turns R from 0 into ~8..40 (> 0.005); lossless RGBA8 keeps R == 0.
+                    for (std::size_t blk = 0; blk < 5U; ++blk) {
+                        const std::size_t o = 128U + blk * 16U;
+                        dxt5nm_dds[o + 0U] = 213U;
+                        dxt5nm_dds[o + 1U] = 46U;
+                        for (std::size_t k = 2U; k < 8U; ++k) dxt5nm_dds[o + k] = 0x55U;
+                        const std::uint16_t c0 = static_cast<std::uint16_t>(53U << 5);
+                        const std::uint16_t c1 = static_cast<std::uint16_t>(9U << 5);
+                        dxt5nm_dds[o + 8U] = static_cast<std::uint8_t>(c0 & 0xFFU);
+                        dxt5nm_dds[o + 9U] = static_cast<std::uint8_t>(c0 >> 8U);
+                        dxt5nm_dds[o + 10U] = static_cast<std::uint8_t>(c1 & 0xFFU);
+                        dxt5nm_dds[o + 11U] = static_cast<std::uint8_t>(c1 >> 8U);
+                        dxt5nm_dds[o + 12U] = 0xE4U;
+                        dxt5nm_dds[o + 13U] = 0xB1U;
+                        dxt5nm_dds[o + 14U] = 0x4EU;
+                        dxt5nm_dds[o + 15U] = 0x1BU;
+                    }
+
+                    std::error_code ec;
+                    const std::filesystem::path nm_cache =
+                        std::filesystem::temp_directory_path() / "wse_platform_test_dxt5nm_cache";
+                    std::filesystem::remove_all(nm_cache, ec);
+                    std::filesystem::create_directories(nm_cache, ec);
+                    // Pre-populate a stale ETC2 cache file (from pre-fix builds) to confirm it is ignored.
+                    {
+                        wse::asset::DdsImageView stale_view;
+                        const auto sp = std::span<const std::byte>(
+                            reinterpret_cast<const std::byte*>(dxt5nm_dds.data()), dxt5nm_dds.size());
+                        wse::asset::etc2::Image stale_etc;
+                        if (wse::asset::parse_dds(sp, stale_view) &&
+                            wse::asset::etc2::transcode_dds(stale_view, 0U, stale_etc, nullptr, 1U)) {
+                            const auto enc = wse::asset::encode(stale_etc);
+                            std::ofstream out(nm_cache / wse::asset::cache_key(dxt5nm_dds, 0U),
+                                              std::ios::binary | std::ios::trunc);
+                            out.write(reinterpret_cast<const char*>(enc.data()),
+                                      static_cast<std::streamsize>(enc.size()));
+                        }
+                    }
+
+                    VulkanD3d9Config etc_cfg{};
+                    etc_cfg.prefer_bc_compression = false;
+                    etc_cfg.prefer_etc2 = true;
+                    etc_cfg.simulate_etc2 = true;
+                    etc_cfg.texture_cache_dir = nm_cache.string();
+                    VulkanD3d9Backend bk_etc(loader, etc_cfg);
+                    std::string etc_err;
+                    const bool etc_init = bk_etc.init(64, 64, 22, 75, &etc_err);
+
+                    // ps_2_0 mimicking VC parallax_ground:
+                    //   r0 = tex2D(s0, (0.5, 0.5))
+                    //   oC0 = (0.005 - r0.r >= 0) ? (0, 1, 0, 1) : (0, 0, 0, 1)
+                    const std::uint32_t f_half = 0x3F000000U;
+                    const std::uint32_t f_thr = 0x3BA3D70AU;   // 0.005
+                    const std::uint32_t f_zero = 0x00000000U;
+                    const std::uint32_t f_one = 0x3F800000U;
+                    const std::vector<std::uint32_t> nm_ps = {
+                        0xFFFF0200U,
+                        0x0200001FU, 0x90000000U, 0xA00F0800U,                     // dcl_2d s0
+                        0x05000051U, 0xA00F0000U, f_half, f_half, f_thr, f_zero,   // def c0, 0.5, 0.5, 0.005, 0
+                        0x05000051U, 0xA00F0001U, f_zero, f_one, f_zero, f_one,    // def c1, 0, 1, 0, 1 (green)
+                        0x05000051U, 0xA00F0002U, f_zero, f_zero, f_zero, f_one,   // def c2, 0, 0, 0, 1 (black)
+                        0x03000042U, 0x800F0000U, 0xA0E40000U, 0xA0E40800U,        // texld r0, c0, s0
+                        0x03000003U, 0x800F0001U, 0xA0AA0000U, 0x80000000U,        // sub r1, c0.zzzz, r0.xxxx
+                        0x04000058U, 0x800F0800U, 0x80E40001U, 0xA0E40001U, 0xA0E40002U,  // cmp oC0, r1, c1, c2
+                        0x0000FFFFU,
+                    };
+                    std::vector<std::uint8_t> nm_ps_b(nm_ps.size() * 4U);
+                    std::memcpy(nm_ps_b.data(), nm_ps.data(), nm_ps_b.size());
+
+                    bool nm_ok = false;
+                    if (etc_init) {
+                        bk_etc.create_shader(1, false, vs_bytes);
+                        bk_etc.create_shader(2, true, nm_ps_b);
+                        bk_etc.create_vertex_decl(3, decl);
+                        bk_etc.create_buffer(4, false, static_cast<std::uint32_t>(sizeof(full_white)), false, 100);
+                        bk_etc.update_buffer(
+                            4, 0,
+                            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(full_white.data()),
+                                                          sizeof(full_white)),
+                            0U);
+                        bk_etc.create_buffer(5, true, static_cast<std::uint32_t>(sizeof(indices)), false, 101);
+                        bk_etc.update_buffer(
+                            5, 0,
+                            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(indices.data()),
+                                                          sizeof(indices)),
+                            0U);
+                        bk_etc.create_texture(6, 0, 8, 8, 1, 2, 0x35545844U, 0);
+                        bk_etc.upload_texture_dds(6, dxt5nm_dds);
+
+                        D3d9DrawState nm_st{};
+                        nm_st.vs = 1;
+                        nm_st.ps = 2;
+                        nm_st.decl = 3;
+                        nm_st.indices = 5;
+                        nm_st.streams[0] = {4, 0, sizeof(QuadVtx), 1};
+                        nm_st.rs[7] = 0;
+                        nm_st.rs[22] = 1;
+                        nm_st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                        nm_st.textures[0] = 6;
+                        bk_etc.clear(nm_st, 3, 0xFF102030U, 1.0F, 0, {});
+                        bk_etc.draw_indexed(nm_st, 4, 0, 0, 4, 0, 2);
+                        std::vector<std::uint8_t> nm_rgba;
+                        std::uint32_t nw = 0, nh = 0;
+                        const auto tt = bk_etc.texture_timings();
+                        nm_ok = bk_etc.present(&nm_rgba, &nw, &nh) && nw == 64U && nh == 64U &&
+                                tt.etc2_textures == 0U && tt.rgba8_fallbacks == 1U &&
+                                near(nm_rgba[mid], 0, 2) && near(nm_rgba[mid + 1], 255, 2) &&
+                                near(nm_rgba[mid + 2], 0, 2);
+                    }
+                    std::filesystem::remove_all(nm_cache, ec);
+                    expect(nm_ok,
+                           "Viking Conquest DXT5nm bypass (system): DXT5nm skips ETC2 & stale cache, preserves R==0, takes green DXT5nm branch");
                 }
             }
         }

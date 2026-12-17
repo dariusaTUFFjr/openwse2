@@ -322,8 +322,9 @@ private:
             }
             if (base + p.num < 256 && !defs_[base + p.num].empty()) return defs_[base + p.num];
             if (base + p.num < 256) {
-                s_.max_c_reg = std::max(s_.max_c_reg, std::min<std::uint32_t>(256U, base + p.num + 1U));
-                s_.max_c_reg_named = std::max(s_.max_c_reg_named, s_.max_c_reg);
+                const std::uint32_t reg_end = std::min<std::uint32_t>(256U, base + p.num + 1U);
+                s_.max_c_reg = std::max(s_.max_c_reg, reg_end);
+                s_.max_c_reg_named = std::max(s_.max_c_reg_named, reg_end);
             }
             return "u.c[" + std::to_string(base + p.num) + "]";
         }

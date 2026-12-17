@@ -885,6 +885,55 @@ void test_dds_formats_and_resolver() {
                "decode DXT5 6-alpha");
         expect(rgba[3] == 0 && rgba[7] == 255 && rgba[11] == 80, "DXT5 6-alpha interpolation");
     }
+    // 3b. bc3_is_dxt5nm detector (Issue #1: Mali ETC2 luminance leak on DXT5nm normal maps)
+    {
+        auto make_bc3_1blk = [](std::uint32_t fourcc, std::uint16_t c0, std::uint16_t c1) {
+            wse::io::BinaryWriter w;
+            write_dds_header(w, 4, 4, 0x1007U, 1, 0x4U, fourcc, 0, 0, 0, 0, 0);
+            if (fourcc == wse::asset::dds_detail::fourcc('D', 'X', 'T', '5')) {
+                w.write_byte(213);
+                w.write_byte(46);
+                for (int b = 0; b < 6; ++b) w.write_byte(static_cast<std::uint8_t>(0x55U));
+            }
+            push_u16_le(w, c0);
+            push_u16_le(w, c1);
+            push_u32_le(w, 0xE4E4E4E4U);
+            return w;
+        };
+        wse::asset::DdsImageView img;
+        // Standard Warband DXT5nm: (0, G, 0, A) with varying G
+        auto w_nm0 = make_bc3_1blk(wse::asset::dds_detail::fourcc('D', 'X', 'T', '5'),
+                                   static_cast<std::uint16_t>(53U << 5), static_cast<std::uint16_t>(9U << 5));
+        expect(wse::asset::parse_dds(w_nm0.bytes(), img) && wse::asset::bc3_is_dxt5nm(img, 0U),
+               "bc3_is_dxt5nm: detects (0, G, 0, A) DXT5nm normal map");
+        // Alternate DXT5nm convention: (0, G, 255, A)
+        auto w_nm1 = make_bc3_1blk(wse::asset::dds_detail::fourcc('D', 'X', 'T', '5'),
+                                   static_cast<std::uint16_t>((53U << 5) | 31U),
+                                   static_cast<std::uint16_t>((9U << 5) | 31U));
+        expect(wse::asset::parse_dds(w_nm1.bytes(), img) && wse::asset::bc3_is_dxt5nm(img, 0U),
+               "bc3_is_dxt5nm: detects (0, G, 255, A) DXT5nm normal map");
+        // Non-zero R -> regular BC3
+        auto w_rgb = make_bc3_1blk(wse::asset::dds_detail::fourcc('D', 'X', 'T', '5'),
+                                   static_cast<std::uint16_t>((1U << 11) | (32U << 5)),
+                                   static_cast<std::uint16_t>(16U << 5));
+        expect(wse::asset::parse_dds(w_rgb.bytes(), img) && !wse::asset::bc3_is_dxt5nm(img, 0U),
+               "bc3_is_dxt5nm: rejects BC3 with non-zero red");
+        // All-black RGB -> not DXT5nm
+        auto w_blk = make_bc3_1blk(wse::asset::dds_detail::fourcc('D', 'X', 'T', '5'), 0U, 0U);
+        expect(wse::asset::parse_dds(w_blk.bytes(), img) && !wse::asset::bc3_is_dxt5nm(img, 0U),
+               "bc3_is_dxt5nm: rejects all-black BC3");
+        // Varying blue (0 vs 31) -> not DXT5nm
+        auto w_varb = make_bc3_1blk(wse::asset::dds_detail::fourcc('D', 'X', 'T', '5'),
+                                    static_cast<std::uint16_t>(32U << 5),
+                                    static_cast<std::uint16_t>((16U << 5) | 31U));
+        expect(wse::asset::parse_dds(w_varb.bytes(), img) && !wse::asset::bc3_is_dxt5nm(img, 0U),
+               "bc3_is_dxt5nm: rejects BC3 with varying blue");
+        // DXT1 -> never BC3 DXT5nm
+        auto w_dxt1 = make_bc3_1blk(wse::asset::dds_detail::fourcc('D', 'X', 'T', '1'),
+                                    static_cast<std::uint16_t>(53U << 5), static_cast<std::uint16_t>(9U << 5));
+        expect(wse::asset::parse_dds(w_dxt1.bytes(), img) && !wse::asset::bc3_is_dxt5nm(img, 0U),
+               "bc3_is_dxt5nm: rejects DXT1");
+    }
 
     // 4. Uncompressed B8G8R8A8 + B8G8R8 + L8 + mip chain slicing + DX10
     {
