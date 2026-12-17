@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -239,7 +240,12 @@ inline void transform_rotation_to_parent(const CpuState* s, std::uint64_t r, std
 inline std::uint64_t get_skinning_transform(const CpuState* s, std::uint64_t bone, std::uint64_t entry_rsp,
                                             std::uint64_t zero) noexcept {
     using namespace transform_detail;
-    if (*reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100)) == 0) return bone + 0xC0;
+    if (*reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100)) == 0) {
+        // Pair with the release barrier before clearing the dirty byte below so ARM64 never
+        // observes the cleared flag ahead of the cached matrix + position at +0xC0..+0xFC.
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return bone + 0xC0;
+    }
     const std::uint64_t parent = entry_rsp - 0x88;
     const std::uint64_t result = entry_rsp - 0x48;
     static constexpr std::uint8_t kTranspose[9][2] = {{0x00, 0x00}, {0x04, 0x10}, {0x08, 0x20}, {0x14, 0x14}, {0x10, 0x04},
@@ -250,11 +256,12 @@ inline std::uint64_t get_skinning_transform(const CpuState* s, std::uint64_t bon
     transform_rotation_to_parent(s, result, bone + 0x80, parent, entry_rsp - 0xB0, zero);
     for (std::uint64_t i = 0; i < 0x30; i += 4) st32(bone + 0xC0 + i, ld32(result + i));
     const std::uint32_t p0 = ld32(bone + 0xB0);
-    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100)) = 0;
     st32(bone + 0xF0, p0);
     st32(bone + 0xF4, ld32(bone + 0xB4));
     st32(bone + 0xF8, ld32(bone + 0xB8));
     st32(bone + 0xFC, ld32(bone + 0xBC));
+    std::atomic_thread_fence(std::memory_order_release);
+    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100)) = 0;
     return bone + 0xC0;
 }
 

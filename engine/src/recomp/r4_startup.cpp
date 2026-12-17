@@ -389,10 +389,17 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     }
     for (const PdbPublic& p : publics) {
         if (p.section == 0 || p.section > m.img.sections.size()) continue;
+        // Functions whose cross-thread ordering relies on x86-64 TSO even without a direct LOCK/fence
+        // instruction (ConcRT work-stealing queues, Bullet MT ragdoll solvers, and skeleton/bone
+        // producers/consumers). Keeping only these strict avoids the cost of global strict_tso while
+        // preventing ARM64 relaxed-TSO battle skeleton spikes.
         static constexpr const char* kStrictSym[] = {
             "Mutex", "Lock", "Atomic", "SpinWait", "SpinOnce", "SpinLock", "_Spin", "Thread", "Pool", "Alloc",
             "malloc", "free", "Heap", "CriticalSection", "Condition", "Semaphore", "lua_", "luaL_", "luaJIT",
             "lj_", "tbb", "omp_", "__kmp",
+            "Concurrency@@", "btTaskScheduler", "btConstraintSolverPoolMt", "btSimulationIslandManagerMt",
+            "btSequentialImpulseConstraintSolverMt", "btCollisionDispatcherMt", "btDiscreteDynamicsWorldMt",
+            "rglSkeleton@@", "rglBone@@", "rglPhysicsManager@@", "setMesh@rglRenderMesh@@",
         };
         for (const char* k : kStrictSym) {
             if (p.name.find(k) != std::string::npos) {
