@@ -54,6 +54,8 @@ import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ComposeView
 import org.wse2.android.launcher.ControlsEditorScreen
+import org.wse2.android.launcher.ControlsInputTab
+import org.wse2.android.launcher.DetectedModCatalog
 import org.wse2.android.launcher.GamepadBindings
 import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
@@ -87,6 +89,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var quickOptionsOverlay: QuickOptionsOverlay? = null
     private var keyboardOverlay: InGameKeyboardOverlay? = null
     private var controlsEditorDialog: ComponentDialog? = null
+    private var modKeysBannerView: View? = null
+    private var modKeysBannerAutoHide: Runnable? = null
+    private var detectedModCatalog: DetectedModCatalog = DetectedModCatalog()
+    private var modKeysBannerShownThisSession = false
     // Bumped when a picked button image is saved, so the open editor reloads its icons.
     private val controlsIconRefresh = mutableIntStateOf(0)
     private var pendingIconButtonId: String? = null
@@ -608,6 +614,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         ) {
             padConnected = true
             pushGamepadState()
+            if (firstFrameShown.get()) {
+                maybeShowNewModKeysBanner()
+            }
         }
     }
     override fun onInputDeviceChanged(deviceId: Int) {}
@@ -1288,9 +1297,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     // Full-screen launcher Controls Editor over the paused game; on close the game takes the new
     // layout and settings at once.
-    private fun showControlsEditor() {
+    private fun showControlsEditor(initialTab: ControlsInputTab = ControlsInputTab.TOUCH) {
         runOnUiThread {
             if (isFinishing || isDestroyed || controlsEditorDialog != null) return@runOnUiThread
+            dismissModKeysBanner()
             releasePressedPhysicalKeys()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
                 surfaceView.releasePointerCapture()
@@ -1311,7 +1321,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                             moduleName = activeModule,
                             iconRefreshVersion = controlsIconRefresh.intValue,
                             onRequestPickExternalIcon = { buttonId -> openButtonIconPicker(buttonId) },
-                            onClose = { dialog.dismiss() }
+                            onClose = { dialog.dismiss() },
+                            initialTab = initialTab
                         )
                     }
                 }
@@ -1655,6 +1666,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     "soft_keyboard" -> showSoftKeyboardDialog()
                     "text_focus_on" -> onGameTextFocus(true)
                     "text_focus_off" -> onGameTextFocus(false)
+                    "mod_controls_detected" -> onModControlsDetected()
                     "first_frame" -> {
                         if (firstFrameShown.compareAndSet(false, true)) {
                             runOnUiThread {
@@ -1665,6 +1677,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                                     if (!showFpsOverlay) {
                                         hudPill.visibility = View.GONE
                                     }
+                                    telemetryHandler.postDelayed({ maybeShowNewModKeysBanner() }, 450L)
                                 }
                             }
                         }
@@ -1717,6 +1730,115 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 exitAndFinish()
             }
         }, "wse-r5a-vulkan", R4Native.GAME_STACK_BYTES).start()
+    }
+
+    private fun onModControlsDetected() {
+        if (R4Native.loadError != null) return
+        val raw = try {
+            R4Native.nativeGetDetectedModControlsJson()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (raw.isBlank()) return
+        DetectedModCatalog.saveRaw(filesDir, activeModule, raw)
+        val parsed = DetectedModCatalog.fromJsonString(raw)
+        runOnUiThread {
+            detectedModCatalog = parsed
+            if (firstFrameShown.get()) {
+                maybeShowNewModKeysBanner()
+            }
+        }
+    }
+
+    private fun dismissModKeysBanner() {
+        modKeysBannerAutoHide?.let { telemetryHandler.removeCallbacks(it) }
+        modKeysBannerAutoHide = null
+        modKeysBannerView?.let { v ->
+            rootContainer.removeView(v)
+        }
+        modKeysBannerView = null
+    }
+
+    private fun maybeShowNewModKeysBanner() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !firstFrameShown.get()) return@runOnUiThread
+            if (!padConnected || modKeysBannerShownThisSession) return@runOnUiThread
+            if (controlsEditorDialog != null || quickOptionsOverlay?.isShowing == true) return@runOnUiThread
+            if (detectedModCatalog.isEmpty) return@runOnUiThread
+            val bindings = GamepadBindings.load(filesDir, activeModule)
+            val missing = bindings.unconfiguredNewModKeys(detectedModCatalog)
+            if (missing.isEmpty()) return@runOnUiThread
+
+            modKeysBannerShownThisSession = true
+            dismissModKeysBanner()
+
+            val previewNames = if (missing.size <= 3) {
+                missing.joinToString(", ") { it.second }
+            } else {
+                missing.take(3).joinToString(", ") { it.second } + " +${missing.size - 3}"
+            }
+            val ui = InGameStyle(this)
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(ui.dp(14), ui.dp(10), ui.dp(10), ui.dp(10))
+                background = ui.rounded(ui.bgCard, 14, ui.gold, 1)
+                isClickable = true
+            }
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            textCol.addView(ui.label(getString(R.string.ingame_mod_keys_title), 12.5f, ui.goldText, ui.manropeBold))
+            textCol.addView(
+                ui.label(getString(R.string.ingame_mod_keys_body, previewNames), 11.5f, ui.textPrimary, ui.manrope)
+            )
+            card.addView(
+                textCol,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = ui.dp(10)
+                }
+            )
+            card.addView(
+                ui.pillButton(getString(R.string.ingame_mod_keys_setup), primary = true, sp = 11.5f, padH = 12, padV = 7) {
+                    dismissModKeysBanner()
+                    showControlsEditor(initialTab = ControlsInputTab.CONTROLLER)
+                }
+            )
+            card.addView(
+                ui.pillButton(getString(R.string.ingame_mod_keys_dismiss), sp = 11.5f, padH = 10, padV = 7) {
+                    dismissModKeysBanner()
+                    val latest = GamepadBindings.load(filesDir, activeModule)
+                    GamepadBindings.save(
+                        filesDir,
+                        activeModule,
+                        latest.acknowledgeModKeys(missing.map { it.first })
+                    )
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = ui.dp(6) }
+            )
+
+            val maxBannerW = (resources.displayMetrics.widthPixels - ui.dp(32))
+                .coerceAtMost(ui.dp(560))
+                .coerceAtLeast(ui.dp(280))
+            val lp = FrameLayout.LayoutParams(
+                maxBannerW,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = ui.dp(14)
+            }
+            card.alpha = 0f
+            rootContainer.addView(card, lp)
+            modKeysBannerView = card
+            card.animate().alpha(1f).setDuration(220L).start()
+
+            val hideRunnable = Runnable { dismissModKeysBanner() }
+            modKeysBannerAutoHide = hideRunnable
+            telemetryHandler.postDelayed(hideRunnable, 12_000L)
+        }
     }
 
     private fun exitAndFinish() {

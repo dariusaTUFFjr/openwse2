@@ -8355,6 +8355,53 @@ void test_r6_input_shims_and_adaptive_touch() {
             expect(tk[dik::kSpace] == 0x80U && tk[dik::kX] == 0x00U, "Gamepad: remapped B jumps");
             gp.buttons = 0U;
             uhub.update_gamepad(0U, gp);
+            // 2-button combos (e.g. UP+X for a mod hotkey & UP+B for crouch) suppress single-button
+            // actions sharing those buttons, even if the modifier is released before the second button.
+            const PadBindings cb = parse_pad_bindings(
+                "crouch=UP+B;custom=mod_spells:48:0:UP+X;custom=mod_brace:48:1:DOWN+Y");
+            expect(cb.button[static_cast<std::size_t>(PadAction::crouch)] == (pad_btn::kUp | pad_btn::kB) &&
+                       cb.custom_binds.size() == 2U &&
+                       cb.custom_binds[0].chord == (pad_btn::kUp | pad_btn::kX) &&
+                       cb.custom_binds[0].dik_code == dik::kB &&
+                       cb.custom_binds[1].need_ctrl,
+                   "Gamepad: parses 2-button combos and custom mod keybinds");
+            uhub.set_gamepad_bindings(cb);
+            gp.buttons = pad_btn::kUp | pad_btn::kX;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kB] == 0x80U && tk[dik::kE] == 0x00U && tk[dik::kF1] == 0x00U,
+                   "Gamepad: UP+X combo fires mod key B while suppressing single-button Kick (E) and F1");
+            // Release UP while X is still held: X must stay suppressed until X is also released!
+            gp.buttons = pad_btn::kX;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kB] == 0x00U && tk[dik::kE] == 0x00U,
+                   "Gamepad: releasing combo modifier early does not misfire single-button X");
+            // Release X, then press X alone: single-button Kick (E) works again.
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
+            gp.buttons = pad_btn::kX;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kE] == 0x80U && tk[dik::kB] == 0x00U,
+                   "Gamepad: single-button X fires normally after combo buttons are released");
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
+            // Built-in combo action (crouch = UP+B -> DIK_Z) and Ctrl+mod combo (DOWN+Y -> Ctrl+B).
+            gp.buttons = pad_btn::kUp | pad_btn::kB;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kZ] == 0x80U && tk[dik::kX] == 0x00U,
+                   "Gamepad: UP+B fires Crouch (Z) without firing Weapon Mode (X)");
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
+            gp.buttons = pad_btn::kDown | pad_btn::kY;
+            uhub.update_gamepad(0U, gp);
+            uhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+            expect(tk[dik::kB] == 0x80U && tk[dik::kLCtrl] == 0x80U && tk[dik::kF] == 0x00U,
+                   "Gamepad: DOWN+Y fires Ctrl+B mod combo without firing Use (F)");
+            gp.buttons = 0U;
+            uhub.update_gamepad(0U, gp);
             uhub.set_gamepad_bindings(default_pad_bindings());
             // World map: D-pad down opens the inventory (I).
             uhub.set_inferred_scene(TouchScene::campaign_map);
@@ -8533,6 +8580,21 @@ void test_r6_mod_controls_detector_and_icons() {
         vfs.write_text("Modules/Native/controls.dat", "Map=14\n");
         const DetectedModControls det = detect_mod_controls(vfs, "Modules/Native", "Native");
         expect(det.buttons.empty(), "R6 ModDetect M2: vanilla Native stays clean with zero mod false positives");
+    }
+
+    // 2c. Unrecognized mod checking a battle hotkey (V = 47) in mission_templates.txt is auto-detected
+    // and serialized to JSON cleanly for controller keybind setup.
+    {
+        MemoryVfs vfs;
+        vfs.write_text("Modules/Shinobi/module.ini", "can_crouch = 1\n");
+        vfs.write_text("Modules/Shinobi/mission_templates.txt", "mst_battle 71 1 47\n");
+        const DetectedModControls det = detect_mod_controls(vfs, "Modules/Shinobi", "Age of Shinobi");
+        const std::string det_json = detected_mod_controls_to_json(det);
+        expect(det.crouch_supported && det.buttons.size() == 1U &&
+                   det.buttons[0].id == "mod_key_v" && det.buttons[0].dik_code == 47U &&
+                   det_json.find("\"mod_key_v\"") != std::string::npos &&
+                   det_json.find("\"crouch\":true") != std::string::npos,
+               "R6 ModDetect: generic battle hotkey V and JSON export work for unrecognized mods");
     }
 
     {

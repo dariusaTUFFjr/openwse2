@@ -436,11 +436,20 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
 
     // Keys the module's code checks (operations 70/71 key_is_down / key_clicked). Mods read their
     // hotkeys here, not from controls.dat; scripts.txt and simple_triggers.txt hold the ones called
-    // from triggers.
+    // from triggers. Track `mission_only_keys` separately so generic fallback detection only picks
+    // up real battle/scene hotkeys from mission_templates.txt without menu/script false positives.
     std::array<bool, 256> mt_keys{};
-    for (std::string_view fname : {"mission_templates.txt", "simple_triggers.txt"}) {
+    std::array<bool, 256> mission_only_keys{};
+    {
         std::string txt;
-        if (vfs.read_text(join(fname), txt)) {
+        if (vfs.read_text(join("mission_templates.txt"), txt)) {
+            mod_detect_detail::scan_mission_template_keys(txt, mt_keys);
+            mission_only_keys = mt_keys;
+        }
+    }
+    {
+        std::string txt;
+        if (vfs.read_text(join("simple_triggers.txt"), txt)) {
             mod_detect_detail::scan_mission_template_keys(txt, mt_keys);
         }
     }
@@ -824,6 +833,78 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
         });
     }
 
+    // 17. Unclaimed extra battle hotkeys directly checked in `mission_templates.txt` by mods
+    // whose script names did not match a named rule above (never matches vanilla Native keys).
+    struct GenericModKey {
+        std::uint8_t dik;
+        const char* id;
+        const char* letter;
+    };
+    static constexpr GenericModKey kGenericModKeys[] = {
+        {mod_detect_detail::kDikB, "mod_key_b", "B"},
+        {mod_detect_detail::kDikH, "mod_key_h", "H"},
+        {mod_detect_detail::kDikJ, "mod_key_j", "J"},
+        {mod_detect_detail::kDikK, "mod_key_k", "K"},
+        {mod_detect_detail::kDikM, "mod_key_m", "M"},
+        {mod_detect_detail::kDikN, "mod_key_n", "N"},
+        {mod_detect_detail::kDikO, "mod_key_o", "O"},
+        {mod_detect_detail::kDikU, "mod_key_u", "U"},
+        {mod_detect_detail::kDikV, "mod_key_v", "V"},
+    };
+    for (const auto& gk : kGenericModKeys) {
+        if (mission_only_keys[gk.dik]) {
+            add_unique(DetectedModButton{
+                gk.id,
+                std::string("Mod key (") + gk.letter + ")",
+                TouchIconId::star,
+                gk.dik,
+                false,
+                false,
+                false,
+                std::string("Extra battle hotkey (") + gk.letter + ") detected in module",
+            });
+        }
+    }
+
+    return out;
+}
+
+// Serializes detected mod controls to compact JSON for Android controller keybind discovery.
+[[nodiscard]] inline std::string detected_mod_controls_to_json(const DetectedModControls& d) {
+    auto append_escaped = [](std::string& out, std::string_view s) {
+        out.push_back('"');
+        for (const char ch : s) {
+            if (ch == '"' || ch == '\\') out.push_back('\\');
+            else if (static_cast<unsigned char>(ch) < 0x20U) continue;
+            out.push_back(ch);
+        }
+        out.push_back('"');
+    };
+    std::string out = "{\"module\":";
+    append_escaped(out, d.module_name);
+    out += ",\"crouch\":";
+    out += d.crouch_supported ? "true" : "false";
+    out += ",\"items\":[";
+    for (std::size_t i = 0; i < d.buttons.size(); ++i) {
+        const auto& b = d.buttons[i];
+        if (i > 0U) out.push_back(',');
+        out += "{\"id\":";
+        append_escaped(out, b.id);
+        out += ",\"label\":";
+        append_escaped(out, b.label);
+        out += ",\"dik\":";
+        out += std::to_string(static_cast<unsigned>(b.dik_code));
+        out += ",\"ctrl\":";
+        out += b.need_ctrl ? "true" : "false";
+        out += ",\"shift\":";
+        out += b.need_shift ? "true" : "false";
+        out += ",\"toggle\":";
+        out += b.toggle_mode ? "true" : "false";
+        out += ",\"reason\":";
+        append_escaped(out, b.reason);
+        out.push_back('}');
+    }
+    out += "]}";
     return out;
 }
 

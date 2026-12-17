@@ -1258,6 +1258,9 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         report("mod-controls: " + detected_mods.summary_text() + "\n");
     }
     wse::recomp::shim::RecompInputHub::shared().apply_detected_mod_controls(detected_mods);
+    if (!detected_mods.buttons.empty() || detected_mods.crouch_supported) {
+        if (hud) hud->ui_action("mod_controls_detected");
+    }
 
     // Auto-enable the Cheats overlay menu in every scene when cheats are enabled in WSE2's
     // `rgl_config.ini` (`bCheatMode=true`) or legacy `rgl_config.txt` (`cheat_mode = 1`).
@@ -2609,6 +2612,11 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     JNIEnv* env, jclass, jstring jspec) {
     const std::string spec = jstring_to_utf8(env, jspec);
     wse::recomp::shim::RecompInputHub::shared().set_gamepad_bindings(wse::recomp::shim::parse_pad_bindings(spec));
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_wse2_android_launcher_R4Native_nativeGetDetectedModControlsJson(
+    JNIEnv* env, jclass) {
+    return utf8_to_jstring(env, wse::recomp::shim::RecompInputHub::shared().detected_mod_controls_json());
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeAppendReportLine(

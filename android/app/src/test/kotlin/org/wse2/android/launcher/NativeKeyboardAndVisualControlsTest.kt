@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertArrayEquals
@@ -152,9 +153,22 @@ class NativeKeyboardAndVisualControlsTest {
         composeRule.onNodeWithTag("pad_cap_RT").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Button: RT / R2").assertExists()
+        composeRule.onNodeWithText("Done").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        // Bind a 2-button combo (UP + X) to Crouch via the Combo (2) picker mode
+        composeRule.onNodeWithText("Crouch (Z)").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Combo (2)").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pad_cap_UP").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pad_cap_X").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("↑ + X").assertExists()
 
         // Switch to Keyboard & Mouse tab and tap the Space key on the full keyboard visual
-        composeRule.onNodeWithText("Keyboard & Mouse").performClick()
+        composeRule.onNodeWithText("Keyboard & Mouse").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("kbd_key_space").performClick()
         composeRule.waitForIdle()

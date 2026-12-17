@@ -213,6 +213,10 @@ object R4Native {
     @JvmStatic
     external fun nativeSetGamepadBindings(spec: String)
 
+    /** JSON summary of auto-detected mod keybinds for the running module. */
+    @JvmStatic
+    external fun nativeGetDetectedModControlsJson(): String
+
     /** Releases idle allocator pages back to Android under memory pressure (`mallopt(M_PURGE)`). */
     @JvmStatic
     external fun nativeTrimMemory()

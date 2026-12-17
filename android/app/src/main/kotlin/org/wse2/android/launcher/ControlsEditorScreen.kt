@@ -436,7 +436,8 @@ fun ControlsEditorScreen(
     moduleName: String,
     iconRefreshVersion: Int,
     onRequestPickExternalIcon: (buttonId: String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    initialTab: ControlsInputTab = ControlsInputTab.TOUCH
 ) {
     val context = LocalContext.current
     val filesDir = context.filesDir
@@ -448,6 +449,9 @@ fun ControlsEditorScreen(
     var gamepadBindings by remember(moduleName) {
         mutableStateOf(GamepadBindings.load(filesDir, moduleName))
     }
+    val detectedModCatalog = remember(moduleName) {
+        DetectedModCatalog.load(filesDir, moduleName)
+    }
     val initialLayoutJson = remember(moduleName) {
         ModuleProfileStore.loadTouchLayoutJson(filesDir, moduleName)
     }
@@ -456,7 +460,7 @@ fun ControlsEditorScreen(
     }
     var buttons by remember(moduleName) { mutableStateOf(initialParsed.first) }
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
-    var activeInputTab by rememberSaveable { mutableStateOf(ControlsInputTab.TOUCH) }
+    var activeInputTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
     var selectedScene by rememberSaveable { mutableStateOf(EditorScene.BATTLE) }
     var selectedButtonId by rememberSaveable { mutableStateOf<String?>(null) }
     var wheelPreviewMode by rememberSaveable { mutableStateOf(WheelPreviewMode.OFF) }
@@ -560,22 +564,55 @@ fun ControlsEditorScreen(
                 .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            WseScreenHeader(
-                title = stringResource(R.string.controls_editor_title),
-                trailing = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        WseTextButton(text = stringResource(R.string.common_cancel), onClick = onClose)
-                        WseTextButton(text = stringResource(R.string.common_reset), onClick = { showResetDialog = true })
-                        WsePrimaryButton(
-                            text = stringResource(R.string.common_save),
-                            onClick = {
-                                persistAll()
-                                onClose()
-                            }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val compactHeader = maxWidth < 500.dp
+                if (compactHeader) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.controls_editor_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WseTextButton(text = stringResource(R.string.common_cancel), onClick = onClose)
+                            WseTextButton(text = stringResource(R.string.common_reset), onClick = { showResetDialog = true })
+                            WsePrimaryButton(
+                                text = stringResource(R.string.common_save),
+                                onClick = {
+                                    persistAll()
+                                    onClose()
+                                }
+                            )
+                        }
                     }
+                } else {
+                    WseScreenHeader(
+                        title = stringResource(R.string.controls_editor_title),
+                        trailing = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                WseTextButton(text = stringResource(R.string.common_cancel), onClick = onClose)
+                                WseTextButton(text = stringResource(R.string.common_reset), onClick = { showResetDialog = true })
+                                WsePrimaryButton(
+                                    text = stringResource(R.string.common_save),
+                                    onClick = {
+                                        persistAll()
+                                        onClose()
+                                    }
+                                )
+                            }
+                        }
+                    )
                 }
-            )
+            }
 
             // Primary Input Mode Selector: Touch | Controller | Keyboard & Mouse
             val inputModeTabs = ControlsInputTab.entries.map { WseCategoryTab(stringResource(it.labelRes)) }
@@ -879,7 +916,8 @@ fun ControlsEditorScreen(
                         onBindingsChange = { gamepadBindings = it },
                         prefs = prefs,
                         onPrefsChange = { prefs = it },
-                        controllerConnected = connectedDevices.hasController
+                        controllerConnected = connectedDevices.hasController,
+                        detectedModCatalog = detectedModCatalog
                     )
                 }
 

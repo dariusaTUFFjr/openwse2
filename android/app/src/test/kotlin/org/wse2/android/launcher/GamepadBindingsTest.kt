@@ -31,6 +31,7 @@ class GamepadBindingsTest {
             listOf(
                 "attack", "block", "jump", "use", "kick", "weapon_mode", "next_weapon", "prev_weapon", "orders_wheel",
                 "zoom", "camera", "orders_move", "orders_formation", "orders_fire", "select_all", "leave",
+                "crouch", "drop_weapon", "battle_map", "orders_dismount",
                 "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_zoom_in", "map_zoom_out",
                 "map_character", "map_inventory", "map_party", "map_quests",
                 "menu_click", "menu_right_click", "menu_back", "menu_confirm", "menu_stack", "menu_ten"
@@ -66,5 +67,51 @@ class GamepadBindingsTest {
         val b = GamepadBindings.fromJson(json)
         assertEquals(PadButton.B, b.buttonFor(PadAction.JUMP))
         assertEquals(PadButton.RT, b.buttonFor(PadAction.ATTACK))
+    }
+
+    @Test
+    fun combosCanonicalizeAndCoexistWithSingleButtons() {
+        val c1 = PadChord.of(PadButton.X, PadButton.UP)
+        val c2 = PadChord.of(PadButton.UP, PadButton.X)
+        assertEquals(c1, c2)
+        assertEquals("UP+X", c1.id)
+        assertEquals(c1, PadChord.parse("X+UP"))
+
+        val spell = ModKeybindDef(id = "mod_spells", label = "Spells", dikCode = 0x30, reason = "Magic spells")
+        val b = GamepadBindings()
+            .assignChord(PadAction.CROUCH, PadChord.of(PadButton.DOWN, PadButton.B))
+            .assignModChord(spell, c1)
+
+        // Single-button UP (orders_move) and X (kick) stay intact alongside UP+X combo!
+        assertEquals(PadButton.UP, b.buttonFor(PadAction.ORDERS_MOVE))
+        assertEquals(PadButton.X, b.buttonFor(PadAction.KICK))
+        assertEquals(c1, b.chordForMod("mod_spells"))
+        assertEquals(PadChord.of(PadButton.DOWN, PadButton.B), b.chordFor(PadAction.CROUCH))
+        val spec = b.toNativeSpec()
+        assertTrue(spec.contains("crouch=DOWN+B;"))
+        assertTrue(spec.contains("custom=mod_spells:48:0:UP+X;"))
+
+        // Round-trip through JSON v2
+        val roundTripped = GamepadBindings.fromJson(b.toJson())
+        assertEquals(spec, roundTripped.toNativeSpec())
+    }
+
+    @Test
+    fun detectedModKeysStartUnboundAndFlaggedUntilBoundOrAcknowledged() {
+        val catalog = DetectedModCatalog.fromJsonString(
+            """{"module":"Phantasy","crouch":true,"items":[{"id":"mod_spells","label":"Spells","dik":48,"ctrl":false,"shift":false,"toggle":false,"reason":"Magic"}]}"""
+        )
+        assertTrue(catalog.crouchSupported)
+        assertEquals(1, catalog.items.size)
+
+        val fresh = GamepadBindings()
+        val missing = fresh.unconfiguredNewModKeys(catalog)
+        assertEquals(listOf("crouch" to "Crouch (Z)", "mod_spells" to "Spells (B)"), missing)
+
+        val boundSpells = fresh.assignModChord(catalog.items[0], PadChord.of(PadButton.UP, PadButton.X))
+        assertEquals(listOf("crouch" to "Crouch (Z)"), boundSpells.unconfiguredNewModKeys(catalog))
+
+        val ackAll = boundSpells.acknowledgeModKeys(listOf(GamepadBindings.CROUCH_MOD_KEY_ID))
+        assertTrue(ackAll.unconfiguredNewModKeys(catalog).isEmpty())
     }
 }

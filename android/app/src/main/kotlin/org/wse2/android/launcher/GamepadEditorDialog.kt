@@ -107,7 +107,8 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
                 bindings = bindings,
                 context = context,
                 glyphStyle = PadGlyphStyle.XBOX,
-                selectedButton = picking?.let { bindings.buttonFor(it) } ?: selectedButton,
+                selectedButtons = picking?.let { bindings.chordFor(it)?.buttons }
+                    ?: selectedButton?.let { setOf(it) }.orEmpty(),
                 selectedFixed = null,
                 isPicking = picking != null,
                 onTapButton = { btn ->
@@ -128,14 +129,14 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
                     title = label,
                     trailing = {
                         Text(
-                            text = bindings.buttonFor(action)?.label ?: stringResource(R.string.pad_button_none),
+                            text = bindings.chordFor(action)?.label ?: stringResource(R.string.pad_button_none),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.primary
                         )
                     },
                     onClick = {
                         picking = if (picking == action) null else action
-                        selectedButton = bindings.buttonFor(action)
+                        selectedButton = bindings.chordFor(action)?.first
                     },
                     showDivider = picking != action
                 )

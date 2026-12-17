@@ -25,14 +25,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +61,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +73,8 @@ import androidx.compose.ui.unit.sp
 import org.wse2.android.R
 import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.ui.LauncherFocusBridge
+import org.wse2.android.launcher.ui.WseContentDialog
+import org.wse2.android.launcher.ui.WseDialogAction
 import org.wse2.android.launcher.ui.WseListRow
 import org.wse2.android.launcher.ui.WseSecondaryButton
 import org.wse2.android.launcher.ui.WseSegmented
@@ -126,11 +134,16 @@ internal fun androidKeyCodeToPadButton(keyCode: Int): PadButton? = when (keyCode
 
 internal enum class FixedPadButton { SELECT, START }
 
+private sealed interface PadBindTarget {
+    data class BuiltIn(val action: PadAction) : PadBindTarget
+    data class ModKey(val def: ModKeybindDef) : PadBindTarget
+}
+
 /**
  * Full interactive Iron & Gold Controller editor tab embedded inside [ControlsEditorScreen].
  * Lets players tap any button directly on the sculpted controller visual OR pick from the action
- * list below, live-press a physical controller button to bind, toggle Xbox/PlayStation glyphs,
- * and tune stick speed, deadzone, swap, and inversion.
+ * & mod keybind lists below, bind single buttons or 2-button combos (e.g. D-pad ↑ + X) by touch
+ * or live physical gamepad press, toggle Xbox/PlayStation glyphs, and tune sticks & sensitivity.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -139,24 +152,36 @@ fun VisualGamepadPanel(
     onBindingsChange: (GamepadBindings) -> Unit,
     prefs: ModuleControlsPrefs,
     onPrefsChange: (ModuleControlsPrefs) -> Unit,
-    controllerConnected: Boolean
+    controllerConnected: Boolean,
+    detectedModCatalog: DetectedModCatalog = DetectedModCatalog()
 ) {
     val colors = LocalWseColors.current
     var padContext by rememberSaveable { mutableStateOf(PadContext.BATTLE) }
     var glyphStyle by rememberSaveable { mutableStateOf(PadGlyphStyle.XBOX) }
     var selectedButton by remember { mutableStateOf<PadButton?>(null) }
     var selectedFixed by remember { mutableStateOf<FixedPadButton?>(null) }
-    var pickingAction by remember { mutableStateOf<PadAction?>(null) }
-    var swallowKeyUpCode by remember { mutableStateOf<Int?>(null) }
+    var pickingTarget by remember { mutableStateOf<PadBindTarget?>(null) }
+    var comboPickMode by remember { mutableStateOf(false) }
+    var comboFirstButton by remember { mutableStateOf<PadButton?>(null) }
+    var showAddModKeyDialog by remember { mutableStateOf(false) }
+    // Live physical controller chord capture: holding button 1 + pressing button 2 binds a combo;
+    // pressing & releasing a single button binds that single button.
+    var heldCaptureButtons by remember { mutableStateOf<Set<PadButton>>(emptySet()) }
+    var heldCaptureCodes by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var swallowKeyUpCodes by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val captureFocus = remember { FocusRequester() }
 
-    DisposableEffect(pickingAction, swallowKeyUpCode) {
-        LauncherFocusBridge.capturingRawInput = (pickingAction != null || swallowKeyUpCode != null)
+    DisposableEffect(pickingTarget, swallowKeyUpCodes) {
+        LauncherFocusBridge.capturingRawInput = (pickingTarget != null || swallowKeyUpCodes.isNotEmpty())
         onDispose { LauncherFocusBridge.capturingRawInput = false }
     }
-    LaunchedEffect(pickingAction) {
-        if (pickingAction != null) {
+    LaunchedEffect(pickingTarget) {
+        if (pickingTarget != null) {
             runCatching { captureFocus.requestFocus() }
+        } else {
+            comboFirstButton = null
+            heldCaptureButtons = emptySet()
+            heldCaptureCodes = emptySet()
         }
     }
 
@@ -165,6 +190,79 @@ fun VisualGamepadPanel(
     }
     val contextName = stringResource(padContext.titleRes)
 
+    // Merge auto-detected mod keybinds (preserving order) with any player-added custom keybinds.
+    val mergedModRows = remember(detectedModCatalog, bindings.customBinds) {
+        val out = ArrayList<Pair<ModKeybindDef, Boolean>>() // def to isDetected
+        val seen = HashSet<String>()
+        for (item in detectedModCatalog.items) {
+            if (seen.add(item.id)) {
+                out.add(item to true)
+            }
+        }
+        for (cb in bindings.customBinds) {
+            if (seen.add(cb.def.id)) {
+                out.add(cb.def to !cb.def.userAdded)
+            }
+        }
+        out
+    }
+    val newUnconfiguredKeys = remember(bindings, detectedModCatalog) {
+        bindings.unconfiguredNewModKeys(detectedModCatalog)
+    }
+    val newUnconfiguredIds = remember(newUnconfiguredKeys) {
+        newUnconfiguredKeys.map { it.first }.toSet()
+    }
+
+    fun applyChordToTarget(target: PadBindTarget, chord: PadChord?) {
+        val updated = when (target) {
+            is PadBindTarget.BuiltIn -> bindings.assignChord(target.action, chord)
+            is PadBindTarget.ModKey -> bindings.assignModChord(target.def, chord)
+        }
+        onBindingsChange(updated)
+        selectedButton = chord?.first
+        pickingTarget = null
+        comboFirstButton = null
+        heldCaptureButtons = emptySet()
+        heldCaptureCodes = emptySet()
+    }
+
+    fun startPicking(target: PadBindTarget, preferCombo: Boolean = false) {
+        selectedFixed = null
+        if (pickingTarget == target) {
+            pickingTarget = null
+            comboFirstButton = null
+        } else {
+            pickingTarget = target
+            comboPickMode = preferCombo
+            comboFirstButton = null
+            selectedButton = when (target) {
+                is PadBindTarget.BuiltIn -> bindings.chordFor(target.action)?.first
+                is PadBindTarget.ModKey -> bindings.chordForMod(target.def.id)?.first
+            }
+        }
+    }
+
+    val pickingLabel = when (val t = pickingTarget) {
+        is PadBindTarget.BuiltIn -> stringResource(t.action.labelRes)
+        is PadBindTarget.ModKey -> t.def.displayTitle
+        null -> ""
+    }
+
+    val highlightedButtons: Set<PadButton> = remember(
+        pickingTarget, comboFirstButton, heldCaptureButtons, selectedButton, bindings
+    ) {
+        when {
+            heldCaptureButtons.isNotEmpty() -> heldCaptureButtons
+            comboFirstButton != null -> setOf(comboFirstButton!!)
+            pickingTarget != null -> when (val t = pickingTarget!!) {
+                is PadBindTarget.BuiltIn -> bindings.chordFor(t.action)?.buttons.orEmpty()
+                is PadBindTarget.ModKey -> bindings.chordForMod(t.def.id)?.buttons.orEmpty()
+            }
+            selectedButton != null -> setOf(selectedButton!!)
+            else -> emptySet()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,58 +270,93 @@ fun VisualGamepadPanel(
             .focusable()
             .onPreviewKeyEvent { e ->
                 val code = e.nativeKeyEvent.keyCode
-                if (e.type == KeyEventType.KeyUp && swallowKeyUpCode == code) {
-                    swallowKeyUpCode = null
-                    return@onPreviewKeyEvent true
-                }
-                val target = pickingAction ?: return@onPreviewKeyEvent false
-                if (e.type == KeyEventType.KeyDown) {
-                    val pressed = androidKeyCodeToPadButton(code)
-                    if (pressed != null) {
-                        swallowKeyUpCode = code
-                        onBindingsChange(bindings.assign(target, pressed))
-                        selectedButton = pressed
-                        pickingAction = null
+                if (e.type == KeyEventType.KeyUp) {
+                    if (code in swallowKeyUpCodes) {
+                        swallowKeyUpCodes = swallowKeyUpCodes - code
                         return@onPreviewKeyEvent true
                     }
+                    val target = pickingTarget ?: return@onPreviewKeyEvent false
+                    val btn = androidKeyCodeToPadButton(code) ?: return@onPreviewKeyEvent false
+                    if (btn in heldCaptureButtons) {
+                        heldCaptureButtons = heldCaptureButtons - btn
+                        heldCaptureCodes = heldCaptureCodes - code
+                        applyChordToTarget(target, PadChord(btn))
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                val target = pickingTarget ?: return@onPreviewKeyEvent false
+                val btn = androidKeyCodeToPadButton(code) ?: return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyDown) {
+                    if (e.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    val nextHeld = heldCaptureButtons + btn
+                    val nextCodes = heldCaptureCodes + code
+                    if (nextHeld.size >= 2) {
+                        swallowKeyUpCodes = swallowKeyUpCodes + nextCodes
+                        val list = nextHeld.toList()
+                        applyChordToTarget(target, PadChord.of(list[0], list[1]))
+                    } else {
+                        heldCaptureButtons = nextHeld
+                        heldCaptureCodes = nextCodes
+                    }
+                    return@onPreviewKeyEvent true
                 }
                 false
             },
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Status & glyph style header row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            WseStatusDot(
-                text = if (controllerConnected) {
-                    stringResource(R.string.controls_hw_controller_connected)
-                } else {
-                    stringResource(R.string.controls_hw_none_connected)
-                },
-                tone = if (controllerConnected) WseStatusTone.Ready else WseStatusTone.Neutral,
-                modifier = Modifier.weight(1f)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                PadGlyphStyle.entries.forEach { style ->
-                    val active = glyphStyle == style
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) colors.primaryContainer else colors.surfaceContainer)
-                            .border(1.dp, if (active) colors.primary else colors.hairline, RoundedCornerShape(8.dp))
-                            .wseFocusRing(RoundedCornerShape(8.dp))
-                            .clickable { glyphStyle = style }
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = stringResource(style.labelRes),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
-                        )
+        // Status & glyph style header (stacks cleanly in portrait so status text never clips)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val compactStatus = maxWidth < 460.dp
+            val statusText = if (controllerConnected) {
+                stringResource(R.string.controls_hw_controller_connected)
+            } else {
+                stringResource(R.string.controls_hw_none_connected)
+            }
+            val statusTone = if (controllerConnected) WseStatusTone.Ready else WseStatusTone.Neutral
+            val glyphPills: @Composable () -> Unit = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PadGlyphStyle.entries.forEach { style ->
+                        val active = glyphStyle == style
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) colors.primaryContainer else colors.surfaceContainer)
+                                .border(1.dp, if (active) colors.primary else colors.hairline, RoundedCornerShape(8.dp))
+                                .wseFocusRing(RoundedCornerShape(8.dp))
+                                .clickable { glyphStyle = style }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = stringResource(style.labelRes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
+                            )
+                        }
                     }
+                }
+            }
+            if (compactStatus) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WseStatusDot(text = statusText, tone = statusTone)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        glyphPills()
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WseStatusDot(text = statusText, tone = statusTone, modifier = Modifier.weight(1f))
+                    glyphPills()
                 }
             }
         }
@@ -233,41 +366,83 @@ fun VisualGamepadPanel(
             selectedIndex = padContext.ordinal,
             onSelected = {
                 padContext = PadContext.entries[it]
-                pickingAction = null
+                pickingTarget = null
             }
         )
 
-        // Picking mode callout banner (forged gold highlight)
-        if (pickingAction != null) {
-            val act = pickingAction!!
-            Row(
+        // Picking mode callout banner (forged gold highlight) with Single / Combo (2) mode toggle
+        if (pickingTarget != null) {
+            val target = pickingTarget!!
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.primaryContainer)
                     .border(1.dp, colors.primary, RoundedCornerShape(12.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.pad_visual_pick_banner, stringResource(act.labelRes)),
+                    text = when {
+                        comboPickMode && comboFirstButton != null ->
+                            stringResource(R.string.pad_visual_pick_combo_second, comboFirstButton!!.glyph(glyphStyle))
+                        comboPickMode ->
+                            stringResource(R.string.pad_visual_pick_combo_first, pickingLabel)
+                        else ->
+                            stringResource(R.string.pad_visual_pick_banner, pickingLabel)
+                    },
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.onPrimaryContainer,
-                    modifier = Modifier.weight(1f)
+                    color = colors.onPrimaryContainer
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                WseTextButton(
-                    text = stringResource(R.string.pad_button_none),
-                    onClick = {
-                        onBindingsChange(bindings.assign(act, null))
-                        pickingAction = null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            false to R.string.pad_visual_mode_single,
+                            true to R.string.pad_visual_mode_combo
+                        ).forEach { (isCombo, resId) ->
+                            val active = comboPickMode == isCombo
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) colors.primary else colors.surfaceContainer)
+                                    .border(
+                                        1.dp,
+                                        if (active) colors.primaryGradientTop else colors.outline,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        comboPickMode = isCombo
+                                        comboFirstButton = null
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(resId),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) colors.onPrimary else colors.onSurface
+                                )
+                            }
+                        }
                     }
-                )
-                WseTextButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = { pickingAction = null }
-                )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        WseTextButton(
+                            text = stringResource(R.string.pad_button_none),
+                            onClick = { applyChordToTarget(target, null) }
+                        )
+                        WseTextButton(
+                            text = stringResource(R.string.common_cancel),
+                            onClick = {
+                                pickingTarget = null
+                                comboFirstButton = null
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -276,7 +451,7 @@ fun VisualGamepadPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .padding(horizontal = 8.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -284,22 +459,31 @@ fun VisualGamepadPanel(
                     bindings = bindings,
                     context = padContext,
                     glyphStyle = glyphStyle,
-                    selectedButton = pickingAction?.let { bindings.buttonFor(it) } ?: selectedButton,
+                    selectedButtons = highlightedButtons,
                     selectedFixed = selectedFixed,
-                    isPicking = pickingAction != null,
+                    isPicking = pickingTarget != null,
                     onTapButton = { btn ->
                         selectedFixed = null
-                        val pick = pickingAction
-                        if (pick != null) {
-                            onBindingsChange(bindings.assign(pick, btn))
-                            selectedButton = btn
-                            pickingAction = null
+                        val target = pickingTarget
+                        if (target != null) {
+                            if (comboPickMode) {
+                                val first = comboFirstButton
+                                if (first == null) {
+                                    comboFirstButton = btn
+                                } else if (first == btn) {
+                                    comboFirstButton = null
+                                } else {
+                                    applyChordToTarget(target, PadChord.of(first, btn))
+                                }
+                            } else {
+                                applyChordToTarget(target, PadChord(btn))
+                            }
                         } else {
                             selectedButton = if (selectedButton == btn) null else btn
                         }
                     },
                     onTapFixed = { fixed ->
-                        pickingAction = null
+                        pickingTarget = null
                         selectedButton = null
                         selectedFixed = if (selectedFixed == fixed) null else fixed
                     }
@@ -345,9 +529,28 @@ fun VisualGamepadPanel(
                     WseTextButton(text = stringResource(R.string.common_done), onClick = { selectedFixed = null })
                 }
             }
-        } else if (selectedButton != null && pickingAction == null) {
+        } else if (selectedButton != null && pickingTarget == null) {
             val btn = selectedButton!!
             val boundAction = contextActions.firstOrNull { bindings.buttonFor(it) == btn }
+            val comboActionLabels = contextActions
+                .mapNotNull { act ->
+                    val ch = bindings.chordFor(act)
+                    if (ch != null && ch.isCombo && btn in ch.buttons) {
+                        "${ch.glyph(glyphStyle)} → ${stringResource(act.labelRes)}"
+                    } else null
+                }
+            val comboModLabels = if (padContext == PadContext.BATTLE) {
+                bindings.customBinds.mapNotNull { cb ->
+                    val ch = cb.chord
+                    if (ch != null && btn in ch.buttons) {
+                        "${ch.glyph(glyphStyle)} → ${cb.def.displayTitle}"
+                    } else null
+                }
+            } else {
+                emptyList()
+            }
+            val allCombosForBtn = comboActionLabels + comboModLabels
+
             LauncherGroupedCard {
                 Column(
                     modifier = Modifier
@@ -375,6 +578,16 @@ fun VisualGamepadPanel(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
+                            if (allCombosForBtn.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.pad_visual_combo_used_in,
+                                        allCombosForBtn.joinToString(" · ")
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary
+                                )
+                            }
                         }
                         if (boundAction != null) {
                             WseTextButton(
@@ -426,55 +639,121 @@ fun VisualGamepadPanel(
         LauncherSectionHeader(title = stringResource(R.string.pad_visual_section_actions))
         LauncherGroupedCard {
             contextActions.forEachIndexed { idx, action ->
-                val bound = bindings.buttonFor(action)
-                val isPickingThis = pickingAction == action
-                val isHighlighted = isPickingThis || (bound != null && bound == selectedButton)
+                val bound = bindings.chordFor(action)
+                val target = PadBindTarget.BuiltIn(action)
+                val isPickingThis = pickingTarget == target
+                val isHighlighted = isPickingThis || (bound != null && selectedButton != null && selectedButton in bound.buttons)
+                val isNewCrouch = action == PadAction.CROUCH && GamepadBindings.CROUCH_MOD_KEY_ID in newUnconfiguredIds
                 WseListRow(
                     title = stringResource(action.labelRes),
                     trailing = {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    when {
-                                        isPickingThis -> colors.primary
-                                        bound != null -> colors.primaryContainer
-                                        else -> colors.surfaceContainer
-                                    }
-                                )
-                                .border(
-                                    1.dp,
-                                    when {
-                                        isHighlighted -> colors.primary
-                                        bound != null -> colors.primary.copy(alpha = 0.45f)
-                                        else -> colors.hairline
-                                    },
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
+                            if (isNewCrouch) {
+                                NewKeybindBadge()
+                            }
+                            PadChordPill(
                                 text = bound?.glyph(glyphStyle) ?: stringResource(R.string.pad_button_none),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = when {
-                                    isPickingThis -> colors.onPrimary
-                                    bound != null -> colors.onPrimaryContainer
-                                    else -> colors.onSurfaceVariant
-                                }
+                                isPicking = isPickingThis,
+                                isBound = bound != null,
+                                isHighlighted = isHighlighted
                             )
                         }
                     },
-                    onClick = {
-                        selectedFixed = null
-                        if (isPickingThis) {
-                            pickingAction = null
-                        } else {
-                            pickingAction = action
-                            selectedButton = bound
-                        }
-                    },
+                    onClick = { startPicking(target, preferCombo = false) },
                     showDivider = idx < contextActions.lastIndex
                 )
+            }
+        }
+
+        // Mod & Extra Keybinds section (Battle): auto-detected mod keys (unbound at first) + custom PC keys
+        if (padContext == PadContext.BATTLE) {
+            LauncherSectionHeader(title = stringResource(R.string.pad_visual_section_mod_keys))
+            if (newUnconfiguredKeys.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.primaryContainer.copy(alpha = 0.7f))
+                        .border(1.dp, colors.primary.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.pad_visual_mod_new_banner, newUnconfiguredKeys.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onPrimaryContainer
+                    )
+                }
+            }
+            LauncherGroupedCard {
+                if (mergedModRows.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.pad_visual_mod_empty_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    )
+                } else {
+                    mergedModRows.forEachIndexed { idx, (def, _) ->
+                        val bound = bindings.chordForMod(def.id)
+                        val target = PadBindTarget.ModKey(def)
+                        val isPickingThis = pickingTarget == target
+                        val isHighlighted = isPickingThis || (bound != null && selectedButton != null && selectedButton in bound.buttons)
+                        val isNew = bound == null && def.id in newUnconfiguredIds
+                        WseListRow(
+                            title = def.displayTitle,
+                            supporting = def.reason.takeIf { it.isNotBlank() },
+                            trailing = {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isNew) {
+                                        NewKeybindBadge()
+                                    }
+                                    PadChordPill(
+                                        text = bound?.glyph(glyphStyle) ?: stringResource(R.string.pad_visual_mod_not_set),
+                                        isPicking = isPickingThis,
+                                        isBound = bound != null,
+                                        isHighlighted = isHighlighted,
+                                        emphasizeUnset = isNew
+                                    )
+                                    if (def.userAdded) {
+                                        Text(
+                                            text = "✕",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    if (pickingTarget == target) pickingTarget = null
+                                                    onBindingsChange(bindings.removeCustomBind(def.id))
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = { startPicking(target, preferCombo = true) },
+                            showDivider = idx < mergedModRows.lastIndex
+                        )
+                    }
+                }
+                LauncherSectionDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WseSecondaryButton(
+                        text = stringResource(R.string.pad_visual_mod_add_button),
+                        onClick = { showAddModKeyDialog = true }
+                    )
+                }
             }
         }
 
@@ -538,9 +817,193 @@ fun VisualGamepadPanel(
                         onBindingsChange(GamepadBindings())
                         selectedButton = null
                         selectedFixed = null
-                        pickingAction = null
+                        pickingTarget = null
                     }
                 )
+            }
+        }
+    }
+
+    if (showAddModKeyDialog) {
+        AddModKeybindDialog(
+            onAdd = { def ->
+                showAddModKeyDialog = false
+                onBindingsChange(bindings.assignModChord(def, null))
+                startPicking(PadBindTarget.ModKey(def), preferCombo = true)
+            },
+            onDismiss = { showAddModKeyDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun NewKeybindBadge() {
+    val colors = LocalWseColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.primary)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.pad_visual_mod_new_badge),
+            fontSize = 9.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = colors.onPrimary
+        )
+    }
+}
+
+@Composable
+private fun PadChordPill(
+    text: String,
+    isPicking: Boolean,
+    isBound: Boolean,
+    isHighlighted: Boolean,
+    emphasizeUnset: Boolean = false
+) {
+    val colors = LocalWseColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isPicking -> colors.primary
+                    isBound -> colors.primaryContainer
+                    else -> colors.surfaceContainer
+                }
+            )
+            .border(
+                1.dp,
+                when {
+                    isHighlighted -> colors.primary
+                    isBound -> colors.primary.copy(alpha = 0.45f)
+                    emphasizeUnset -> colors.primary.copy(alpha = 0.65f)
+                    else -> colors.hairline
+                },
+                RoundedCornerShape(8.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = when {
+                isPicking -> colors.onPrimary
+                isBound -> colors.onPrimaryContainer
+                emphasizeUnset -> colors.primary
+                else -> colors.onSurfaceVariant
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddModKeybindDialog(
+    onAdd: (ModKeybindDef) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalWseColors.current
+    var name by remember { mutableStateOf("") }
+    var selectedDik by remember { mutableIntStateOf(ModKeybindCatalog.COMMON_MOD_KEYS.first().first) }
+    var needCtrl by remember { mutableStateOf(false) }
+    var needShift by remember { mutableStateOf(false) }
+    var needAlt by remember { mutableStateOf(false) }
+
+    WseContentDialog(
+        title = stringResource(R.string.pad_visual_mod_add_title),
+        confirm = WseDialogAction(stringResource(R.string.common_done)) {
+            val keyName = ModKeybindCatalog.dikKeyName(selectedDik)
+            val label = name.trim().ifEmpty { "Mod key ($keyName)" }
+            val modMask = (if (needCtrl) 1 else 0) or (if (needShift) 2 else 0) or (if (needAlt) 4 else 0)
+            val id = "user_dik_${selectedDik}_${modMask}_${System.currentTimeMillis() % 100000}"
+            onAdd(
+                ModKeybindDef(
+                    id = id,
+                    label = label,
+                    dikCode = selectedDik,
+                    needCtrl = needCtrl,
+                    needShift = needShift,
+                    needAlt = needAlt,
+                    toggleMode = false,
+                    reason = "Custom mod keybind",
+                    userAdded = true
+                )
+            )
+        },
+        dismiss = WseDialogAction(stringResource(R.string.common_cancel), onDismiss)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.length <= 28) name = it },
+                label = { Text(stringResource(R.string.pad_visual_mod_add_name_label)) },
+                placeholder = { Text(stringResource(R.string.pad_visual_mod_add_name_hint)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = stringResource(R.string.pad_visual_mod_add_pick_key),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ModKeybindCatalog.COMMON_MOD_KEYS.forEach { (dik, label) ->
+                    val sel = selectedDik == dik
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) colors.primaryContainer else colors.surfaceContainer)
+                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                            .clickable { selectedDik = dik }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) colors.onPrimaryContainer else colors.onSurface
+                        )
+                    }
+                }
+            }
+            Text(
+                text = stringResource(R.string.pad_visual_mod_add_modifiers),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple("Ctrl", needCtrl) { v: Boolean -> needCtrl = v },
+                    Triple("Shift", needShift) { v: Boolean -> needShift = v },
+                    Triple("Alt", needAlt) { v: Boolean -> needAlt = v }
+                ).forEach { (lbl, checked, set) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (checked) colors.primaryContainer else colors.surfaceContainer)
+                            .border(1.dp, if (checked) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                            .clickable { set(!checked) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = lbl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (checked) colors.onPrimaryContainer else colors.onSurface
+                        )
+                    }
+                }
             }
         }
     }
@@ -549,13 +1012,15 @@ fun VisualGamepadPanel(
 /**
  * Sculpted dark-iron & forged-gold interactive gamepad diagram. Reusable in both
  * [VisualGamepadPanel] and [GamepadEditorDialog].
+ * Geometrically balanced so thumbsticks, D-pad, face diamond, and Menu/Pause pills stay crisp
+ * with zero overlap or clipped text in both narrow phone portrait and wide tablet landscape.
  */
 @Composable
 internal fun InteractiveGamepadDiagram(
     bindings: GamepadBindings,
     context: PadContext,
     glyphStyle: PadGlyphStyle,
-    selectedButton: PadButton?,
+    selectedButtons: Set<PadButton>,
     selectedFixed: FixedPadButton?,
     isPicking: Boolean,
     onTapButton: (PadButton) -> Unit,
@@ -564,10 +1029,30 @@ internal fun InteractiveGamepadDiagram(
 ) {
     val colors = LocalWseColors.current
     val boundButtons = remember(bindings, context) {
+        val set = HashSet<PadButton>()
         PadAction.entries
             .filter { it.context == context }
-            .mapNotNull { bindings.buttonFor(it) }
-            .toSet()
+            .forEach { act -> bindings.chordFor(act)?.buttons?.let { set.addAll(it) } }
+        if (context == PadContext.BATTLE) {
+            bindings.customBinds.forEach { cb -> cb.chord?.buttons?.let { set.addAll(it) } }
+        }
+        set
+    }
+    val comboButtons = remember(bindings, context) {
+        val set = HashSet<PadButton>()
+        PadAction.entries
+            .filter { it.context == context }
+            .forEach { act ->
+                val ch = bindings.chordFor(act)
+                if (ch != null && ch.isCombo) set.addAll(ch.buttons)
+            }
+        if (context == PadContext.BATTLE) {
+            bindings.customBinds.forEach { cb ->
+                val ch = cb.chord
+                if (ch != null && ch.isCombo) set.addAll(ch.buttons)
+            }
+        }
+        set
     }
     val leftStickRole = when (context) {
         PadContext.BATTLE -> if (bindings.swapSticks) R.string.pad_visual_stick_look else R.string.pad_visual_stick_move
@@ -580,11 +1065,12 @@ internal fun InteractiveGamepadDiagram(
         PadContext.MENUS -> if (bindings.swapSticks) R.string.pad_visual_stick_cursor else R.string.pad_visual_stick_scroll
     }
 
+    val aspect = 1.50f
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
-            .aspectRatio(1.62f)
+            .widthIn(max = 540.dp)
+            .aspectRatio(aspect)
     ) {
         val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -596,37 +1082,37 @@ internal fun InteractiveGamepadDiagram(
             val h = size.height
 
             // Subtle ambient gold forge glow behind controller when picking or selected
-            if (isPicking || selectedButton != null) {
+            if (isPicking || selectedButtons.isNotEmpty()) {
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             colors.accent.copy(alpha = if (isPicking) 0.16f else 0.10f),
                             Color.Transparent
                         ),
-                        center = Offset(w * 0.5f, h * 0.52f),
-                        radius = w * 0.44f
+                        center = Offset(w * 0.5f, h * 0.54f),
+                        radius = w * 0.48f
                     ),
-                    topLeft = Offset(w * 0.06f, h * 0.10f),
-                    size = Size(w * 0.88f, h * 0.84f)
+                    topLeft = Offset(w * 0.02f, h * 0.10f),
+                    size = Size(w * 0.96f, h * 0.86f)
                 )
             }
 
-            // Sculpted ergonomic controller body path (symmetric swept grips)
+            // Wide ergonomic controller body path (uses full card width cleanly in portrait)
             val body = Path().apply {
-                moveTo(w * 0.25f, h * 0.25f)
-                // Top bridge across shoulder & center
-                cubicTo(w * 0.34f, h * 0.21f, w * 0.66f, h * 0.21f, w * 0.75f, h * 0.25f)
+                moveTo(w * 0.22f, h * 0.24f)
+                // Top bridge across shoulders & center
+                cubicTo(w * 0.34f, h * 0.20f, w * 0.66f, h * 0.20f, w * 0.78f, h * 0.24f)
                 // Right shoulder curve down into right grip
-                cubicTo(w * 0.86f, h * 0.29f, w * 0.93f, h * 0.48f, w * 0.91f, h * 0.72f)
-                cubicTo(w * 0.90f, h * 0.87f, w * 0.82f, h * 0.94f, w * 0.74f, h * 0.90f)
+                cubicTo(w * 0.91f, h * 0.28f, w * 0.97f, h * 0.48f, w * 0.95f, h * 0.75f)
+                cubicTo(w * 0.93f, h * 0.91f, w * 0.85f, h * 0.97f, w * 0.76f, h * 0.93f)
                 // Right inner grip curve up to center belly
-                cubicTo(w * 0.67f, h * 0.86f, w * 0.64f, h * 0.74f, w * 0.58f, h * 0.72f)
-                lineTo(w * 0.42f, h * 0.72f)
+                cubicTo(w * 0.69f, h * 0.89f, w * 0.65f, h * 0.80f, w * 0.57f, h * 0.78f)
+                lineTo(w * 0.43f, h * 0.78f)
                 // Left inner grip curve down to left grip tip
-                cubicTo(w * 0.36f, h * 0.74f, w * 0.33f, h * 0.86f, w * 0.26f, h * 0.90f)
-                cubicTo(w * 0.18f, h * 0.94f, w * 0.10f, h * 0.87f, w * 0.09f, h * 0.72f)
+                cubicTo(w * 0.35f, h * 0.80f, w * 0.31f, h * 0.89f, w * 0.24f, h * 0.93f)
+                cubicTo(w * 0.15f, h * 0.97f, w * 0.07f, h * 0.91f, w * 0.05f, h * 0.75f)
                 // Left outer shoulder curve back up
-                cubicTo(w * 0.07f, h * 0.48f, w * 0.14f, h * 0.29f, w * 0.25f, h * 0.25f)
+                cubicTo(w * 0.03f, h * 0.48f, w * 0.09f, h * 0.28f, w * 0.22f, h * 0.24f)
                 close()
             }
 
@@ -646,17 +1132,17 @@ internal fun InteractiveGamepadDiagram(
                         colors.surfaceContainerLow
                     ),
                     startY = h * 0.20f,
-                    endY = h * 0.94f
+                    endY = h * 0.96f
                 )
             )
             // Subtle inner grip contour accents
             val leftGripSeam = Path().apply {
-                moveTo(w * 0.21f, h * 0.57f)
-                cubicTo(w * 0.17f, h * 0.67f, w * 0.17f, h * 0.79f, w * 0.22f, h * 0.88f)
+                moveTo(w * 0.17f, h * 0.60f)
+                cubicTo(w * 0.13f, h * 0.71f, w * 0.13f, h * 0.82f, w * 0.19f, h * 0.91f)
             }
             val rightGripSeam = Path().apply {
-                moveTo(w * 0.79f, h * 0.57f)
-                cubicTo(w * 0.83f, h * 0.67f, w * 0.83f, h * 0.79f, w * 0.78f, h * 0.88f)
+                moveTo(w * 0.83f, h * 0.60f)
+                cubicTo(w * 0.87f, h * 0.71f, w * 0.87f, h * 0.82f, w * 0.81f, h * 0.91f)
             }
             drawPath(leftGripSeam, color = colors.hairline.copy(alpha = 0.7f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
             drawPath(rightGripSeam, color = colors.hairline.copy(alpha = 0.7f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
@@ -669,52 +1155,53 @@ internal fun InteractiveGamepadDiagram(
             )
 
             // Recessed central emblem ring (WSE iron-and-gold crest dot)
-            val emblemCenter = Offset(w * 0.50f, h * 0.355f)
-            val emblemR = h * 0.040f
+            val emblemCenter = Offset(w * 0.50f, h * 0.34f)
+            val emblemR = w * 0.022f
             drawCircle(colors.surfaceContainerLow, emblemR, emblemCenter)
             drawCircle(colors.primary.copy(alpha = 0.45f), emblemR, emblemCenter, style = Stroke(1.6f))
             drawCircle(colors.primary.copy(alpha = 0.85f), emblemR * 0.38f, emblemCenter)
 
-            // Recessed D-pad housing disc
-            val dpadCenter = Offset(w * 0.365f, h * 0.59f)
-            val dpadWellR = h * 0.135f
+            // Recessed D-pad housing disc (well clear of L3)
+            val dpadCenter = Offset(w * 0.345f, h * 0.665f)
+            val dpadWellR = w * 0.088f
             drawCircle(colors.surfaceContainerLow.copy(alpha = 0.85f), dpadWellR, dpadCenter)
             drawCircle(colors.hairline, dpadWellR, dpadCenter, style = Stroke(1.2f))
 
-            // Recessed thumbstick wells (L3 upper-left, R3 lower-right — classic ergonomic layout)
-            val lStickCenter = Offset(w * 0.245f, h * 0.44f)
-            val rStickCenter = Offset(w * 0.635f, h * 0.59f)
-            val stickWellR = h * 0.125f
+            // Recessed thumbstick wells (L3 upper-left, R3 lower-right — wide separation from D-pad & face buttons)
+            val lStickCenter = Offset(w * 0.195f, h * 0.445f)
+            val rStickCenter = Offset(w * 0.655f, h * 0.665f)
+            val stickWellR = w * 0.072f
             for (sc in listOf(lStickCenter, rStickCenter)) {
                 drawCircle(colors.surfaceContainerLow, stickWellR, sc)
                 drawCircle(colors.outline.copy(alpha = 0.65f), stickWellR, sc, style = Stroke(1.5f))
             }
 
-            // Recessed face-button cluster backdrop
-            val faceCenter = Offset(w * 0.755f, h * 0.44f)
-            val faceWellR = h * 0.155f
+            // Recessed face-button cluster backdrop (well clear of R3)
+            val faceCenter = Offset(w * 0.805f, h * 0.445f)
+            val faceWellR = w * 0.106f
             drawCircle(colors.surfaceContainerLow.copy(alpha = 0.55f), faceWellR, faceCenter)
             drawCircle(colors.hairline.copy(alpha = 0.7f), faceWellR, faceCenter, style = Stroke(1.1f))
         }
 
         // Top Triggers (LT / RT) and Shoulder Bumpers (LB / RB)
-        GamepadCapButton(PadButton.LT, wPx, hPx, nx = 0.21f, ny = 0.068f, wFrac = 0.145f, hFrac = 0.10f, glyphStyle, selectedButton == PadButton.LT, PadButton.LT in boundButtons, isPicking, onTapButton, isCircle = false)
-        GamepadCapButton(PadButton.RT, wPx, hPx, nx = 0.79f, ny = 0.068f, wFrac = 0.145f, hFrac = 0.10f, glyphStyle, selectedButton == PadButton.RT, PadButton.RT in boundButtons, isPicking, onTapButton, isCircle = false)
-        GamepadCapButton(PadButton.LB, wPx, hPx, nx = 0.24f, ny = 0.178f, wFrac = 0.165f, hFrac = 0.095f, glyphStyle, selectedButton == PadButton.LB, PadButton.LB in boundButtons, isPicking, onTapButton, isCircle = false)
-        GamepadCapButton(PadButton.RB, wPx, hPx, nx = 0.76f, ny = 0.178f, wFrac = 0.165f, hFrac = 0.095f, glyphStyle, selectedButton == PadButton.RB, PadButton.RB in boundButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.LT, wPx, hPx, nx = 0.195f, ny = 0.068f, wFrac = 0.165f, hFrac = 0.105f, glyphStyle, PadButton.LT in selectedButtons, PadButton.LT in boundButtons, PadButton.LT in comboButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.RT, wPx, hPx, nx = 0.805f, ny = 0.068f, wFrac = 0.165f, hFrac = 0.105f, glyphStyle, PadButton.RT in selectedButtons, PadButton.RT in boundButtons, PadButton.RT in comboButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.LB, wPx, hPx, nx = 0.220f, ny = 0.184f, wFrac = 0.185f, hFrac = 0.100f, glyphStyle, PadButton.LB in selectedButtons, PadButton.LB in boundButtons, PadButton.LB in comboButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.RB, wPx, hPx, nx = 0.780f, ny = 0.184f, wFrac = 0.185f, hFrac = 0.100f, glyphStyle, PadButton.RB in selectedButtons, PadButton.RB in boundButtons, PadButton.RB in comboButtons, isPicking, onTapButton, isCircle = false)
 
-        // Analog Thumbsticks (L3 / R3) with live role sub-label (Move/Look or Cursor/Scroll)
+        // Analog Thumbsticks (L3 / R3) — true circles (`hFrac = wFrac * aspect`)
         GamepadCapButton(
             PadButton.L3,
             wPx,
             hPx,
-            nx = 0.245f,
-            ny = 0.44f,
-            wFrac = 0.132f,
-            hFrac = 0.214f,
+            nx = 0.195f,
+            ny = 0.445f,
+            wFrac = 0.122f,
+            hFrac = 0.122f * aspect,
             glyphStyle = glyphStyle,
-            selected = selectedButton == PadButton.L3,
+            selected = PadButton.L3 in selectedButtons,
             bound = PadButton.L3 in boundButtons,
+            hasCombo = PadButton.L3 in comboButtons,
             isPicking = isPicking,
             onTap = onTapButton,
             isCircle = true,
@@ -724,34 +1211,35 @@ internal fun InteractiveGamepadDiagram(
             PadButton.R3,
             wPx,
             hPx,
-            nx = 0.635f,
-            ny = 0.59f,
-            wFrac = 0.132f,
-            hFrac = 0.214f,
+            nx = 0.655f,
+            ny = 0.665f,
+            wFrac = 0.122f,
+            hFrac = 0.122f * aspect,
             glyphStyle = glyphStyle,
-            selected = selectedButton == PadButton.R3,
+            selected = PadButton.R3 in selectedButtons,
             bound = PadButton.R3 in boundButtons,
+            hasCombo = PadButton.R3 in comboButtons,
             isPicking = isPicking,
             onTap = onTapButton,
             isCircle = true,
             subLabel = stringResource(rightStickRole)
         )
 
-        // 4-way D-pad (UP / DOWN / LEFT / RIGHT)
-        GamepadCapButton(PadButton.UP, wPx, hPx, nx = 0.365f, ny = 0.505f, wFrac = 0.066f, hFrac = 0.092f, glyphStyle, selectedButton == PadButton.UP, PadButton.UP in boundButtons, isPicking, onTapButton, isCircle = false)
-        GamepadCapButton(PadButton.DOWN, wPx, hPx, nx = 0.365f, ny = 0.675f, wFrac = 0.066f, hFrac = 0.092f, glyphStyle, selectedButton == PadButton.DOWN, PadButton.DOWN in boundButtons, isPicking, onTapButton, isCircle = false)
-        GamepadCapButton(PadButton.LEFT, wPx, hPx, nx = 0.310f, ny = 0.590f, wFrac = 0.066f, hFrac = 0.092f, glyphStyle, selectedButton == PadButton.LEFT, PadButton.LEFT in boundButtons, isPicking, onTapButton, isCircle = false)
-        GamepadCapButton(PadButton.RIGHT, wPx, hPx, nx = 0.420f, ny = 0.590f, wFrac = 0.066f, hFrac = 0.092f, glyphStyle, selectedButton == PadButton.RIGHT, PadButton.RIGHT in boundButtons, isPicking, onTapButton, isCircle = false)
+        // 4-way D-pad (UP / DOWN / LEFT / RIGHT), centered at (0.345, 0.665)
+        GamepadCapButton(PadButton.UP, wPx, hPx, nx = 0.345f, ny = 0.581f, wFrac = 0.054f, hFrac = 0.054f * aspect, glyphStyle, PadButton.UP in selectedButtons, PadButton.UP in boundButtons, PadButton.UP in comboButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.DOWN, wPx, hPx, nx = 0.345f, ny = 0.749f, wFrac = 0.054f, hFrac = 0.054f * aspect, glyphStyle, PadButton.DOWN in selectedButtons, PadButton.DOWN in boundButtons, PadButton.DOWN in comboButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.LEFT, wPx, hPx, nx = 0.289f, ny = 0.665f, wFrac = 0.054f, hFrac = 0.054f * aspect, glyphStyle, PadButton.LEFT in selectedButtons, PadButton.LEFT in boundButtons, PadButton.LEFT in comboButtons, isPicking, onTapButton, isCircle = false)
+        GamepadCapButton(PadButton.RIGHT, wPx, hPx, nx = 0.401f, ny = 0.665f, wFrac = 0.054f, hFrac = 0.054f * aspect, glyphStyle, PadButton.RIGHT in selectedButtons, PadButton.RIGHT in boundButtons, PadButton.RIGHT in comboButtons, isPicking, onTapButton, isCircle = false)
 
-        // 4 Face Buttons (Y / B / A / X diamond)
-        GamepadCapButton(PadButton.Y, wPx, hPx, nx = 0.755f, ny = 0.335f, wFrac = 0.078f, hFrac = 0.126f, glyphStyle, selectedButton == PadButton.Y, PadButton.Y in boundButtons, isPicking, onTapButton, isCircle = true)
-        GamepadCapButton(PadButton.B, wPx, hPx, nx = 0.822f, ny = 0.440f, wFrac = 0.078f, hFrac = 0.126f, glyphStyle, selectedButton == PadButton.B, PadButton.B in boundButtons, isPicking, onTapButton, isCircle = true)
-        GamepadCapButton(PadButton.A, wPx, hPx, nx = 0.755f, ny = 0.545f, wFrac = 0.078f, hFrac = 0.126f, glyphStyle, selectedButton == PadButton.A, PadButton.A in boundButtons, isPicking, onTapButton, isCircle = true)
-        GamepadCapButton(PadButton.X, wPx, hPx, nx = 0.688f, ny = 0.440f, wFrac = 0.078f, hFrac = 0.126f, glyphStyle, selectedButton == PadButton.X, PadButton.X in boundButtons, isPicking, onTapButton, isCircle = true)
+        // 4 Face Buttons (Y / B / A / X diamond), centered at (0.805, 0.445)
+        GamepadCapButton(PadButton.Y, wPx, hPx, nx = 0.805f, ny = 0.346f, wFrac = 0.072f, hFrac = 0.072f * aspect, glyphStyle, PadButton.Y in selectedButtons, PadButton.Y in boundButtons, PadButton.Y in comboButtons, isPicking, onTapButton, isCircle = true)
+        GamepadCapButton(PadButton.B, wPx, hPx, nx = 0.871f, ny = 0.445f, wFrac = 0.072f, hFrac = 0.072f * aspect, glyphStyle, PadButton.B in selectedButtons, PadButton.B in boundButtons, PadButton.B in comboButtons, isPicking, onTapButton, isCircle = true)
+        GamepadCapButton(PadButton.A, wPx, hPx, nx = 0.805f, ny = 0.544f, wFrac = 0.072f, hFrac = 0.072f * aspect, glyphStyle, PadButton.A in selectedButtons, PadButton.A in boundButtons, PadButton.A in comboButtons, isPicking, onTapButton, isCircle = true)
+        GamepadCapButton(PadButton.X, wPx, hPx, nx = 0.739f, ny = 0.445f, wFrac = 0.072f, hFrac = 0.072f * aspect, glyphStyle, PadButton.X in selectedButtons, PadButton.X in boundButtons, PadButton.X in comboButtons, isPicking, onTapButton, isCircle = true)
 
-        // Center Fixed System Buttons (Select / Start), aligned with central emblem well above D-pad & R3
-        GamepadFixedPill(FixedPadButton.SELECT, "Menu", wPx, hPx, nx = 0.402f, ny = 0.355f, selectedFixed == FixedPadButton.SELECT, onTapFixed)
-        GamepadFixedPill(FixedPadButton.START, "Pause", wPx, hPx, nx = 0.598f, ny = 0.355f, selectedFixed == FixedPadButton.START, onTapFixed)
+        // Center Fixed System Buttons (Menu / Pause) — generous pill height so labels never clip in portrait
+        GamepadFixedPill(FixedPadButton.SELECT, "Menu", wPx, hPx, nx = 0.388f, ny = 0.340f, selectedFixed == FixedPadButton.SELECT, onTapFixed)
+        GamepadFixedPill(FixedPadButton.START, "Pause", wPx, hPx, nx = 0.612f, ny = 0.340f, selectedFixed == FixedPadButton.START, onTapFixed)
     }
 }
 
@@ -797,13 +1285,14 @@ private fun GamepadCapButton(
     glyphStyle: PadGlyphStyle,
     selected: Boolean,
     bound: Boolean,
+    hasCombo: Boolean,
     isPicking: Boolean,
     onTap: (PadButton) -> Unit,
     isCircle: Boolean = true,
     subLabel: String? = null
 ) {
     val colors = LocalWseColors.current
-    val shape = if (isCircle) CircleShape else RoundedCornerShape(9.dp)
+    val shape = if (isCircle) CircleShape else RoundedCornerShape(7.dp)
     val bgColor = when {
         selected -> colors.primary
         bound -> colors.primaryContainer
@@ -820,9 +1309,12 @@ private fun GamepadCapButton(
         bound -> colors.onPrimaryContainer
         else -> colors.onSurfaceVariant
     }
+    val glyphText = btn.glyph(glyphStyle)
     PlaceDiagramControl(wPx, hPx, nx, ny, wFrac, hFrac) { wDp, hDp ->
         val minSide = minOf(wDp, hDp)
-        val fontSp = (minSide.value * 0.34f).coerceIn(8.5f, 13f).sp
+        val scale = if (glyphText.length >= 4) 0.25f else if (glyphText.length >= 3) 0.29f else 0.36f
+        val fontSp = (minSide.value * scale).coerceIn(7.5f, 13f).sp
+        val noPadStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -836,25 +1328,40 @@ private fun GamepadCapButton(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = btn.glyph(glyphStyle),
+                    text = glyphText,
+                    style = noPadStyle,
                     fontSize = fontSp,
                     lineHeight = fontSp,
                     fontWeight = FontWeight.Bold,
                     color = textColor,
                     maxLines = 1,
+                    softWrap = false,
                     textAlign = TextAlign.Center
                 )
                 if (subLabel != null) {
+                    val subSp = (minSide.value * 0.20f).coerceIn(6.5f, 8.5f).sp
                     Text(
                         text = subLabel,
-                        fontSize = (minSide.value * 0.21f).coerceIn(6.5f, 8.5f).sp,
-                        lineHeight = 8.5.sp,
+                        style = noPadStyle,
+                        fontSize = subSp,
+                        lineHeight = subSp,
                         fontWeight = FontWeight.Medium,
                         color = if (selected) colors.onPrimary.copy(alpha = 0.85f) else colors.onSurfaceVariant,
                         maxLines = 1,
+                        softWrap = false,
                         textAlign = TextAlign.Center
                     )
                 }
+            }
+            if (hasCombo && !selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 2.dp, end = 2.dp)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                )
             }
         }
     }
@@ -872,7 +1379,8 @@ private fun GamepadFixedPill(
     onTap: (FixedPadButton) -> Unit
 ) {
     val colors = LocalWseColors.current
-    PlaceDiagramControl(wPx, hPx, nx, ny, 0.084f, 0.068f) { _, hDp ->
+    PlaceDiagramControl(wPx, hPx, nx, ny, 0.118f, 0.100f) { _, hDp ->
+        val fontSp = (hDp.value * 0.42f).coerceIn(7.5f, 10f).sp
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -889,10 +1397,14 @@ private fun GamepadFixedPill(
         ) {
             Text(
                 text = label,
-                fontSize = (hDp.value * 0.42f).coerceIn(7f, 9.5f).sp,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                fontSize = fontSp,
+                lineHeight = fontSp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (selected) colors.onSecondary else colors.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -1261,7 +1773,7 @@ fun VisualKeyboardPanel(
                                         val desc = m.bindings[kbdContext]
                                         if (desc != null) {
                                             val sel = selectedMouseId == m.id
-                                            Row(
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(8.dp))
@@ -1275,9 +1787,8 @@ fun VisualKeyboardPanel(
                                                         selectedKeyId = null
                                                         selectedMouseId = m.id
                                                     }
-                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
                                                 Text(
                                                     text = stringResource(m.nameRes),
@@ -1289,7 +1800,7 @@ fun VisualKeyboardPanel(
                                                     text = desc,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = colors.onSurfaceVariant,
-                                                    maxLines = 1,
+                                                    maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }

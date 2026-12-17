@@ -356,6 +356,7 @@ inline constexpr std::uint16_t kDpad = kUp | kDown | kLeft | kRight;
 enum class PadAction : std::uint8_t {
     attack, block, jump, use, kick, weapon_mode, next_weapon, prev_weapon, orders_wheel, zoom, camera,
     orders_move, orders_formation, orders_fire, select_all, leave,
+    crouch, drop_weapon, battle_map, orders_dismount,
     map_select, map_back, map_wait, map_fast_wait, map_center, map_zoom_in, map_zoom_out,
     map_character, map_inventory, map_party, map_quests,
     menu_click, menu_right_click, menu_back, menu_confirm, menu_stack, menu_ten,
@@ -363,8 +364,19 @@ enum class PadAction : std::uint8_t {
 };
 inline constexpr std::size_t kPadActionCount = static_cast<std::size_t>(PadAction::count);
 
+struct PadCustomBind {
+    std::string id;
+    std::uint16_t chord = 0U;  // 1 or 2 pad_btn bits (e.g. kUp | kX)
+    std::uint8_t dik_code = 0U;
+    bool need_ctrl = false;
+    bool need_shift = false;
+    bool need_alt = false;
+    bool toggle_mode = false;
+};
+
 struct PadBindings {
     std::array<std::uint16_t, kPadActionCount> button{};
+    std::vector<PadCustomBind> custom_binds;
     bool swap_sticks = false;    // right stick moves, left stick looks / moves the cursor
     bool invert_look_y = false;  // battle camera up/down
 };
@@ -373,12 +385,13 @@ struct PadBindings {
 inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames = {
     "attack", "block", "jump", "use", "kick", "weapon_mode", "next_weapon", "prev_weapon", "orders_wheel",
     "zoom", "camera", "orders_move", "orders_formation", "orders_fire", "select_all", "leave",
+    "crouch", "drop_weapon", "battle_map", "orders_dismount",
     "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_zoom_in", "map_zoom_out",
     "map_character", "map_inventory", "map_party", "map_quests",
     "menu_click", "menu_right_click", "menu_back", "menu_confirm", "menu_stack", "menu_ten",
 };
 
-[[nodiscard]] inline std::uint16_t pad_button_from_name(std::string_view n) noexcept {
+[[nodiscard]] inline std::uint16_t pad_single_button_from_name(std::string_view n) noexcept {
     using namespace pad_btn;
     struct Entry { std::string_view name; std::uint16_t bit; };
     static constexpr Entry kNames[] = {
@@ -389,6 +402,23 @@ inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames =
         if (e.name == n) return e.bit;
     }
     return 0U;  // "NONE" or unknown: unbound
+}
+
+// Parses a single button ("A", "RT") or a '+'-joined button combination ("UP+X", "LB+A").
+// Returns 0 if empty, "NONE", or if any component is unknown.
+[[nodiscard]] inline std::uint16_t pad_button_from_name(std::string_view n) noexcept {
+    if (n.empty() || n == "NONE") return 0U;
+    std::uint16_t mask = 0U;
+    while (!n.empty()) {
+        const std::size_t plus = n.find('+');
+        const std::string_view part = n.substr(0, plus);
+        const std::uint16_t bit = pad_single_button_from_name(part);
+        if (bit == 0U) return 0U;
+        mask = static_cast<std::uint16_t>(mask | bit);
+        if (plus == std::string_view::npos) break;
+        n = n.substr(plus + 1U);
+    }
+    return mask;
 }
 
 // Defaults follow the game's own controller table (mbGameKeyManager's gamepad keys: RT attack,
@@ -431,10 +461,21 @@ inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames =
     return b;
 }
 
-// Reads "attack=RT;jump=A;...;swap_sticks=1;invert_look_y=0" over the defaults. Unknown names are
-// skipped, so an older or newer app never breaks the game's controls.
-[[nodiscard]] inline PadBindings parse_pad_bindings(std::string_view spec) noexcept {
+// Reads "attack=RT;jump=A;...;custom=mod_spells:48:0:UP+X;swap_sticks=1;invert_look_y=0" over the
+// defaults. Unknown names are skipped, so an older or newer app never breaks the game's controls.
+[[nodiscard]] inline PadBindings parse_pad_bindings(std::string_view spec) {
     PadBindings out = default_pad_bindings();
+    auto parse_uint = [](std::string_view s, unsigned& out_v) noexcept -> bool {
+        if (s.empty()) return false;
+        unsigned v = 0U;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+            v = v * 10U + static_cast<unsigned>(c - '0');
+            if (v > 65535U) return false;
+        }
+        out_v = v;
+        return true;
+    };
     while (!spec.empty()) {
         const std::size_t semi = spec.find(';');
         const std::string_view item = spec.substr(0, semi);
@@ -447,6 +488,34 @@ inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames =
             out.swap_sticks = (val == "1");
         } else if (key == "invert_look_y") {
             out.invert_look_y = (val == "1");
+        } else if (key == "custom") {
+            // Format: <id>:<dik>:<flags>:<chord> (flags: 1=ctrl, 2=shift, 4=alt, 8=toggle)
+            if (out.custom_binds.size() >= 32U) continue;
+            const std::size_t c1 = val.find(':');
+            if (c1 == std::string_view::npos) continue;
+            const std::size_t c2 = val.find(':', c1 + 1U);
+            if (c2 == std::string_view::npos) continue;
+            const std::size_t c3 = val.find(':', c2 + 1U);
+            if (c3 == std::string_view::npos) continue;
+            const std::string_view id = val.substr(0U, c1);
+            unsigned dik_u = 0U;
+            unsigned flags_u = 0U;
+            if (id.empty() || !parse_uint(val.substr(c1 + 1U, c2 - c1 - 1U), dik_u) ||
+                !parse_uint(val.substr(c2 + 1U, c3 - c2 - 1U), flags_u)) {
+                continue;
+            }
+            if (dik_u == 0U || dik_u >= 256U) continue;
+            const std::uint16_t chord = pad_button_from_name(val.substr(c3 + 1U));
+            if (chord == 0U) continue;
+            PadCustomBind cb{};
+            cb.id = std::string(id);
+            cb.chord = chord;
+            cb.dik_code = static_cast<std::uint8_t>(dik_u);
+            cb.need_ctrl = (flags_u & 1U) != 0U;
+            cb.need_shift = (flags_u & 2U) != 0U;
+            cb.need_alt = (flags_u & 4U) != 0U;
+            cb.toggle_mode = (flags_u & 8U) != 0U;
+            out.custom_binds.push_back(std::move(cb));
         } else {
             for (std::size_t i = 0; i < kPadActionCount; ++i) {
                 if (kPadActionNames[i] == key) {
@@ -625,6 +694,7 @@ public:
             phys_alt_ = false;
             pad_ctrl_ = false;
             pad_shift_ = false;
+            pad_alt_ = false;
             for (auto& b : buttons_) {
                 if (b.pressed) {
                     b.pressed = false;
@@ -1093,9 +1163,15 @@ public:
                 b.latched = false;
             }
         }
+        detected_mod_controls_json_ = wse::platform::detected_mod_controls_to_json(detected);
         if (!last_layout_json_.empty()) {
             (void)import_layout_json_locked(last_layout_json_);
         }
+    }
+
+    [[nodiscard]] std::string detected_mod_controls_json() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return detected_mod_controls_json_;
     }
 
     void set_cheats_enabled(bool enabled, bool auto_expand = false) {
@@ -2803,7 +2879,7 @@ private:
     void recompute_modifiers_locked() {
         bool ctrl = phys_ctrl_ || pulse_release_ctrl_ || pad_ctrl_;
         bool shift = phys_shift_ || pulse_release_shift_ || pad_shift_ || zoom_active_;
-        bool alt = phys_alt_ || pulse_release_alt_;
+        bool alt = phys_alt_ || pulse_release_alt_ || pad_alt_;
         for (const auto& b : buttons_) {
             if (b.pressed) {
                 if (b.need_ctrl || b.dik_code == dik::kLCtrl) ctrl = true;
@@ -3287,11 +3363,16 @@ private:
             radial_open_ = false;
             radial_selected_ = -1;
         }
-        if (pad_ctrl_ || pad_shift_ || mod_dirty) {
+        if (pad_ctrl_ || pad_shift_ || pad_alt_ || mod_dirty) {
             pad_ctrl_ = false;
             pad_shift_ = false;
+            pad_alt_ = false;
             recompute_modifiers_locked();
         }
+        pad_combo_suppress_ = 0U;
+        pad_prev_action_held_.fill(false);
+        pad_prev_custom_held_.clear();
+        pad_custom_latched_.clear();
         pad_cursor_rem_x_ = 0.0F;
         pad_cursor_rem_y_ = 0.0F;
         pad_scroll_accum_ = 0.0F;
@@ -3305,9 +3386,19 @@ private:
         return bits;
     }
 
+    [[nodiscard]] static bool pad_is_combo(std::uint16_t mask) noexcept {
+        return mask != 0U && (mask & static_cast<std::uint16_t>(mask - 1U)) != 0U;
+    }
+
+    [[nodiscard]] static bool pad_chord_matches(std::uint16_t mask, std::uint16_t bits) noexcept {
+        return mask != 0U && (bits & mask) == mask;
+    }
+
     [[nodiscard]] bool pad_held_locked(PadAction a, std::uint16_t bits) const noexcept {
         const std::uint16_t b = pad_bind_.button[static_cast<std::size_t>(a)];
-        return b != 0U && (bits & b) != 0U;
+        if (!pad_chord_matches(b, bits)) return false;
+        if (!pad_is_combo(b) && (pad_combo_suppress_ & b) != 0U) return false;
+        return true;
     }
 
     [[nodiscard]] static bool is_pad_move_key(std::size_t k) noexcept {
@@ -3321,6 +3412,8 @@ private:
     }
 
     // Button changes to the game's keys and mouse, through the controller editor's bindings.
+    // Supports single buttons and 2-button combinations (e.g. UP+X): while any combination is held,
+    // single-button bindings sharing its buttons stay suppressed until those buttons are released.
     // Start is Esc (pause / game menu) everywhere; Back opens the app's quick menu.
     void translate_gamepad_buttons_locked(
         const XInputPadState& prev,
@@ -3330,12 +3423,45 @@ private:
         using A = PadAction;
         const std::uint16_t now_bits = pad_bits(cur);
         const std::uint16_t was_bits = pad_bits(prev);
-        auto held = [&](A a) noexcept { return pad_held_locked(a, now_bits); };
-        auto pressed = [&](A a) noexcept { return pad_held_locked(a, now_bits) && !pad_held_locked(a, was_bits); };
 
         if ((now_bits & pad_btn::kBack) != 0U && (was_bits & pad_btn::kBack) == 0U) {
             out_ui_action = "pause_drawer";
         }
+
+        const bool battle = (scene_ == TouchScene::battle || scene_ == TouchScene::orders);
+        const bool on_map = (!battle && scene_ == TouchScene::campaign_map);
+        const std::size_t ctx_begin = battle ? 0U : (on_map ? static_cast<std::size_t>(A::map_select)
+                                                            : static_cast<std::size_t>(A::menu_click));
+        const std::size_t ctx_end = battle ? static_cast<std::size_t>(A::map_select)
+                                           : (on_map ? static_cast<std::size_t>(A::menu_click) : kPadActionCount);
+
+        // Release suppression only for buttons physically let go; latch suppression for any active combo.
+        pad_combo_suppress_ = static_cast<std::uint16_t>(pad_combo_suppress_ & now_bits);
+        std::uint16_t active_combo_bits = 0U;
+        for (std::size_t i = ctx_begin; i < ctx_end; ++i) {
+            const std::uint16_t m = pad_bind_.button[i];
+            if (pad_is_combo(m) && pad_chord_matches(m, now_bits)) {
+                active_combo_bits = static_cast<std::uint16_t>(active_combo_bits | m);
+            }
+        }
+        if (battle) {
+            for (const auto& cb : pad_bind_.custom_binds) {
+                if (pad_is_combo(cb.chord) && pad_chord_matches(cb.chord, now_bits)) {
+                    active_combo_bits = static_cast<std::uint16_t>(active_combo_bits | cb.chord);
+                }
+            }
+        }
+        pad_combo_suppress_ = static_cast<std::uint16_t>(pad_combo_suppress_ | active_combo_bits);
+
+        std::array<bool, kPadActionCount> now_action_held{};
+        for (std::size_t i = ctx_begin; i < ctx_end; ++i) {
+            now_action_held[i] = pad_held_locked(static_cast<A>(i), now_bits);
+        }
+        auto held = [&](A a) noexcept { return now_action_held[static_cast<std::size_t>(a)]; };
+        auto pressed = [&](A a) noexcept {
+            const auto idx = static_cast<std::size_t>(a);
+            return now_action_held[idx] && !pad_prev_action_held_[idx];
+        };
 
         std::array<bool, 256> want{};
         want[dik::kEscape] = (now_bits & pad_btn::kStart) != 0U;
@@ -3343,8 +3469,8 @@ private:
         bool want_rmb = false;
         bool want_ctrl = false;
         bool want_shift = false;
+        bool want_alt = false;
         bool want_zoom = false;
-        const bool battle = (scene_ == TouchScene::battle || scene_ == TouchScene::orders);
 
         if (battle) {
             want_lmb = held(A::attack);
@@ -3360,6 +3486,10 @@ private:
             want[dik::kF2] = want[dik::kF2] || held(A::orders_formation);
             want[dik::kF3] = want[dik::kF3] || held(A::orders_fire);
             want[dik::k0] = want[dik::k0] || held(A::select_all);
+            want[dik::kZ] = want[dik::kZ] || held(A::crouch);
+            want[dik::kG] = want[dik::kG] || held(A::drop_weapon);
+            want[dik::kBackspace] = want[dik::kBackspace] || held(A::battle_map);
+            want[dik::kF4] = want[dik::kF4] || held(A::orders_dismount);
             if (pressed(A::next_weapon)) {
                 mouse_dz_ += 120;
                 push_mouse_event_locked(8U, 120U);
@@ -3378,7 +3508,31 @@ private:
             } else if (!held(A::orders_wheel) && radial_pointer_ == kPadRadialPointer) {
                 finish_radial_release_locked();
             }
-        } else if (scene_ == TouchScene::campaign_map) {
+            // Extra / mod keybinds configured by the player (single buttons or 2-button combos).
+            if (pad_prev_custom_held_.size() != pad_bind_.custom_binds.size()) {
+                pad_prev_custom_held_.assign(pad_bind_.custom_binds.size(), false);
+                pad_custom_latched_.assign(pad_bind_.custom_binds.size(), false);
+            }
+            for (std::size_t i = 0; i < pad_bind_.custom_binds.size(); ++i) {
+                const auto& cb = pad_bind_.custom_binds[i];
+                if (cb.dik_code == 0U || cb.chord == 0U) continue;
+                const bool chord_down = pad_chord_matches(cb.chord, now_bits) &&
+                                        (pad_is_combo(cb.chord) || (pad_combo_suppress_ & cb.chord) == 0U);
+                const bool rising = chord_down && !pad_prev_custom_held_[i];
+                pad_prev_custom_held_[i] = chord_down;
+                bool active = chord_down;
+                if (cb.toggle_mode) {
+                    if (rising) pad_custom_latched_[i] = !pad_custom_latched_[i];
+                    active = pad_custom_latched_[i];
+                }
+                if (active) {
+                    want[cb.dik_code] = true;
+                    if (cb.need_ctrl) want_ctrl = true;
+                    if (cb.need_shift) want_shift = true;
+                    if (cb.need_alt) want_alt = true;
+                }
+            }
+        } else if (on_map) {
             want_lmb = held(A::map_select);
             want_ctrl = held(A::map_fast_wait);
             want[dik::kEscape] = want[dik::kEscape] || held(A::map_back);
@@ -3396,6 +3550,7 @@ private:
             want[dik::kEscape] = want[dik::kEscape] || held(A::menu_back);
             want[dik::kReturn] = want[dik::kReturn] || held(A::menu_confirm);
         }
+        pad_prev_action_held_ = now_action_held;
 
         for (std::size_t k = 1; k < want.size(); ++k) {
             if (!is_pad_move_key(k)) set_pad_key_locked(static_cast<std::uint8_t>(k), want[k]);
@@ -3421,9 +3576,10 @@ private:
             pad_zoom_ = want_zoom;
             zoom_active_ = want_zoom;
         }
-        if (want_ctrl != pad_ctrl_ || want_shift != pad_shift_ || zoom_changed) {
+        if (want_ctrl != pad_ctrl_ || want_shift != pad_shift_ || want_alt != pad_alt_ || zoom_changed) {
             pad_ctrl_ = want_ctrl;
             pad_shift_ = want_shift;
+            pad_alt_ = want_alt;
             recompute_modifiers_locked();
         }
     }
@@ -3692,9 +3848,15 @@ private:
     bool phys_alt_ = false;
     bool pad_ctrl_ = false;
     bool pad_shift_ = false;
+    bool pad_alt_ = false;
     std::array<bool, 256> pad_keys_{};  // keys the controller holds down
     bool pad_rs_rmb_ = false;            // right button held by the right stick (map camera)
     PadBindings pad_bind_ = default_pad_bindings();
+    std::uint16_t pad_combo_suppress_ = 0U;
+    std::array<bool, kPadActionCount> pad_prev_action_held_{};
+    std::vector<bool> pad_prev_custom_held_;
+    std::vector<bool> pad_custom_latched_;
+    std::string detected_mod_controls_json_;
     static constexpr int kPadRadialPointer = -2;  // radial_pointer_ while the controller holds the wheel
     bool pad_lmb_ = false;
     bool pad_rmb_ = false;
