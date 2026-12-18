@@ -8245,6 +8245,57 @@ void test_r6_input_shims_and_adaptive_touch() {
             uhub.tick_frame();
             uhub.tick_frame();
 
+            // Single-finger drag on World Map pans camera via WASD without firing an accidental LMB click.
+            std::uint8_t map_k[256]{};
+            uhub.on_touch_event(62, 0, 1200.0F, 500.0F);
+            uhub.tick_frame();
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[12] == 0x00U, "UI: World Map touch-down defers LMB until lift");
+            // Drag down -> camera-forward (W).
+            uhub.on_touch_event(62, 2, 1200.0F, 620.0F);
+            uhub.fill_dinput_keyboard_state(map_k, sizeof(map_k));
+            expect(map_k[dik::kW] == 0x80U && map_k[dik::kS] == 0x00U &&
+                       map_k[dik::kA] == 0x00U && map_k[dik::kD] == 0x00U,
+                   "UI: World Map single-finger drag down pans forward (W)");
+            // Drag up-left -> camera-back + camera-right (S + D).
+            uhub.on_touch_event(62, 2, 1080.0F, 380.0F);
+            uhub.fill_dinput_keyboard_state(map_k, sizeof(map_k));
+            expect(map_k[dik::kW] == 0x00U && map_k[dik::kS] == 0x80U &&
+                       map_k[dik::kA] == 0x00U && map_k[dik::kD] == 0x80U,
+                   "UI: World Map single-finger diagonal drag up-left pans S+D");
+            // Lift releases pan keys and suppresses accidental LMB click.
+            uhub.on_touch_event(62, 1, 1080.0F, 380.0F);
+            uhub.tick_frame();
+            uhub.fill_dinput_keyboard_state(map_k, sizeof(map_k));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(map_k[dik::kW] == 0x00U && map_k[dik::kS] == 0x00U &&
+                       map_k[dik::kA] == 0x00U && map_k[dik::kD] == 0x00U && mbuf[12] == 0x00U,
+                   "UI: World Map drag lift releases WASD and suppresses LMB click");
+            // Physical keyboard W held during map drag stays held after lift.
+            uhub.inject_key(dik::kW, true, 0x57U);
+            uhub.on_touch_event(63, 0, 1200.0F, 500.0F);
+            uhub.on_touch_event(63, 2, 1200.0F, 620.0F);
+            uhub.on_touch_event(63, 1, 1200.0F, 620.0F);
+            uhub.fill_dinput_keyboard_state(map_k, sizeof(map_k));
+            expect(map_k[dik::kW] == 0x80U,
+                   "UI: World Map drag lift preserves concurrently held physical W key");
+            uhub.inject_key(dik::kW, false, 0x57U);
+            // Cancel and scene exit clear pan keys cleanly.
+            uhub.on_touch_event(64, 0, 1200.0F, 500.0F);
+            uhub.on_touch_event(64, 2, 1200.0F, 620.0F);
+            uhub.on_touch_event(64, 3, 1200.0F, 620.0F);
+            uhub.fill_dinput_keyboard_state(map_k, sizeof(map_k));
+            expect(map_k[dik::kW] == 0x00U,
+                   "UI: World Map drag cancel releases pan keys");
+            uhub.on_touch_event(65, 0, 1200.0F, 500.0F);
+            uhub.on_touch_event(65, 2, 1200.0F, 620.0F);
+            uhub.set_inferred_scene(TouchScene::screens);
+            uhub.fill_dinput_keyboard_state(map_k, sizeof(map_k));
+            expect(map_k[dik::kW] == 0x00U,
+                   "UI: Leaving World Map mid-drag releases pan keys");
+            uhub.set_inferred_scene(TouchScene::campaign_map);
+            uhub.on_touch_event(65, 1, 1200.0F, 620.0F);
+
             // (d) Dialog has no broken arrow/select buttons; Trade has configurable Ctrl button + double-tap Ctrl+Click when None!
             uhub.set_inferred_scene(TouchScene::dialog);
             auto dvis = uhub.visible_buttons_snapshot();

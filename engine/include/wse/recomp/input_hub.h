@@ -716,6 +716,7 @@ public:
             tap_ctrl_ = false;
             two_finger_rmb_ = false;
             map_last_tap_valid_ = false;
+            clear_map_pan_keys_locked();
             release_gamepad_state_locked();
             radial_mode_ = RadialMode::none;
             radial_pointer_ = -1;
@@ -2246,6 +2247,40 @@ private:
         set_key_locked(dik::kD, dx > kDead);
     }
 
+    void set_map_pan_key_locked(bool& flag, std::uint8_t dik_code, bool down) {
+        if (flag == down) return;
+        flag = down;
+        if (down) {
+            set_key_locked(dik_code, true);
+        } else if (held_phys_dik_vk_[dik_code] == 0U && !pad_keys_[dik_code]) {
+            set_key_locked(dik_code, false);
+        }
+    }
+
+    void clear_map_pan_keys_locked() {
+        set_map_pan_key_locked(map_pan_w_, dik::kW, false);
+        set_map_pan_key_locked(map_pan_s_, dik::kS, false);
+        set_map_pan_key_locked(map_pan_a_, dik::kA, false);
+        set_map_pan_key_locked(map_pan_d_, dik::kD, false);
+    }
+
+    void update_map_pan_keys_locked(float total_dx, float total_dy, float slop) {
+        const float dist = std::sqrt(total_dx * total_dx + total_dy * total_dy);
+        if (dist < slop * 0.5F) {
+            clear_map_pan_keys_locked();
+            return;
+        }
+        // Direct-manipulation drag: Warband pans camera-relative, so pulling the map
+        // down sends camera-forward (W) and pulling right sends camera-left (A).
+        const float nx = total_dx / dist;
+        const float ny = total_dy / dist;
+        constexpr float kAxisThresh = 0.38F;
+        set_map_pan_key_locked(map_pan_w_, dik::kW, ny > kAxisThresh);
+        set_map_pan_key_locked(map_pan_s_, dik::kS, ny < -kAxisThresh);
+        set_map_pan_key_locked(map_pan_a_, dik::kA, nx > kAxisThresh);
+        set_map_pan_key_locked(map_pan_d_, dik::kD, nx < -kAxisThresh);
+    }
+
     void handle_pointer_down_locked(int pointer_id, float x_px, float y_px, float, float,
                                     std::string& out_ui_action, int& out_move_cx, int& out_move_cy,
                                     int& out_flush_btn, int& out_flush_cx, int& out_flush_cy) {
@@ -2326,6 +2361,7 @@ private:
         touches_.push_back(t);
         if (count_cursor_touches_locked() >= 2U) {
             map_last_tap_valid_ = false;
+            clear_map_pan_keys_locked();
             two_finger_gesture_active_ = true;
             // Cancel any pending single-finger tap cleanly when second finger lands for pinch/rotate.
             if (tap_phase_ == TapPhase::hover_then_down) {
@@ -2405,6 +2441,7 @@ private:
         tap_rmb_ = false;
         tap_ctrl_ = false;
         if (scene_ == TouchScene::dialog || scene_ == TouchScene::screens ||
+            scene_ == TouchScene::campaign_map ||
             (scene_ == TouchScene::trade && cfg_.trade_ctrl_mode == 2U)) {
             touches_.back().defer_tap = true;
         } else {
@@ -2549,6 +2586,10 @@ private:
                 add_mouse_delta_float_locked(dx * 0.8F, dy * 0.8F);
                 return;
             }
+            if (scene_ == TouchScene::campaign_map && t->dragged) {
+                update_map_pan_keys_locked(total_dx, total_dy, slop);
+                return;
+            }
             if (t->dragged && !t->press_at_start && (scene_ == TouchScene::dialog || scene_ == TouchScene::screens)) {
                 // Warband scrolls a list by the wheel amount it reads, any amount, so the list
                 // follows the finger: 120 (one notch) per 36 px, sent as the finger moves.
@@ -2605,6 +2646,7 @@ private:
                 return;
             }
             if (t.is_cursor) {
+                clear_map_pan_keys_locked();
                 if (two_finger_rmb_ && count_cursor_touches_locked() < 2U) {
                     set_mouse_button_locked(1, false);
                     two_finger_rmb_ = false;
@@ -2729,10 +2771,12 @@ private:
             break;
         }
         case OverlayActionKind::map_look_toggle:
+            clear_map_pan_keys_locked();
             map_look_mode_ = !map_look_mode_;
             b.latched = map_look_mode_;
             break;
         case OverlayActionKind::map_camera_action:
+            clear_map_pan_keys_locked();
             if (map_look_mode_) {
                 map_look_mode_ = false;
                 for (auto& ob : buttons_) {
@@ -2870,6 +2914,7 @@ private:
             macro_gap_frames_ = 0;
         }
         if (next != TouchScene::campaign_map) {
+            clear_map_pan_keys_locked();
             map_look_mode_ = false;
             map_last_tap_valid_ = false;
             if (two_finger_rmb_) {
@@ -3907,6 +3952,10 @@ private:
     float attack_slide_angle_ = 0.0F;
     bool zoom_active_ = false;
     bool map_look_mode_ = false;
+    bool map_pan_w_ = false;
+    bool map_pan_s_ = false;
+    bool map_pan_a_ = false;
+    bool map_pan_d_ = false;
     float gyro_lp_x_ = 0.0F;
     float gyro_lp_y_ = 0.0F;
 
