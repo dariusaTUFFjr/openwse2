@@ -1193,21 +1193,32 @@ public:
 
     // ---- Scene & Cursor State ----
     void on_show_cursor(bool visible) {
-        const std::lock_guard<std::mutex> lock(m_);
-        cursor_visible_ = visible;
-        if (!manual_scene_override_) {
-            const TouchScene prev = scene_;
-            if (!visible) {
-                if (scene_ != TouchScene::orders) {
-                    scene_ = TouchScene::battle;
+        UiActionFn ui_sink;
+        bool vis_changed = false;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            vis_changed = (cursor_visible_ != visible);
+            cursor_visible_ = visible;
+            if (!manual_scene_override_) {
+                const TouchScene prev = scene_;
+                if (!visible) {
+                    if (scene_ != TouchScene::orders) {
+                        scene_ = TouchScene::battle;
+                    }
+                    reset_menu_zoom_locked();
+                } else if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
+                    scene_ = inferred_ui_scene_;
                 }
-                reset_menu_zoom_locked();
-            } else if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
-                scene_ = inferred_ui_scene_;
+                if (scene_ != prev) {
+                    on_scene_changed_locked(prev, scene_);
+                }
             }
-            if (scene_ != prev) {
-                on_scene_changed_locked(prev, scene_);
+            if (vis_changed) {
+                ui_sink = on_ui_action_;
             }
+        }
+        if (vis_changed && ui_sink) {
+            ui_sink(visible ? "cursor_visible" : "cursor_hidden");
         }
     }
 

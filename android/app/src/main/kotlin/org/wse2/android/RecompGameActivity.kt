@@ -161,7 +161,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     // Native mouse 5-button state bitmask diffing (prevents dropped button releases during chords).
     private var lastMouseButtonState = 0
-    private var syntheticMouseLmb = false
+    private var mouseInputSeen = false
+    private val capturedPointerTracker = CapturedPointerTracker()
 
     // Physical keyboard tracking: prevents stuck keys (e.g. Shift from Shift+Esc) when overlays open
     // or window focus is lost, and composes international dead-key accents natively.
@@ -207,8 +208,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            isFocusable = true
-            isFocusableInTouchMode = true
+            // Keep focus on surfaceView so Android delivers captured pointer events to it.
+            isFocusable = false
+            isFocusableInTouchMode = false
         }
         rootContainer = root
         showFpsOverlay = intent.getBooleanExtra(EXTRA_SHOW_FPS_OVERLAY, true)
@@ -230,6 +232,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        surfaceView.requestFocus()
 
         // Optional non-touch-intercepting overlay for user-picked external PNG button icons.
         rebuildCustomIconsView()
@@ -474,8 +477,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onPause() {
         super.onPause()
         activityResumed = false
-        pressedPhysicalKeys.clear()
-        deadKeyAccumulator.reset()
+        releasePressedPhysicalKeys()
+        releaseMousePointerCapture(releaseButtons = true)
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
         if (started.get() && R4Native.loadError == null) {
@@ -496,14 +499,25 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (started.get() && R4Native.loadError == null && controlsEditorDialog == null) {
             R4Native.nativeSetPaused(false)
         }
+        updateMousePointerCapture()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveFullscreen()
+            updateMousePointerCapture()
         } else {
             releasePressedPhysicalKeys()
+            releaseMousePointerCapture(releaseButtons = true)
+        }
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        capturedPointerTracker.resetDeltas()
+        if (!hasCapture) {
+            releaseMousePointerCapture(releaseButtons = true)
         }
     }
 
@@ -605,8 +619,22 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
+    private fun isMouseInputDevice(d: InputDevice, externalOnly: Boolean): Boolean =
+        !d.isVirtual && (!externalOnly || d.isExternal) &&
+            ((d.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                (d.sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE)
+
+    private fun hasConnectedMouseDevice(externalOnly: Boolean): Boolean =
+        InputDevice.getDeviceIds().any { id ->
+            val d = InputDevice.getDevice(id)
+            d != null && isMouseInputDevice(d, externalOnly)
+        }
+
     override fun onInputDeviceAdded(deviceId: Int) {
         val d = InputDevice.getDevice(deviceId) ?: return
+        if (isMouseInputDevice(d, externalOnly = true) && started.get() && R4Native.loadError == null) {
+            updateMousePointerCapture()
+        }
         if (!d.isVirtual &&
             ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                 (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) &&
@@ -621,19 +649,27 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     }
     override fun onInputDeviceChanged(deviceId: Int) {}
     override fun onInputDeviceRemoved(deviceId: Int) {
-        if (!padConnected || R4Native.loadError != null) return
-        val hasAnyGamepad = InputDevice.getDeviceIds().any { id ->
-            val d = InputDevice.getDevice(id)
-            d != null && !d.isVirtual &&
-                ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                    (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+        if (R4Native.loadError != null) return
+        if (padConnected) {
+            val hasAnyGamepad = InputDevice.getDeviceIds().any { id ->
+                val d = InputDevice.getDevice(id)
+                d != null && !d.isVirtual &&
+                    ((d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                        (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
+            }
+            if (!hasAnyGamepad) {
+                padConnected = false
+                padKeyButtons = 0
+                padHatButtons = 0
+                padLt = 0; padRt = 0; padLx = 0; padLy = 0; padRx = 0; padRy = 0
+                pushGamepadState()
+            }
         }
-        if (!hasAnyGamepad) {
-            padConnected = false
-            padKeyButtons = 0
-            padHatButtons = 0
-            padLt = 0; padRt = 0; padLx = 0; padLy = 0; padRx = 0; padRy = 0
-            pushGamepadState()
+        val captureActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            ::surfaceView.isInitialized && surfaceView.hasPointerCapture()
+        if ((mouseInputSeen || captureActive) && !hasConnectedMouseDevice(externalOnly = true)) {
+            mouseInputSeen = false
+            updateMousePointerCapture()
         }
     }
 
@@ -706,51 +742,100 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         lastMouseButtonState = buttonState
     }
 
+    private fun releaseMousePointerCapture(releaseButtons: Boolean = true) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ::surfaceView.isInitialized && surfaceView.hasPointerCapture()) {
+            surfaceView.releasePointerCapture()
+        }
+        if (releaseButtons) {
+            capturedPointerTracker.reset()
+            if (started.get() && R4Native.loadError == null) {
+                syncMouseButtonState(0)
+            } else {
+                lastMouseButtonState = 0
+            }
+        } else {
+            capturedPointerTracker.resetDeltas()
+        }
+    }
+
     private fun updateMousePointerCapture() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || R4Native.loadError != null) return
-        val cursorVisible = R4Native.nativeIsCursorVisible()
-        if (!cursorVisible && !surfaceView.hasPointerCapture()) {
+        val overlayOpen = keyboardOverlay?.isShowing == true ||
+            quickOptionsOverlay?.isShowing == true ||
+            controlsEditorDialog != null ||
+            (::loadingOverlay.isInitialized && loadingOverlay.visibility == View.VISIBLE) ||
+            (::editLayoutBar.isInitialized && editLayoutBar.visibility == View.VISIBLE)
+        val hasMouse = mouseInputSeen || hasConnectedMouseDevice(externalOnly = true)
+        val wantCapture = started.get() && !R4Native.nativeIsCursorVisible() && !overlayOpen && hasWindowFocus() && hasMouse
+        if (wantCapture && !surfaceView.hasPointerCapture()) {
+            capturedPointerTracker.reset()
+            syncMouseButtonState(0)
+            if (!surfaceView.hasFocus()) {
+                surfaceView.requestFocus()
+            }
             surfaceView.requestPointerCapture()
-        } else if (cursorVisible && surfaceView.hasPointerCapture()) {
-            surfaceView.releasePointerCapture()
+        } else if (!wantCapture && surfaceView.hasPointerCapture()) {
+            releaseMousePointerCapture(releaseButtons = true)
         }
     }
 
     private fun handleMouseMotion(event: MotionEvent) {
-        if (R4Native.loadError != null) return
+        if (!started.get() || R4Native.loadError != null) return
+        mouseInputSeen = true
         updateMousePointerCapture()
         R4Native.nativeMouseMove(event.x.roundToInt(), event.y.roundToInt(), false)
-        if (syntheticMouseLmb &&
-            (event.buttonState != 0 || event.actionMasked == MotionEvent.ACTION_UP ||
-                event.actionMasked == MotionEvent.ACTION_CANCEL)
-        ) {
-            R4Native.nativeMouseButton(0, false)
-            syntheticMouseLmb = false
-        }
-        syncMouseButtonState(event.buttonState)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.buttonState == 0) {
-            R4Native.nativeMouseButton(0, true)
-            syntheticMouseLmb = true
-        }
+        val effectiveButtonState = capturedPointerTracker.resolveEffectiveButtonState(
+            actionMasked = event.actionMasked,
+            buttonState = event.buttonState,
+            actionButton = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) event.actionButton else 0
+        )
+        syncMouseButtonState(effectiveButtonState)
     }
 
     private fun handleCapturedPointerEvent(event: MotionEvent): Boolean {
         if (!started.get() || R4Native.loadError != null) return false
-        if (R4Native.nativeIsCursorVisible() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // The cursor came back: hand the mouse to normal events, but keep this event's clicks
-            // and wheel (only its relative motion has no screen position).
-            surfaceView.releasePointerCapture()
-        } else {
-            val dx = event.x.roundToInt()
-            val dy = event.y.roundToInt()
+        mouseInputSeen = true
+        val actionMasked = event.actionMasked
+        val cursorVisible = R4Native.nativeIsCursorVisible()
+        if (!cursorVisible && CapturedPointerTracker.isMotionAction(actionMasked)) {
+            var rawDx = 0f
+            var rawDy = 0f
+            val historySize = event.historySize
+            val axisRelativeOnly = CapturedPointerTracker.shouldUseAxisRelativeOnly(event.source)
+            if (!axisRelativeOnly) {
+                for (h in 0 until historySize) {
+                    rawDx += event.getHistoricalX(h)
+                    rawDy += event.getHistoricalY(h)
+                }
+                rawDx += event.x
+                rawDy += event.y
+            }
+            if (axisRelativeOnly || (rawDx == 0f && rawDy == 0f)) {
+                for (h in 0 until historySize) {
+                    rawDx += event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, h)
+                    rawDy += event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, h)
+                }
+                rawDx += event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+                rawDy += event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+            }
+            val (dx, dy) = capturedPointerTracker.accumulateDelta(rawDx, rawDy)
             if (dx != 0 || dy != 0) {
                 R4Native.nativeMouseMove(dx, dy, true)
             }
         }
-        syncMouseButtonState(event.buttonState)
-        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+        val effectiveButtonState = capturedPointerTracker.resolveEffectiveButtonState(
+            actionMasked = actionMasked,
+            buttonState = event.buttonState,
+            actionButton = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) event.actionButton else 0
+        )
+        syncMouseButtonState(effectiveButtonState)
+        if (actionMasked == MotionEvent.ACTION_SCROLL) {
             val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             if (v != 0f) R4Native.nativeMouseWheel((v * 120f).roundToInt())
+        }
+        if (cursorVisible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // The cursor came back: deliver this event's clicks and wheel first, then hand off cleanly.
+            releaseMousePointerCapture(releaseButtons = true)
         }
         return true
     }
@@ -788,15 +873,28 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             return true
         }
         if ((src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            mouseInputSeen = true
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_MOVE -> {
                     updateMousePointerCapture()
                     R4Native.nativeMouseMove(event.x.roundToInt(), event.y.roundToInt(), false)
-                    syncMouseButtonState(event.buttonState)
+                    // Non-captured hover cannot occur while a primary click is held; release stale synthetic LMB if any.
+                    val effective = capturedPointerTracker.resolveEffectiveButtonState(
+                        actionMasked = MotionEvent.ACTION_UP,
+                        buttonState = event.buttonState,
+                        actionButton = 0
+                    )
+                    syncMouseButtonState(effective)
                 }
                 MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    updateMousePointerCapture()
                     R4Native.nativeMouseMove(event.x.roundToInt(), event.y.roundToInt(), false)
-                    syncMouseButtonState(event.buttonState)
+                    val effective = capturedPointerTracker.resolveEffectiveButtonState(
+                        actionMasked = event.actionMasked,
+                        buttonState = event.buttonState,
+                        actionButton = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) event.actionButton else 0
+                    )
+                    syncMouseButtonState(effective)
                 }
                 MotionEvent.ACTION_SCROLL -> {
                     val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
@@ -841,7 +939,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
         // Prevent right-click mouse button synthesized KEYCODE_BACK from opening Launcher Options.
         if (event.keyCode == KeyEvent.KEYCODE_BACK &&
-            (event.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+            CapturedPointerTracker.isMouseKeySource(event.source)
         ) {
             return true
         }
@@ -1123,9 +1221,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             releasePressedPhysicalKeys()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
-                surfaceView.releasePointerCapture()
-            }
+            releaseMousePointerCapture(releaseButtons = true)
             quickOptionsOverlay?.dismiss(notifyDismissed = false)
             if (keyboardOverlay?.isShowing == true) return@runOnUiThread
             val kbd = InGameKeyboardOverlay(
@@ -1143,6 +1239,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     keyboardOverlay = null
                     keyboardOpenedByGame = false
                     applyImmersiveFullscreen()
+                    updateMousePointerCapture()
                 }
             )
             keyboardOverlay = kbd
@@ -1154,9 +1251,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             releasePressedPhysicalKeys()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
-                surfaceView.releasePointerCapture()
-            }
+            releaseMousePointerCapture(releaseButtons = true)
             keyboardOverlay?.dismiss()
             if (quickOptionsOverlay?.isShowing == true) return@runOnUiThread
             val cb = object : QuickOptionsOverlay.Callbacks {
@@ -1261,6 +1356,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 override fun onDismissed() {
                     quickOptionsOverlay = null
                     applyImmersiveFullscreen()
+                    updateMousePointerCapture()
                 }
             }
             val overlay = QuickOptionsOverlay(
@@ -1302,9 +1398,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             if (isFinishing || isDestroyed || controlsEditorDialog != null) return@runOnUiThread
             dismissModKeysBanner()
             releasePressedPhysicalKeys()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView.hasPointerCapture()) {
-                surfaceView.releasePointerCapture()
-            }
+            releaseMousePointerCapture(releaseButtons = true)
             keyboardOverlay?.dismiss()
             quickOptionsOverlay?.dismiss(notifyDismissed = false)
             if (editLayoutBar.visibility == View.VISIBLE) finishLayoutEdit(save = false)
@@ -1364,6 +1458,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             R4Native.nativeSetPaused(false)
         }
         applyImmersiveFullscreen()
+        updateMousePointerCapture()
     }
 
     // (Re)creates the overlay that draws the player's own button images, if there are any.
@@ -1428,6 +1523,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     private fun enterLayoutEditMode() {
         if (R4Native.loadError != null) return
+        releaseMousePointerCapture(releaseButtons = true)
         layoutSnapshotBeforeEdit = R4Native.nativeExportTouchLayoutJson()
         R4Native.nativeSetLayoutEditMode(true)
         hudPill.visibility = View.GONE
@@ -1448,6 +1544,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         editLayoutBar.visibility = View.GONE
         hudPill.visibility = if (showFpsOverlay) View.VISIBLE else View.GONE
         applyImmersiveFullscreen()
+        updateMousePointerCapture()
     }
 
     private fun loadPrefs() {
@@ -1666,6 +1763,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     "soft_keyboard" -> showSoftKeyboardDialog()
                     "text_focus_on" -> onGameTextFocus(true)
                     "text_focus_off" -> onGameTextFocus(false)
+                    "cursor_hidden", "cursor_visible" -> runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateMousePointerCapture()
+                        }
+                    }
                     "mod_controls_detected" -> onModControlsDetected()
                     "first_frame" -> {
                         if (firstFrameShown.compareAndSet(false, true)) {
@@ -1673,6 +1775,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                                 if (!isFinishing && !isDestroyed) {
                                     loadingOverlay.animate().alpha(0f).setDuration(260L).withEndAction {
                                         loadingOverlay.visibility = View.GONE
+                                        updateMousePointerCapture()
                                     }.start()
                                     if (!showFpsOverlay) {
                                         hudPill.visibility = View.GONE
