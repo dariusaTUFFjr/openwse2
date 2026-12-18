@@ -18,7 +18,7 @@ mkdir -p "$OUT"
 step() { echo "== $1 ($(date +%T))"; }
 extra=()
 [ -d "$TP/lua-5.1.5" ] && extra+=("-DWSE_LUA_SOURCE_DIR=$TP/lua-5.1.5")
-[ -d "$TP/audio" ] && extra+=("-DWSE_AUDIO_THIRD_PARTY_DIR=$TP/audio")
+[ -f "$TP/audio/stb_vorbis.c" ] && [ -f "$TP/audio/dr_mp3.h" ] && [ -f "$TP/audio/dr_flac.h" ] && extra+=("-DWSE_AUDIO_THIRD_PARTY_DIR=$TP/audio")
 [ -d "$TP/glslang-16.6.0" ] && extra+=("-DWSE_GLSLANG_SOURCE_DIR=$TP/glslang-16.6.0")
 step configure
 CC=clang-18 CXX=clang++-18 cmake -S "$SRC" -B "$OUT" -DWSE_ENABLE_LLVM=ON \

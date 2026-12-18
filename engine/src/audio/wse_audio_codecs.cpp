@@ -1,4 +1,4 @@
-// Clean-room C++20 codec dispatcher for `AudioCodecBackend` (`stb_vorbis` + `dr_mp3`).
+// Clean-room C++20 codec dispatcher for `AudioCodecBackend` (`stb_vorbis` + `dr_mp3` + `dr_flac`).
 
 #include "wse/asset/audio_codecs.h"
 
@@ -14,7 +14,8 @@ namespace {
 class CompressedAudioCodecBackend final : public AudioCodecBackend {
 public:
     [[nodiscard]] bool supports(AudioCodecKind kind) const noexcept override {
-        return kind == AudioCodecKind::ogg || kind == AudioCodecKind::mp3;
+        return kind == AudioCodecKind::ogg || kind == AudioCodecKind::mp3 ||
+               kind == AudioCodecKind::flac;
     }
 
     [[nodiscard]] bool decode_memory(AudioCodecKind kind,
@@ -28,6 +29,8 @@ public:
             ok = audio_vendor::decode_vorbis_memory(bytes, decoded, error_out);
         } else if (kind == AudioCodecKind::mp3) {
             ok = audio_vendor::decode_mp3_memory(bytes, decoded, error_out);
+        } else if (kind == AudioCodecKind::flac) {
+            ok = audio_vendor::decode_flac_memory(bytes, decoded, error_out);
         } else {
             if (error_out != nullptr) {
                 *error_out = "Unsupported compressed audio codec";
@@ -51,6 +54,9 @@ public:
         }
         if (kind == AudioCodecKind::mp3) {
             return audio_vendor::open_mp3_stream(std::move(owned_bytes), error_out);
+        }
+        if (kind == AudioCodecKind::flac) {
+            return audio_vendor::open_flac_stream(std::move(owned_bytes), error_out);
         }
         if (error_out != nullptr) {
             *error_out = "Unsupported compressed audio codec";

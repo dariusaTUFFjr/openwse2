@@ -66,7 +66,7 @@ inline constexpr std::uint32_t kMusicFlagLooping = 0x00000040U;
 inline constexpr std::uint32_t kMusicFlagImmediate = 0x00000080U;
 inline constexpr std::uint32_t kMusicFlagPersist = 0x00000100U;
 
-enum class AudioCodecKind : std::uint8_t { unknown = 0, wav = 1, ogg = 2, mp3 = 3 };
+enum class AudioCodecKind : std::uint8_t { unknown = 0, wav = 1, ogg = 2, mp3 = 3, flac = 4 };
 
 struct AudioPcmBuffer {
     std::uint32_t sample_rate = 0;
@@ -124,7 +124,7 @@ public:
                                                   std::vector<float>& out_interleaved) = 0;
 };
 
-// Abstract backend for compressed codecs (`.ogg` Vorbis, `.mp3` MPEG Audio).
+// Abstract backend for compressed codecs (`.ogg` Vorbis, `.mp3` MPEG Audio, `.flac` FLAC).
 class AudioCodecBackend {
 public:
     virtual ~AudioCodecBackend() = default;
@@ -336,6 +336,9 @@ inline void append_path_segment(std::string& dst, std::string_view seg) {
     if (bytes.size() >= 4U && audio_detail::matches_ascii4(bytes.data(), "OggS")) {
         return AudioCodecKind::ogg;
     }
+    if (bytes.size() >= 4U && audio_detail::matches_ascii4(bytes.data(), "fLaC")) {
+        return AudioCodecKind::flac;
+    }
     if (bytes.size() >= 3U && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') {
         return AudioCodecKind::mp3;
     }
@@ -353,6 +356,9 @@ inline void append_path_segment(std::string& dst, std::string_view seg) {
     }
     if (audio_detail::ends_with_ci(filename_hint, ".mp3")) {
         return AudioCodecKind::mp3;
+    }
+    if (audio_detail::ends_with_ci(filename_hint, ".flac")) {
+        return AudioCodecKind::flac;
     }
     return AudioCodecKind::unknown;
 }

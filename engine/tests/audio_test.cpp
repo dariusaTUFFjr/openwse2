@@ -427,6 +427,155 @@ void test_wav_decoding_and_path_resolution() {
     }
 }
 
+
+std::uint8_t flac_crc8(std::span<const std::uint8_t> data) {
+    std::uint8_t crc = 0U;
+    for (std::uint8_t b : data) {
+        crc ^= b;
+        for (int i = 0; i < 8; ++i) {
+            crc = static_cast<std::uint8_t>((crc & 0x80U) ? ((crc << 1U) ^ 0x07U) : (crc << 1U));
+        }
+    }
+    return crc;
+}
+
+std::uint16_t flac_crc16(std::span<const std::uint8_t> data) {
+    std::uint16_t crc = 0U;
+    for (std::uint8_t b : data) {
+        crc ^= static_cast<std::uint16_t>(b) << 8U;
+        for (int i = 0; i < 8; ++i) {
+            crc = static_cast<std::uint16_t>((crc & 0x8000U) ? ((crc << 1U) ^ 0x8005U) : (crc << 1U));
+        }
+    }
+    return crc;
+}
+
+// Builds a minimal valid uncompressed (VERBATIM) 16-bit 44.1 kHz FLAC file (1..8 channels).
+std::vector<std::uint8_t> make_synthetic_flac(std::uint16_t block_frames = 256U,
+                                              std::uint16_t channels = 1U) {
+    std::vector<std::uint8_t> out;
+    // "fLaC" stream marker
+    out.insert(out.end(), {'f', 'L', 'a', 'C'});
+    // METADATA_BLOCK_HEADER: is_last=1 (0x80) | type=STREAMINFO (0) -> 0x80, length=34
+    out.push_back(0x80U);
+    out.push_back(0x00U);
+    out.push_back(0x00U);
+    out.push_back(34U);
+    // min/max block size (16-bit BE)
+    out.push_back(static_cast<std::uint8_t>((block_frames >> 8U) & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>(block_frames & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>((block_frames >> 8U) & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>(block_frames & 0xFFU));
+    // min/max frame size (24-bit BE, 0 = unknown)
+    out.insert(out.end(), 6U, 0U);
+    // sample rate 44100 (20 bits), channels-1 (3 bits), bps-1 = 15 (5 bits), total_samples (36 bits)
+    const std::uint64_t sr = 44100ULL;
+    const std::uint64_t ch_m1 = static_cast<std::uint64_t>(channels - 1U);
+    const std::uint64_t bps_m1 = 15ULL;
+    const std::uint64_t total = block_frames;
+    const std::uint64_t packed = (sr << 44U) | (ch_m1 << 41U) | (bps_m1 << 36U) | total;
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<std::uint8_t>((packed >> shift) & 0xFFULL));
+    }
+    // MD5 signature (16 bytes, zero = unset)
+    out.insert(out.end(), 16U, 0U);
+
+    // Single FLAC frame: sync 0xFFF8 (fixed blocking), block size code 0x07 (16-bit),
+    // sample rate code 0x09 (44.1 kHz), independent channel assignment ch_m1, 16-bit (0x08).
+    const std::size_t frame_start = out.size();
+    out.push_back(0xFFU);
+    out.push_back(0xF8U);
+    out.push_back(0x79U);  // 0b0111_1001 -> block size 16-bit follows, 44.1 kHz
+    out.push_back(static_cast<std::uint8_t>((ch_m1 << 4U) | 0x08U));
+    out.push_back(0x00U);  // UTF-8 coded frame number 0
+    out.push_back(static_cast<std::uint8_t>(((block_frames - 1U) >> 8U) & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>((block_frames - 1U) & 0xFFU));
+    const std::uint8_t crc8 = flac_crc8(std::span<const std::uint8_t>(out).subspan(frame_start));
+    out.push_back(crc8);
+
+    for (std::uint16_t ch = 0U; ch < channels; ++ch) {
+        // Subframe header: 0 (pad) | 000001 (VERBATIM) | 0 (no wasted bits) = 0x02
+        out.push_back(0x02U);
+        const double amp = (ch == 3U && channels >= 6U) ? 2000.0 : 16000.0;
+        for (std::uint16_t i = 0; i < block_frames; ++i) {
+            const double t = static_cast<double>(i) / 44100.0;
+            const auto s = static_cast<std::int16_t>(
+                std::sin(2.0 * 3.14159265358979323846 * (440.0 + ch * 55.0) * t) * amp);
+            const auto u = static_cast<std::uint16_t>(s);
+            out.push_back(static_cast<std::uint8_t>((u >> 8U) & 0xFFU));
+            out.push_back(static_cast<std::uint8_t>(u & 0xFFU));
+        }
+    }
+    // Byte-aligned already; append CRC-16 over the full frame.
+    const std::uint16_t crc16 = flac_crc16(std::span<const std::uint8_t>(out).subspan(frame_start));
+    out.push_back(static_cast<std::uint8_t>((crc16 >> 8U) & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>(crc16 & 0xFFU));
+    return out;
+}
+
+void test_flac_codec_and_streaming() {
+    using namespace wse::asset;
+
+    auto backend = create_audio_codec_backend();
+    expect(backend != nullptr && backend->supports(AudioCodecKind::flac),
+           "compressed codec backend supports FLAC");
+
+    const auto flac_bytes = make_synthetic_flac(256U);
+    expect(detect_audio_codec(flac_bytes, "") == AudioCodecKind::flac,
+           "detects fLaC magic header without extension");
+    const std::array<std::uint8_t, 2> bogus_bytes = {0x00U, 0x01U};
+    expect(detect_audio_codec(bogus_bytes, "ambience.FLAC") == AudioCodecKind::flac,
+           "detects .flac extension fallback case-insensitively");
+
+    AudioPcmBuffer flac_pcm{};
+    std::string err;
+    expect(decode_audio_bytes(flac_bytes, "sfx.flac", backend.get(), flac_pcm, &err) &&
+               flac_pcm.valid() && flac_pcm.sample_rate == 44100U && flac_pcm.channels == 1U &&
+               flac_pcm.frame_count() == 256U && buffer_rms(flac_pcm) > 0.1,
+           "decodes FLAC memory payload with expected length and non-zero RMS");
+
+    auto flac_stream = open_audio_stream(flac_bytes, "music.flac", backend.get(), &err);
+    expect(flac_stream != nullptr && flac_stream->sample_rate() == 44100U &&
+               flac_stream->channels() == 1U && flac_stream->total_frames() == 256U,
+           "opens FLAC stream decoder with matching metadata");
+    if (flac_stream != nullptr) {
+        std::vector<float> chunk;
+        std::size_t total = 0U;
+        while (true) {
+            const std::size_t got = flac_stream->read_frames(100U, chunk);
+            if (got == 0U) {
+                break;
+            }
+            total += got;
+        }
+        expect(total == 256U && flac_stream->seek_start() &&
+                   flac_stream->read_frames(64U, chunk) == 64U,
+               "FLAC stream reads to EOF and re-seeks cleanly");
+    }
+
+    // 5.1 surround FLAC folds down to stereo cleanly for both memory decode and streaming.
+    const auto surround_flac = make_synthetic_flac(128U, 6U);
+    AudioPcmBuffer surround_pcm{};
+    expect(decode_audio_bytes(surround_flac, "surround.flac", backend.get(), surround_pcm, &err) &&
+               surround_pcm.valid() && surround_pcm.sample_rate == 44100U &&
+               surround_pcm.channels == 2U && surround_pcm.frame_count() == 128U &&
+               buffer_rms(surround_pcm) > 0.05,
+           "folds 6-channel FLAC memory payload down to stereo");
+    auto surround_stream = open_audio_stream(surround_flac, "surround.flac", backend.get(), &err);
+    std::vector<float> surround_chunk;
+    expect(surround_stream != nullptr && surround_stream->channels() == 2U &&
+               surround_stream->read_frames(128U, surround_chunk) == 128U &&
+               surround_chunk.size() == 256U,
+           "folds 6-channel FLAC stream reads down to stereo");
+
+    // Corrupt FLAC rejection.
+    const std::vector<std::uint8_t> corrupt_flac = {'f', 'L', 'a', 'C', 0, 1, 2, 3};
+    AudioPcmBuffer bad_flac{};
+    expect(!decode_audio_bytes(corrupt_flac, "bad.flac", backend.get(), bad_flac, &err) &&
+               !bad_flac.valid(),
+           "rejects corrupt FLAC payload safely");
+}
+
 void test_ogg_and_mp3_codecs_and_streaming() {
     using namespace wse::asset;
 
@@ -1497,6 +1646,7 @@ int run_audio_suite(const char* fixture_path) {
     g_failures = 0;
     test_wav_decoding_and_path_resolution();
     test_ogg_and_mp3_codecs_and_streaming();
+    test_flac_codec_and_streaming();
     test_mixer_3d_panning_lod_priority_occlusion_and_determinism();
     test_mixer_music_scheduler_and_streaming();
     test_vm_and_world_audio_bridge_integration();

@@ -1,12 +1,16 @@
-// Isolates unmodified public-domain / MIT-0 audio decoders (`stb_vorbis.c`
-// and `dr_mp3.h`) inside a dedicated translation unit compiled without third-party
-// warning failure flags (mirroring `lua51` in `CMakeLists.txt`).
+// Isolates unmodified public-domain / MIT-0 audio decoders (`stb_vorbis.c`,
+// `dr_mp3.h`, and `dr_flac.h`) inside a dedicated translation unit compiled without
+// third-party warning failure flags (mirroring `lua51` in `CMakeLists.txt`).
 
 #include "wse_audio_internal.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <utility>
+
+#define DR_FLAC_NO_STDIO
+#define DR_FLAC_IMPLEMENTATION
+#include "dr_flac.h"
 
 #define DR_MP3_IMPLEMENTATION
 #include "dr_mp3.h"
@@ -219,6 +223,93 @@ private:
     std::uint64_t cursor_ = 0;
 };
 
+class FlacStreamDecoder final : public AudioStreamDecoder {
+public:
+    explicit FlacStreamDecoder(std::vector<std::uint8_t> bytes) : bytes_(std::move(bytes)) {}
+
+    FlacStreamDecoder(const FlacStreamDecoder&) = delete;
+    FlacStreamDecoder& operator=(const FlacStreamDecoder&) = delete;
+
+    ~FlacStreamDecoder() override {
+        if (handle_ != nullptr) {
+            drflac_close(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    [[nodiscard]] bool init(std::string* error_out) {
+        if (bytes_.empty()) {
+            if (error_out != nullptr) {
+                *error_out = "Empty FLAC stream";
+            }
+            return false;
+        }
+        handle_ = drflac_open_memory(bytes_.data(), bytes_.size(), nullptr);
+        if (handle_ == nullptr) {
+            if (error_out != nullptr) {
+                *error_out = "Failed to open FLAC stream";
+            }
+            return false;
+        }
+        sample_rate_ = static_cast<std::uint32_t>(handle_->sampleRate);
+        raw_channels_ = static_cast<std::uint16_t>(handle_->channels);
+        if (!validate_stream_header(sample_rate_, raw_channels_, error_out)) {
+            drflac_close(handle_);
+            handle_ = nullptr;
+            return false;
+        }
+        out_channels_ = (raw_channels_ <= 2U) ? raw_channels_ : 2U;
+        total_frames_ = static_cast<std::uint64_t>(handle_->totalPCMFrameCount);
+        return true;
+    }
+
+    [[nodiscard]] std::uint32_t sample_rate() const noexcept override { return sample_rate_; }
+    [[nodiscard]] std::uint16_t channels() const noexcept override { return out_channels_; }
+    [[nodiscard]] std::uint64_t total_frames() const noexcept override { return total_frames_; }
+    [[nodiscard]] std::uint64_t cursor_frame() const noexcept override { return cursor_; }
+
+    [[nodiscard]] bool seek_start() override {
+        if (handle_ == nullptr || drflac_seek_to_pcm_frame(handle_, 0U) == DRFLAC_FALSE) {
+            return false;
+        }
+        cursor_ = 0U;
+        return true;
+    }
+
+    [[nodiscard]] std::size_t read_frames(std::size_t max_frames,
+                                          std::vector<float>& out_interleaved) override {
+        out_interleaved.clear();
+        if (handle_ == nullptr || max_frames == 0U || raw_channels_ == 0U) {
+            return 0U;
+        }
+        const std::size_t capped = std::min<std::size_t>(max_frames, 65536U);
+        const std::size_t ch = static_cast<std::size_t>(raw_channels_);
+        out_interleaved.resize(capped * ch);
+        const drflac_uint64 got =
+            drflac_read_pcm_frames_f32(handle_, capped, out_interleaved.data());
+        const std::size_t n = static_cast<std::size_t>(got);
+        if (n == 0U) {
+            out_interleaved.clear();
+            return 0U;
+        }
+        out_interleaved.resize(n * ch);
+        std::uint16_t out_ch = raw_channels_;
+        audio_detail::fold_to_stereo_in_place(out_interleaved, out_ch,
+                                              audio_detail::ChannelOrder::wav, 0U);
+        cursor_ += static_cast<std::uint64_t>(n);
+        return n;
+    }
+
+private:
+    std::vector<std::uint8_t> bytes_;
+    drflac* handle_ = nullptr;
+    std::uint32_t sample_rate_ = 0;
+    std::uint16_t raw_channels_ = 0;
+    std::uint16_t out_channels_ = 0;
+    std::uint64_t total_frames_ = 0;
+    std::uint64_t cursor_ = 0;
+};
+
 }  // namespace
 
 bool decode_vorbis_memory(std::span<const std::uint8_t> bytes,
@@ -359,9 +450,81 @@ std::unique_ptr<AudioStreamDecoder> open_vorbis_stream(
     return stream;
 }
 
+bool decode_flac_memory(std::span<const std::uint8_t> bytes,
+                        DecodedVendorAudio& out,
+                        std::string* error_out) {
+    out = {};
+    if (bytes.empty()) {
+        if (error_out != nullptr) {
+            *error_out = "Empty FLAC payload";
+        }
+        return false;
+    }
+    drflac* flac = drflac_open_memory(bytes.data(), bytes.size(), nullptr);
+    if (flac == nullptr) {
+        if (error_out != nullptr) {
+            *error_out = "Failed to open FLAC stream";
+        }
+        return false;
+    }
+    const std::uint32_t sr = static_cast<std::uint32_t>(flac->sampleRate);
+    const std::uint16_t ch = static_cast<std::uint16_t>(flac->channels);
+    if (!validate_stream_header(sr, ch, error_out)) {
+        drflac_close(flac);
+        return false;
+    }
+
+    std::vector<float> raw;
+    const std::size_t ch_sz = static_cast<std::size_t>(ch);
+    const std::uint64_t known_frames = static_cast<std::uint64_t>(flac->totalPCMFrameCount);
+    if (known_frames > 0U && known_frames <= kMaxDecodedAudioSamples / ch_sz) {
+        raw.reserve(static_cast<std::size_t>(known_frames) * ch_sz);
+    }
+    constexpr std::size_t kChunkFrames = 4096U;
+    while (true) {
+        const std::size_t old = raw.size();
+        raw.resize(old + kChunkFrames * ch_sz);
+        const drflac_uint64 got =
+            drflac_read_pcm_frames_f32(flac, kChunkFrames, raw.data() + old);
+        raw.resize(old + static_cast<std::size_t>(got) * ch_sz);
+        if (raw.size() > kMaxDecodedAudioSamples) {
+            drflac_close(flac);
+            if (error_out != nullptr) {
+                *error_out = "FLAC stream exceeds maximum decoded sample bound";
+            }
+            return false;
+        }
+        if (got == 0U) {
+            break;
+        }
+    }
+    drflac_close(flac);
+
+    if (raw.empty()) {
+        if (error_out != nullptr) {
+            *error_out = "FLAC stream decoded zero samples";
+        }
+        return false;
+    }
+    out.sample_rate = sr;
+    out.channels = ch;
+    audio_detail::fold_to_stereo_in_place(raw, out.channels, audio_detail::ChannelOrder::wav, 0U);
+    out.interleaved = std::move(raw);
+    return !out.interleaved.empty();
+}
+
 std::unique_ptr<AudioStreamDecoder> open_mp3_stream(
     std::vector<std::uint8_t> owned_bytes, std::string* error_out) {
     auto stream = std::make_unique<Mp3StreamDecoder>(std::move(owned_bytes));
+    if (!stream->init(error_out)) {
+        return nullptr;
+    }
+    return stream;
+}
+
+std::unique_ptr<AudioStreamDecoder> open_flac_stream(
+    std::vector<std::uint8_t> owned_bytes, std::string* error_out) {
+    auto stream = std::make_unique<FlacStreamDecoder>(std::move(owned_bytes));
     if (!stream->init(error_out)) {
         return nullptr;
     }

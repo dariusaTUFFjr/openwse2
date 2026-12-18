@@ -111,7 +111,7 @@ foreach ($cpp in $wseLuaFiles) {
 & $zig ar rcs $wseLuaLib @wseLuaObjs
 if ($LASTEXITCODE -ne 0) { throw "wse_lua archive failed" }
 
-# Ensure stb_vorbis.c and dr_mp3.h are cached and verified under engine/build/third_party/audio/.
+# Ensure stb_vorbis.c, dr_mp3.h, and dr_flac.h are cached and verified under engine/build/third_party/audio/.
 $audioThirdParty = Join-Path $thirdParty "audio"
 New-Item -ItemType Directory -Force -Path $audioThirdParty | Out-Null
 $audioDownloads = @(
@@ -124,6 +124,11 @@ $audioDownloads = @(
         Name = "dr_mp3.h";
         Url  = "https://raw.githubusercontent.com/mackron/dr_libs/f12e197fd462e4c22873fbd70d11b1d2f2c1dc3c/dr_mp3.h";
         Hash = "7A6CC38B0AFDB55CFC9EEC991D9169D67BEB8FD910BE2995121510CDAA99C356"
+    },
+    @{
+        Name = "dr_flac.h";
+        Url  = "https://raw.githubusercontent.com/mackron/dr_libs/f12e197fd462e4c22873fbd70d11b1d2f2c1dc3c/dr_flac.h";
+        Hash = "3F010D3142A5B9DF80A0BD8B325DE54317468B1AFF85ABB257C86DBFEFE9BD2A"
     }
 )
 foreach ($item in $audioDownloads) {

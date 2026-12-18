@@ -1082,7 +1082,8 @@ private:
                     constexpr std::size_t kStreamFromBytesAt = 2U << 20U;
                     const auto kind = wse::asset::detect_audio_codec(raw_bytes, sound_name);
                     if (pcm->samples.size() * sizeof(pcm->samples[0]) >= kStreamFromBytesAt &&
-                        (kind == wse::asset::AudioCodecKind::ogg || kind == wse::asset::AudioCodecKind::mp3)) {
+                        (kind == wse::asset::AudioCodecKind::ogg || kind == wse::asset::AudioCodecKind::mp3 ||
+                         kind == wse::asset::AudioCodecKind::flac)) {
                         snd->is_stream = true;
                         if (allow_lazy_file) {
                             snd->lazy_file = true;
@@ -1138,7 +1139,8 @@ private:
             snd.lazy_file = true;
             return true;
         }
-        if (kind != wse::asset::AudioCodecKind::ogg && kind != wse::asset::AudioCodecKind::mp3) return false;
+        if (kind != wse::asset::AudioCodecKind::ogg && kind != wse::asset::AudioCodecKind::mp3 &&
+            kind != wse::asset::AudioCodecKind::flac) return false;
         std::string err;
         const auto probe = wse::asset::open_audio_stream(raw_bytes, name, codec, &err);
         if (!probe || probe->total_frames() == 0U || probe->sample_rate() == 0U || probe->channels() == 0U) {

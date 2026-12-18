@@ -156,8 +156,9 @@ target_link_libraries(wse_lua PRIVATE wse_engine lua51)
 wse_apply_strict_warnings(wse_lua)
 
 # Third-party public-domain / MIT-0 compressed audio decoders (slice P6):
-# stb_vorbis.c (Ogg Vorbis) and dr_mp3.h (MP3). Cached under engine/build/third_party/audio/
-# when built via build_host.ps1, or fetched per build directory with SHA-256 verification.
+# stb_vorbis.c (Ogg Vorbis), dr_mp3.h (MP3), and dr_flac.h (FLAC). Cached under
+# engine/build/third_party/audio/ when built via build_host.ps1, or fetched per
+# build directory with SHA-256 verification.
 set(WSE_STB_VORBIS_URL
     "https://raw.githubusercontent.com/nothings/stb/9600522de53973336fa033a289858a4354cbb04c/stb_vorbis.c")
 set(WSE_STB_VORBIS_SHA256
@@ -166,6 +167,10 @@ set(WSE_DR_MP3_URL
     "https://raw.githubusercontent.com/mackron/dr_libs/f12e197fd462e4c22873fbd70d11b1d2f2c1dc3c/dr_mp3.h")
 set(WSE_DR_MP3_SHA256
     "7a6cc38b0afdb55cfc9eec991d9169d67beb8fd910be2995121510cdaa99c356")
+set(WSE_DR_FLAC_URL
+    "https://raw.githubusercontent.com/mackron/dr_libs/f12e197fd462e4c22873fbd70d11b1d2f2c1dc3c/dr_flac.h")
+set(WSE_DR_FLAC_SHA256
+    "3f010d3142a5b9df80a0bd8b325de54317468b1aff85abb257c86dbfefe9bd2a")
 
 # Every configure re-hashes the files actually compiled, wherever they came from:
 # a mismatch in a user-supplied or source-tree cache is fatal; a stale copy in the
@@ -200,7 +205,8 @@ endfunction()
 
 if(NOT DEFINED WSE_AUDIO_THIRD_PARTY_DIR AND
    EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/build/third_party/audio/stb_vorbis.c" AND
-   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/build/third_party/audio/dr_mp3.h")
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/build/third_party/audio/dr_mp3.h" AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/engine/build/third_party/audio/dr_flac.h")
     set(WSE_AUDIO_THIRD_PARTY_DIR
         "${CMAKE_CURRENT_SOURCE_DIR}/engine/build/third_party/audio")
 endif()
@@ -217,6 +223,8 @@ wse_fetch_audio_vendor_file("${wse_audio_third_party_dir}" stb_vorbis.c
     "${WSE_STB_VORBIS_URL}" "${WSE_STB_VORBIS_SHA256}" ${wse_audio_may_download})
 wse_fetch_audio_vendor_file("${wse_audio_third_party_dir}" dr_mp3.h
     "${WSE_DR_MP3_URL}" "${WSE_DR_MP3_SHA256}" ${wse_audio_may_download})
+wse_fetch_audio_vendor_file("${wse_audio_third_party_dir}" dr_flac.h
+    "${WSE_DR_FLAC_URL}" "${WSE_DR_FLAC_SHA256}" ${wse_audio_may_download})
 
 add_library(wse_audio_vendor STATIC
     engine/src/audio/wse_audio_vendor.cpp
