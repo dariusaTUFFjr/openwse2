@@ -97,10 +97,9 @@ object SaveManager {
         characterDirs(filesDir).first()
 
     internal fun sanitizeCharacterFileName(rawName: String?): String? {
-        val base = rawName.orEmpty()
-            .replace('\\', '/')
-            .substringAfterLast('/')
-            .trim()
+        val normalized = rawName.orEmpty().replace('\\', '/')
+        if (normalized.split('/').any { it == ".." }) return null
+        val base = normalized.substringAfterLast('/').trim()
         if (base.isEmpty() || base == "." || base == ".." || base.contains("..")) return null
         if (!base.lowercase().endsWith(".txt")) return null
         val stem = base.dropLast(4)
