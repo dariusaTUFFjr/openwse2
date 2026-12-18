@@ -42,6 +42,7 @@ fun SaveManagerDialog(
     onRestoreBackup: (SaveSlotEntry, SaveBackupEntry) -> Unit,
     onDeleteSave: (SaveSlotEntry) -> Unit,
     onImportCharacter: () -> Unit = {},
+    onEditCharacter: (CharacterFileEntry) -> Unit = {},
     onExportCharacter: (CharacterFileEntry) -> Unit = {},
     onPickMirrorFolder: () -> Unit,
     onClearMirrorFolder: () -> Unit,
@@ -201,10 +202,16 @@ fun SaveManagerDialog(
                             supporting = stringResource(R.string.chars_row_sub, kb, formattedDate),
                             showDivider = false
                         )
-                        WseTextButton(
-                            text = stringResource(R.string.common_export),
-                            onClick = { onExportCharacter(character) }
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WseTextButton(
+                                text = stringResource(R.string.chars_edit),
+                                onClick = { onEditCharacter(character) }
+                            )
+                            WseTextButton(
+                                text = stringResource(R.string.common_export),
+                                onClick = { onExportCharacter(character) }
+                            )
+                        }
                     }
                 }
             }

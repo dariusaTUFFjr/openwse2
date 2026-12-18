@@ -790,6 +790,45 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openCharacterEditor(character: CharacterFileEntry) {
+        executor.execute {
+            val (doc, err) = SaveManager.readCharacterDocument(app, character.file)
+            mainHandler.post {
+                if (isCleared.get()) return@post
+                if (doc != null) {
+                    _saveManagerState.value = _saveManagerState.value.copy(
+                        editingCharacter = CharacterEditorState(character, doc)
+                    )
+                } else {
+                    _saveManagerState.value = _saveManagerState.value.copy(
+                        statusMessage = err ?: AppLanguage.getString(app, R.string.chars_err_file_missing)
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissCharacterEditor() {
+        _saveManagerState.value = _saveManagerState.value.copy(editingCharacter = null)
+    }
+
+    fun saveCharacterEdits(updatedValues: Map<Int, String>) {
+        val editing = _saveManagerState.value.editingCharacter ?: return
+        executor.execute {
+            val (ok, msg) = SaveManager.saveCharacterDocument(app, editing.entry.file, editing.document, updatedValues)
+            mainHandler.post {
+                if (!isCleared.get()) {
+                    if (ok && _saveManagerState.value.editingCharacter === editing) {
+                        _saveManagerState.value = _saveManagerState.value.copy(editingCharacter = null)
+                    } else if (!ok) {
+                        _saveManagerState.value = _saveManagerState.value.copy(statusMessage = msg)
+                    }
+                }
+            }
+            if (ok) refreshSaveManager(statusMessage = msg)
+        }
+    }
+
     fun onSaveMirrorPicked(uri: Uri) {
         val label = quickTreeDisplayName(uri)
         if (prefs().getString(KEY_SAVE_MIRROR_URI, null) != uri.toString()) {

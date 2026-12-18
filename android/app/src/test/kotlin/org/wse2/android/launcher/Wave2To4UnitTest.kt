@@ -494,4 +494,46 @@ class Wave2To4UnitTest {
         val listed = SaveManager.listCharacters(filesDir)
         assertEquals(listOf("aono.txt", "legacy.txt"), listed.map { it.fileName })
     }
+
+    @Test
+    fun characterFileCodec_roundTripsLosslesslyAndEditsTargetedFields() {
+        val raw = listOf(
+            "charfile_version = 1",
+            "name = Aono",
+            "money = 500",
+            "# mod comment",
+            "strength = 12",
+            "path-finding = 3",
+            "one_handed_weapons = 120",
+            "custom_mod_flag = 7",
+            "face_key_1 = 0x0000000000000000"
+        ).joinToString("\r\n") + "\r\n"
+
+        val doc = CharacterFileCodec.parse(raw)
+        assertEquals("\r\n", doc.lineEnding)
+        assertTrue(doc.trailingNewline)
+        assertEquals(raw, CharacterFileCodec.serialize(doc, emptyMap()))
+
+        val byKey = doc.fields.associateBy { it.key }
+        assertEquals(CharacterSection.PROFILE, byKey.getValue("money").section)
+        assertEquals(CharacterSection.ATTRIBUTES, byKey.getValue("strength").section)
+        assertEquals(CharacterSection.SKILLS, byKey.getValue("path-finding").section)
+        assertEquals(CharacterSection.WEAPONS, byKey.getValue("one_handed_weapons").section)
+        assertEquals(CharacterSection.OTHER, byKey.getValue("custom_mod_flag").section)
+        assertFalse(byKey.getValue("face_key_1").isNumeric)
+
+        val edited = CharacterFileCodec.serialize(
+            doc,
+            mapOf(
+                byKey.getValue("name").lineIndex to "Sir Aono\r\nevil = 1",
+                byKey.getValue("money").lineIndex to "99999",
+                byKey.getValue("strength").lineIndex to "30"
+            )
+        )
+        assertTrue(edited.contains("name = Sir Aonoevil = 1\r\n"))
+        assertTrue(edited.contains("money = 99999\r\n"))
+        assertTrue(edited.contains("strength = 30\r\n"))
+        assertTrue(edited.contains("# mod comment\r\n"))
+        assertTrue(edited.contains("custom_mod_flag = 7\r\n"))
+    }
 }

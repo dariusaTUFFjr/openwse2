@@ -276,11 +276,21 @@ fun LauncherApp(
             onRestoreBackup = viewModel::restoreSaveBackup,
             onDeleteSave = viewModel::deleteSaveSlot,
             onImportCharacter = viewModel::requestImportCharacter,
+            onEditCharacter = viewModel::openCharacterEditor,
             onExportCharacter = viewModel::requestExportCharacter,
             onPickMirrorFolder = viewModel::requestPickSaveMirror,
             onClearMirrorFolder = viewModel::clearSaveMirror,
             onSyncMirrorNow = { viewModel.syncSaveMirrorNow(silentIfUnset = false) },
             onDismiss = viewModel::dismissSaveManager
+        )
+    }
+
+    saveManagerState.editingCharacter?.let { editing ->
+        CharacterEditorDialog(
+            fileName = editing.entry.fileName,
+            document = editing.document,
+            onSave = viewModel::saveCharacterEdits,
+            onDismiss = viewModel::dismissCharacterEditor
         )
     }
 

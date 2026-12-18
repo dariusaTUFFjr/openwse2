@@ -125,6 +125,37 @@ object SaveManager {
         }
     }
 
+    fun readCharacterDocument(context: Context, charFile: File): Pair<CharacterDocument?, String?> {
+        if (!charFile.isFile) return null to AppLanguage.getString(context, R.string.chars_err_file_missing)
+        if (charFile.length() > MAX_CHARACTER_FILE_BYTES.toLong()) {
+            return null to AppLanguage.getString(context, R.string.chars_err_bad_size)
+        }
+        return try {
+            val text = charFile.readText(Charsets.UTF_8)
+            CharacterFileCodec.parse(text) to null
+        } catch (t: Throwable) {
+            null to (t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun saveCharacterDocument(
+        context: Context,
+        charFile: File,
+        doc: CharacterDocument,
+        updatedValues: Map<Int, String>
+    ): Pair<Boolean, String> {
+        val text = CharacterFileCodec.serialize(doc, updatedValues)
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > MAX_CHARACTER_FILE_BYTES) {
+            return false to AppLanguage.getString(context, R.string.chars_err_bad_size)
+        }
+        return if (writeAtomicNoBackup(charFile, bytes)) {
+            true to AppLanguage.getString(context, R.string.chars_editor_saved, charFile.name)
+        } else {
+            false to AppLanguage.getString(context, R.string.saves_err_write_failed, charFile.name)
+        }
+    }
+
     fun listCharacters(filesDir: File): List<CharacterFileEntry> {
         val byLowerName = LinkedHashMap<String, CharacterFileEntry>()
         for (dir in characterDirs(filesDir)) {

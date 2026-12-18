@@ -59,4 +59,14 @@
     <string name="chars_err_file_missing">Character file does not exist.</string>
     <string name="chars_err_bad_name">Invalid character filename. Use a .txt file.</string>
     <string name="chars_err_bad_size">Character file is empty or too large (max 2 MB).</string>
+
+    <string name="chars_edit">Edit</string>
+    <string name="chars_editor_title">Edit %1$s</string>
+    <string name="chars_editor_search">Search stat (e.g. money, strength)…</string>
+    <string name="chars_editor_all">All</string>
+    <string name="chars_editor_no_matches">No stats match your filter.</string>
+    <string name="chars_editor_save_count">Save (%1$d)</string>
+    <string name="chars_editor_edited">Edited</string>
+    <string name="chars_editor_edited_count">%1$d edited</string>
+    <string name="chars_editor_saved">Saved changes to %1$s.</string>
 </resources>

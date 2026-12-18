@@ -328,11 +328,17 @@ data class R4UiState(
     val saveBackupsBytes: Long = 0L
 )
 
+data class CharacterEditorState(
+    val entry: CharacterFileEntry,
+    val document: CharacterDocument
+)
+
 data class SaveManagerUiState(
     val visible: Boolean = false,
     val moduleName: String = "Native",
     val saves: List<SaveSlotEntry> = emptyList(),
     val characters: List<CharacterFileEntry> = emptyList(),
+    val editingCharacter: CharacterEditorState? = null,
     val mirrorFolderLabel: String? = null,
     val statusMessage: String? = null
 )
