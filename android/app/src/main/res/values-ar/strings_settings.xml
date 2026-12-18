@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_water_waves">أمواج الماء</string>
+    <string name="settings_look_at_head">الموضع الحقيقي للرأس</string>
+    <string name="settings_look_at_head_supporting">تُوجَّه المحادثات نحو الموضع الفعلي للرأس</string>
+    <string name="settings_framerate_independent_camera">كاميرا مستقلة عن معدل الإطارات</string>
+</resources>

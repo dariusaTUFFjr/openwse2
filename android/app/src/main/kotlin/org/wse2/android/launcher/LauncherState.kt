@@ -332,6 +332,7 @@ data class SaveManagerUiState(
     val visible: Boolean = false,
     val moduleName: String = "Native",
     val saves: List<SaveSlotEntry> = emptyList(),
+    val characters: List<CharacterFileEntry> = emptyList(),
     val mirrorFolderLabel: String? = null,
     val statusMessage: String? = null
 )
@@ -368,6 +369,10 @@ sealed interface LauncherEvent {
     data class ExportSaveRequested(val slot: SaveSlotEntry) : LauncherEvent
 
     data object ImportSaveRequested : LauncherEvent
+
+    data class ExportCharacterRequested(val character: CharacterFileEntry) : LauncherEvent
+
+    data object ImportCharacterRequested : LauncherEvent
 
     data object PickSaveMirrorRequested : LauncherEvent
 

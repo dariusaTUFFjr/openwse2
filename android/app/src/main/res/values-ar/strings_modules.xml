@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modules_installed_count">%1$d مثبت</string>
+    <string name="modules_install_folder">مجلد التثبيت</string>
+    <string name="modules_no_folder_selected">لم يتم اختيار مجلد Warband</string>
+    <string name="modules_scanning_short">جارٍ فحص %1$s…</string>
+    <string name="modules_scanning_detail">جارٍ فحص %1$s بحثاً عن Modules/*/module.ini…</string>
+    <string name="modules_empty_title_with_folder">لم يتم العثور على مودات</string>
+    <string name="modules_empty_title_no_folder">اختر مجلد Warband</string>
+    <string name="modules_empty_default">اختر مجلد Warband لاكتشاف المودات.</string>
+    <string name="modules_empty_rescan">لم يتم تحميل أي مودات. اضغط إعادة الفحص لفحص هذا المجلد.</string>
+    <string name="modules_empty_none_in_tree">لم يتم العثور على مجلدات Modules/*/module.ini في المسار المحدد.</string>
+
+    <string name="modules_scripts_present">موجود</string>
+    <string name="modules_scripts_missing">مفقود</string>
+    <string name="modules_install_files_missing">%1$d ملفات مفقودة</string>
+    <string name="modules_install_check_failed">فشل التحقق</string>
+    <string name="modules_selected_section">المود المحدد</string>
+    <string name="modules_metric_path">المسار</string>
+    <string name="modules_metric_install_check">فحص التثبيت</string>
+    <string name="modules_metric_brf_resources">موارد BRF</string>
+    <string name="modules_brf_resources_value">%1$d مشترك + %2$d للمود</string>
+    <string name="modules_view_missing_files">عرض الملفات المفقودة</string>
+    <string name="modules_play_module">تشغيل %1$s</string>
+</resources>

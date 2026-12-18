@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">الرئيسية</string>
+    <string name="tab_modules">المودات</string>
+    <string name="tab_settings">الإعدادات</string>
+    <string name="tab_advanced">متقدم</string>
+</resources>

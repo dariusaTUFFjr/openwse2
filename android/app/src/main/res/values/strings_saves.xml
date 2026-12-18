@@ -49,4 +49,14 @@
     <string name="zip_status_progress_parts">Verified &amp; imported %1$d parts from %2$s…</string>
     <string name="zip_status_done">Verified &amp; imported %1$d code parts, %2$d textures.</string>
     <string name="zip_err_open">Could not open %1$s.</string>
+
+    <string name="chars_section_title">Characters (.txt)</string>
+    <string name="chars_import_txt">Import .txt</string>
+    <string name="chars_empty">No exported character files found yet. Export a character in-game to manage it here.</string>
+    <string name="chars_row_sub">%1$d KB · %2$s</string>
+    <string name="chars_exported_ok">Exported character %1$s.</string>
+    <string name="chars_imported_ok">Imported character %1$s.</string>
+    <string name="chars_err_file_missing">Character file does not exist.</string>
+    <string name="chars_err_bad_name">Invalid character filename. Use a .txt file.</string>
+    <string name="chars_err_bad_size">Character file is empty or too large (max 2 MB).</string>
 </resources>

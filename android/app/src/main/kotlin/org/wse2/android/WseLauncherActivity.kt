@@ -143,6 +143,22 @@ class WseLauncherActivity : ComponentActivity() {
         viewModel.onExportSavePicked(uri)
     }
 
+    private val importCharacterLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        viewModel.onImportCharacterPicked(uri)
+    }
+
+    private val exportCharacterLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        viewModel.onExportCharacterPicked(uri)
+    }
+
     private val pickSaveMirrorLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -247,6 +263,8 @@ class WseLauncherActivity : ComponentActivity() {
                     onLaunchRecompVulkan = { event -> launchRecompVulkanActivity(event) },
                     onImportSave = { openImportSavePicker() },
                     onExportSave = { slot -> openExportSavePicker(slot.fileName) },
+                    onImportCharacter = { openImportCharacterPicker() },
+                    onExportCharacter = { ch -> openExportCharacterPicker(ch.fileName) },
                     onPickSaveMirror = { openSaveMirrorPicker() },
                     onPickButtonIcon = { openButtonIconPicker() }
                 )
@@ -410,6 +428,24 @@ class WseLauncherActivity : ComponentActivity() {
             putExtra(Intent.EXTRA_TITLE, suggestedName)
         }
         exportSaveLauncher.launch(intent)
+    }
+
+    private fun openImportCharacterPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/octet-stream"))
+        }
+        importCharacterLauncher.launch(intent)
+    }
+
+    private fun openExportCharacterPicker(suggestedName: String) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, suggestedName)
+        }
+        exportCharacterLauncher.launch(intent)
     }
 
     private fun openSaveMirrorPicker() {

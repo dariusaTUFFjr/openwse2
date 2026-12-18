@@ -34,12 +34,15 @@ import java.util.Date
 fun SaveManagerDialog(
     moduleName: String,
     saves: List<SaveSlotEntry>,
+    characters: List<CharacterFileEntry> = emptyList(),
     mirrorFolderLabel: String?,
     statusMessage: String?,
     onImportSave: () -> Unit,
     onExportSave: (SaveSlotEntry) -> Unit,
     onRestoreBackup: (SaveSlotEntry, SaveBackupEntry) -> Unit,
     onDeleteSave: (SaveSlotEntry) -> Unit,
+    onImportCharacter: () -> Unit = {},
+    onExportCharacter: (CharacterFileEntry) -> Unit = {},
     onPickMirrorFolder: () -> Unit,
     onClearMirrorFolder: () -> Unit,
     onSyncMirrorNow: () -> Unit,
@@ -166,6 +169,42 @@ fun SaveManagerDialog(
                             }
                         }
                         LauncherSectionDivider()
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.chars_section_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary
+                    )
+                    WseTextButton(
+                        text = stringResource(R.string.chars_import_txt),
+                        onClick = onImportCharacter
+                    )
+                }
+                if (characters.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.chars_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                } else {
+                    for (character in characters) {
+                        val kb = (character.sizeBytes + 1023L) / 1024L
+                        val formattedDate = dateFmt.format(Date(character.lastModifiedMs))
+                        WseListRow(
+                            title = character.fileName,
+                            supporting = stringResource(R.string.chars_row_sub, kb, formattedDate),
+                            showDivider = false
+                        )
+                        WseTextButton(
+                            text = stringResource(R.string.common_export),
+                            onClick = { onExportCharacter(character) }
+                        )
                     }
                 }
             }

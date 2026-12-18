@@ -3,6 +3,8 @@ package org.wse2.android.launcher
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
 import org.json.JSONObject
 import org.wse2.android.AppLanguage
 import org.wse2.android.R
@@ -25,6 +27,13 @@ data class SaveHeaderInfo(
 data class SaveBackupEntry(
     val file: File,
     val backupIndex: Int,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long
+)
+
+data class CharacterFileEntry(
+    val file: File,
+    val fileName: String,
     val sizeBytes: Long,
     val lastModifiedMs: Long
 )
@@ -72,6 +81,123 @@ object SaveManager {
 
     fun primarySaveDir(filesDir: File, moduleName: String): File =
         savegameDirs(filesDir, moduleName).first()
+
+    private const val MAX_CHARACTER_FILE_BYTES = 2 * 1024 * 1024
+
+    fun characterDirs(filesDir: File): List<File> {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val user = UserStorage.userDir(filesDir)
+        return listOf(
+            File(user, "Documents/Mount&Blade Warband WSE2/Characters"),
+            File(user, "Documents/Mount&Blade Warband/Characters")
+        )
+    }
+
+    fun primaryCharacterDir(filesDir: File): File =
+        characterDirs(filesDir).first()
+
+    internal fun sanitizeCharacterFileName(rawName: String?): String? {
+        val base = rawName.orEmpty()
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .trim()
+        if (base.isEmpty() || base == "." || base == ".." || base.contains("..")) return null
+        if (!base.lowercase().endsWith(".txt")) return null
+        val stem = base.dropLast(4)
+            .filter { it.isLetterOrDigit() || it in setOf('_', '-', ' ') }
+            .trim()
+        if (stem.isEmpty()) return null
+        return "$stem.txt"
+    }
+
+    private fun writeAtomicNoBackup(target: File, bytes: ByteArray): Boolean {
+        return try {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.wse_tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun listCharacters(filesDir: File): List<CharacterFileEntry> {
+        val byLowerName = LinkedHashMap<String, CharacterFileEntry>()
+        for (dir in characterDirs(filesDir)) {
+            if (!dir.isDirectory) continue
+            val files = dir.listFiles() ?: continue
+            for (f in files) {
+                if (!f.isFile || !f.name.lowercase().endsWith(".txt")) continue
+                val key = f.name.lowercase()
+                val prev = byLowerName[key]
+                if (prev == null || f.lastModified() > prev.lastModifiedMs) {
+                    byLowerName[key] = CharacterFileEntry(
+                        file = f,
+                        fileName = f.name,
+                        sizeBytes = f.length(),
+                        lastModifiedMs = f.lastModified()
+                    )
+                }
+            }
+        }
+        return byLowerName.values.sortedBy { it.fileName.lowercase() }
+    }
+
+    fun exportCharacterToUri(context: Context, charFile: File, destUri: Uri): Pair<Boolean, String> {
+        if (!charFile.isFile) return false to AppLanguage.getString(context, R.string.chars_err_file_missing)
+        return try {
+            context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+                charFile.inputStream().use { input -> input.copyTo(out, 1 shl 14) }
+            } ?: return false to AppLanguage.getString(context, R.string.saves_err_dest_open)
+            true to AppLanguage.getString(context, R.string.chars_exported_ok, charFile.name)
+        } catch (t: Throwable) {
+            false to AppLanguage.getString(context, R.string.saves_err_export_failed, t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun importCharacterFromUri(context: Context, srcUri: Uri, filesDir: File): Pair<Boolean, String> {
+        var displayName: String? = null
+        try {
+            context.contentResolver.query(srcUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) displayName = c.getString(0)
+            }
+        } catch (_: Throwable) {
+        }
+        val safeName = sanitizeCharacterFileName(displayName ?: srcUri.lastPathSegment)
+            ?: return false to AppLanguage.getString(context, R.string.chars_err_bad_name)
+        val bytes = try {
+            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_CHARACTER_FILE_BYTES) {
+                        return false to AppLanguage.getString(context, R.string.chars_err_bad_size)
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            } ?: return false to AppLanguage.getString(context, R.string.saves_err_read_selected)
+        } catch (t: Throwable) {
+            return false to AppLanguage.getString(context, R.string.saves_err_open_file, t.message ?: t.javaClass.simpleName)
+        }
+        if (bytes.isEmpty()) {
+            return false to AppLanguage.getString(context, R.string.chars_err_bad_size)
+        }
+        val dest = File(primaryCharacterDir(filesDir), safeName)
+        return if (writeAtomicNoBackup(dest, bytes)) {
+            true to AppLanguage.getString(context, R.string.chars_imported_ok, safeName)
+        } else {
+            false to AppLanguage.getString(context, R.string.saves_err_write_failed, safeName)
+        }
+    }
 
     /**
      * Parses a Warband `.sav` header using native Phase 2A `savegame.h` when available,

@@ -26,7 +26,7 @@ object AppLanguage {
     )
 
     // Picker order: System default, English, Russian second, then Simplified Chinese, Spanish,
-    // Brazilian Portuguese, German, Japanese.
+    // Brazilian Portuguese, German, Japanese, Arabic.
     val OPTIONS: List<Option> = listOf(
         Option("", null),
         Option("en", "English"),
@@ -35,7 +35,8 @@ object AppLanguage {
         Option("es", "Español"),
         Option("pt-BR", "Português (Brasil)"),
         Option("de", "Deutsch"),
-        Option("ja", "日本語")
+        Option("ja", "日本語"),
+        Option("ar", "العربية")
     )
 
     private val SUPPORTED_TAGS: Set<String> = OPTIONS.map { it.tag }.toSet()

@@ -90,6 +90,8 @@ fun LauncherApp(
     onLaunchRecompVulkan: (LauncherEvent.LaunchRecompVulkan) -> Unit = {},
     onImportSave: () -> Unit = {},
     onExportSave: (SaveSlotEntry) -> Unit = {},
+    onImportCharacter: () -> Unit = {},
+    onExportCharacter: (CharacterFileEntry) -> Unit = {},
     onPickSaveMirror: () -> Unit = {},
     onPickButtonIcon: () -> Unit = {}
 ) {
@@ -164,6 +166,12 @@ fun LauncherApp(
                 }
                 is LauncherEvent.ExportSaveRequested -> {
                     onExportSave(event.slot)
+                }
+                is LauncherEvent.ImportCharacterRequested -> {
+                    onImportCharacter()
+                }
+                is LauncherEvent.ExportCharacterRequested -> {
+                    onExportCharacter(event.character)
                 }
                 is LauncherEvent.PickSaveMirrorRequested -> {
                     onPickSaveMirror()
@@ -260,12 +268,15 @@ fun LauncherApp(
         SaveManagerDialog(
             moduleName = saveManagerState.moduleName,
             saves = saveManagerState.saves,
+            characters = saveManagerState.characters,
             mirrorFolderLabel = saveManagerState.mirrorFolderLabel,
             statusMessage = saveManagerState.statusMessage,
             onImportSave = viewModel::requestImportSave,
             onExportSave = viewModel::requestExportSave,
             onRestoreBackup = viewModel::restoreSaveBackup,
             onDeleteSave = viewModel::deleteSaveSlot,
+            onImportCharacter = viewModel::requestImportCharacter,
+            onExportCharacter = viewModel::requestExportCharacter,
             onPickMirrorFolder = viewModel::requestPickSaveMirror,
             onClearMirrorFolder = viewModel::clearSaveMirror,
             onSyncMirrorNow = { viewModel.syncSaveMirrorNow(silentIfUnset = false) },

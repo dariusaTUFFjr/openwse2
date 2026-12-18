@@ -163,6 +163,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val availableUpdate: StateFlow<AvailableUpdate?> = _availableUpdate.asStateFlow()
 
     private var pendingExportSlot: SaveSlotEntry? = null
+    private var pendingExportCharacter: CharacterFileEntry? = null
     private var pendingLaunchAfterZip = false
     private val _gameLaunch = MutableStateFlow(GameLaunchState.IDLE)
     val gameLaunch: StateFlow<GameLaunchState> = _gameLaunch.asStateFlow()
@@ -716,11 +717,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val mirrorLabel = prefs().getString(KEY_SAVE_MIRROR_LABEL, null)
         executor.execute {
             val saves = SaveManager.listSaves(app.filesDir, mod)
+            val characters = SaveManager.listCharacters(app.filesDir)
             mainHandler.post {
                 if (!isCleared.get()) {
                     _saveManagerState.value = _saveManagerState.value.copy(
                         moduleName = mod,
                         saves = saves,
+                        characters = characters,
                         mirrorFolderLabel = mirrorLabel,
                         statusMessage = statusMessage
                     )
@@ -758,6 +761,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         pendingExportSlot = null
         executor.execute {
             val (_, msg) = SaveManager.exportSaveToUri(app, slot.file, uri)
+            refreshSaveManager(statusMessage = msg)
+        }
+    }
+
+    fun requestImportCharacter() {
+        _events.trySend(LauncherEvent.ImportCharacterRequested)
+    }
+
+    fun requestExportCharacter(character: CharacterFileEntry) {
+        pendingExportCharacter = character
+        _events.trySend(LauncherEvent.ExportCharacterRequested(character))
+    }
+
+    fun onImportCharacterPicked(uri: Uri) {
+        executor.execute {
+            val (_, msg) = SaveManager.importCharacterFromUri(app, uri, app.filesDir)
+            refreshSaveManager(statusMessage = msg)
+        }
+    }
+
+    fun onExportCharacterPicked(uri: Uri) {
+        val character = pendingExportCharacter ?: return
+        pendingExportCharacter = null
+        executor.execute {
+            val (_, msg) = SaveManager.exportCharacterToUri(app, character.file, uri)
             refreshSaveManager(statusMessage = msg)
         }
     }

@@ -1164,6 +1164,28 @@ struct VulkanD3d9Backend::Impl {
 
     bool initialized = false;
     bool gpu_ready = false;
+    bool device_lost_seen = false;
+    std::uint32_t vk_err_logs = 0U;
+
+    void note_vk_result_locked(const char* op, VkResult r) {
+        if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) return;
+        const bool lost = (r == VK_ERROR_DEVICE_LOST);
+        const bool first_loss = lost && !device_lost_seen;
+        if (!device_lost_seen) {
+            const std::string msg = std::string(op) + " returned VkResult=" + std::to_string(static_cast<int>(r));
+            last_error = msg;
+            if (first_loss || vk_err_logs < 8U) {
+                ++vk_err_logs;
+                std::fprintf(stderr, "vulkan-err: %s\n", msg.c_str());
+                std::fflush(stderr);
+                report.missing_features.push_back(msg);
+            }
+        }
+        if (lost) {
+            device_lost_seen = true;
+            gpu_ready = false;
+        }
+    }
 
     VkPhysicalDeviceProperties phys_props{};
     VkPhysicalDeviceFeatures phys_features{};
@@ -2604,7 +2626,10 @@ struct VulkanD3d9Backend::Impl {
                 }
             }
             if (sc_dirty || swapchain == VK_NULL_HANDLE) {
-                if (vk.device_wait_idle != nullptr) (void)vk.device_wait_idle(h.device);
+                if (vk.device_wait_idle != nullptr) {
+                    note_vk_result_locked("vkDeviceWaitIdle(recreate)", vk.device_wait_idle(h.device));
+                    if (!gpu_ready) return false;
+                }
                 if (!create_swapchain_for_surface_locked()) {
                     // Fall back to CPU window upload if swapchain cannot be recreated.
                     teardown_android_presentation_locked();
@@ -2620,12 +2645,17 @@ struct VulkanD3d9Backend::Impl {
             VkResult ar = vk.acquire_next_image(h.device, swapchain, 1'000'000'000ULL,
                                                 acquire_sem, VK_NULL_HANDLE, &img_idx);
             if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
-                if (vk.device_wait_idle != nullptr) (void)vk.device_wait_idle(h.device);
+                if (vk.device_wait_idle != nullptr) {
+                    note_vk_result_locked("vkDeviceWaitIdle(acquire)", vk.device_wait_idle(h.device));
+                    if (!gpu_ready) return false;
+                }
                 if (!create_swapchain_for_surface_locked()) return true;
                 ar = vk.acquire_next_image(h.device, swapchain, 1'000'000'000ULL,
                                            acquire_sem, VK_NULL_HANDLE, &img_idx);
             }
             if ((ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) || img_idx >= sc_images.size()) {
+                note_vk_result_locked("vkAcquireNextImageKHR", ar);
+                if (ar == VK_ERROR_DEVICE_LOST) return false;
                 if (ar == VK_ERROR_SURFACE_LOST_KHR) teardown_android_presentation_locked();
                 return true;
             }
@@ -2796,8 +2826,14 @@ struct VulkanD3d9Backend::Impl {
             pi.pSwapchains = &swapchain;
             pi.pImageIndices = &img_idx;
             const VkResult pr = vk.queue_present(h.graphics_queue, &pi);
-            if (pr == VK_ERROR_OUT_OF_DATE_KHR) sc_dirty = true;
-            if (pr == VK_SUBOPTIMAL_KHR) sc_check = true;
+            if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
+                sc_dirty = true;
+            } else if (pr == VK_SUBOPTIMAL_KHR) {
+                sc_check = true;
+            } else if (pr != VK_SUCCESS) {
+                note_vk_result_locked("vkQueuePresentKHR", pr);
+                if (pr == VK_ERROR_DEVICE_LOST) return false;
+            }
 
             if (do_rb) {
                 alloc.invalidate(readback_mem, 0U, rb_bytes);
@@ -3513,7 +3549,11 @@ struct VulkanD3d9Backend::Impl {
     // Waits for the current slot's last submit and frees what it retired.
     void wait_current_slot() {
         if (frame_in_flight) {
-            (void)vk.wait_for_fences(h.device, 1U, &frame_fence, VK_TRUE, 10'000'000'000ULL);
+            const VkResult wr = vk.wait_for_fences(h.device, 1U, &frame_fence, VK_TRUE, 10'000'000'000ULL);
+            if (wr != VK_SUCCESS) {
+                note_vk_result_locked("vkWaitForFences(frame)", wr);
+                return;
+            }
             frame_in_flight = false;
             completed_frame = std::max(completed_frame, fence_frame);
             completed_serial = std::max(completed_serial, fence_serial);
@@ -3523,12 +3563,19 @@ struct VulkanD3d9Backend::Impl {
     // Ends and submits the current slot's uploads and frame commands (uploads first), signalling
     // `frame_fence`. `wait`: block until they finish (readback, mid-frame flush).
     bool submit_frame_locked(VkSemaphore wait_sem, VkPipelineStageFlags wait_stage, VkSemaphore signal_sem, bool wait) {
+        if (!gpu_ready) return false;
         flush_pending_draw();
         std::array<VkCommandBuffer, 2> cbs{};
         std::uint32_t n = 0;
         if (up_recording) {
             up_recording = false;
-            if (vk.end_cmd_buffer(up_cmd) == VK_SUCCESS) cbs[n++] = up_cmd;
+            const VkResult uer = vk.end_cmd_buffer(up_cmd);
+            if (uer == VK_SUCCESS) {
+                cbs[n++] = up_cmd;
+            } else {
+                note_vk_result_locked("vkEndCommandBuffer(up)", uer);
+                return false;
+            }
         }
         end_render_pass_locked();
         if (frame_recording) {
@@ -3541,7 +3588,11 @@ struct VulkanD3d9Backend::Impl {
                 frame_has_start_ts = false;
             }
             frame_recording = false;
-            if (vk.end_cmd_buffer(frame_cmd) != VK_SUCCESS) return false;
+            const VkResult fer = vk.end_cmd_buffer(frame_cmd);
+            if (fer != VK_SUCCESS) {
+                note_vk_result_locked("vkEndCommandBuffer(frame)", fer);
+                return false;
+            }
             cbs[n++] = frame_cmd;
         }
         if (n == 0U && wait_sem == VK_NULL_HANDLE && signal_sem == VK_NULL_HANDLE) return true;
@@ -3550,7 +3601,11 @@ struct VulkanD3d9Backend::Impl {
             alloc.flush(ubo_ring.mem, ubo_ring.flushed, ubo_ring.cursor - ubo_ring.flushed);
             ubo_ring.flushed = ubo_ring.cursor;
         }
-        if (vk.reset_fences(h.device, 1U, &frame_fence) != VK_SUCCESS) return false;
+        const VkResult rfr = vk.reset_fences(h.device, 1U, &frame_fence);
+        if (rfr != VK_SUCCESS) {
+            note_vk_result_locked("vkResetFences(frame)", rfr);
+            return false;
+        }
         VkSubmitInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         if (wait_sem != VK_NULL_HANDLE) {
@@ -3564,7 +3619,11 @@ struct VulkanD3d9Backend::Impl {
             si.signalSemaphoreCount = 1U;
             si.pSignalSemaphores = &signal_sem;
         }
-        if (vk.queue_submit(h.graphics_queue, 1U, &si, frame_fence) != VK_SUCCESS) return false;
+        const VkResult sr = vk.queue_submit(h.graphics_queue, 1U, &si, frame_fence);
+        if (sr != VK_SUCCESS) {
+            note_vk_result_locked("vkQueueSubmit(frame)", sr);
+            return false;
+        }
         frame_in_flight = true;
         fence_frame = frame_index;
         fence_serial = ++submit_serial;
@@ -3709,7 +3768,11 @@ struct VulkanD3d9Backend::Impl {
             if (i == cur_slot) continue;
             FrameSlot& s = slots[i];
             if (s.in_flight) {
-                (void)vk.wait_for_fences(h.device, 1U, &s.fence, VK_TRUE, 10'000'000'000ULL);
+                const VkResult wr = vk.wait_for_fences(h.device, 1U, &s.fence, VK_TRUE, 10'000'000'000ULL);
+                if (wr != VK_SUCCESS) {
+                    note_vk_result_locked("vkWaitForFences(slot)", wr);
+                    continue;
+                }
                 s.in_flight = false;
                 completed_frame = std::max(completed_frame, s.fence_frame);
                 completed_serial = std::max(completed_serial, s.fence_serial);
@@ -5122,20 +5185,26 @@ void main() {
     }
 
     bool submit_upload(VkCommandBuffer cmd, std::string* err = nullptr) {
-        if (vk.reset_fences(h.device, 1U, &upload_fence) != VK_SUCCESS) {
-            set_err(err, "vkResetFences(upload) failed");
+        const VkResult urfr = vk.reset_fences(h.device, 1U, &upload_fence);
+        if (urfr != VK_SUCCESS) {
+            note_vk_result_locked("vkResetFences(upload)", urfr);
+            if (err != nullptr && err != &last_error) *err = last_error;
             return false;
         }
         VkSubmitInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1U;
         si.pCommandBuffers = &cmd;
-        if (vk.queue_submit(h.graphics_queue, 1U, &si, upload_fence) != VK_SUCCESS) {
-            set_err(err, "vkQueueSubmit(upload) failed");
+        const VkResult usr = vk.queue_submit(h.graphics_queue, 1U, &si, upload_fence);
+        if (usr != VK_SUCCESS) {
+            note_vk_result_locked("vkQueueSubmit(upload)", usr);
+            if (err != nullptr && err != &last_error) *err = last_error;
             return false;
         }
-        if (vk.wait_for_fences(h.device, 1U, &upload_fence, VK_TRUE, 10'000'000'000ULL) != VK_SUCCESS) {
-            set_err(err, "vkWaitForFences(upload) timed out");
+        const VkResult uwr = vk.wait_for_fences(h.device, 1U, &upload_fence, VK_TRUE, 10'000'000'000ULL);
+        if (uwr != VK_SUCCESS) {
+            note_vk_result_locked("vkWaitForFences(upload)", uwr);
+            if (err != nullptr && err != &last_error) *err = last_error;
             return false;
         }
         return true;
@@ -8577,7 +8646,13 @@ bool VulkanD3d9Backend::reset(std::uint32_t width, std::uint32_t height, std::ui
         return true;
     }
     impl_->flush_frame_if_recording();
-    if (impl_->vk.device_wait_idle != nullptr) (void)impl_->vk.device_wait_idle(impl_->h.device);
+    if (impl_->vk.device_wait_idle != nullptr) {
+        impl_->note_vk_result_locked("vkDeviceWaitIdle(reset)", impl_->vk.device_wait_idle(impl_->h.device));
+        if (!impl_->gpu_ready) {
+            set_err(error_out, impl_->last_error);
+            return false;
+        }
+    }
     if (!impl_->create_backbuffer(width, height, error_out)) return false;
 #ifdef __ANDROID__
     if (impl_->active_window != nullptr) {

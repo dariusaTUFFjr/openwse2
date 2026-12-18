@@ -444,7 +444,7 @@ class Wave2To4UnitTest {
     @Test
     fun appLanguage_orderPersistsAndWrapsLocale() {
         assertEquals(
-            listOf("", "en", "ru", "zh-CN", "es", "pt-BR", "de", "ja"),
+            listOf("", "en", "ru", "zh-CN", "es", "pt-BR", "de", "ja", "ar"),
             AppLanguage.OPTIONS.map { it.tag }
         )
         assertEquals("Русский", AppLanguage.OPTIONS[2].nativeLabel)
@@ -469,5 +469,29 @@ class Wave2To4UnitTest {
         // Unknown tags normalize back to system default.
         AppLanguage.setTag(app, "xx-INVALID")
         assertEquals("", AppLanguage.getTag(app))
+    }
+
+    @Test
+    fun saveManager_sanitizeAndListCharacters() {
+        assertEquals("aono.txt", SaveManager.sanitizeCharacterFileName("aono.txt"))
+        assertEquals("aono.txt", SaveManager.sanitizeCharacterFileName("/storage/emulated/0/Download/aono.txt"))
+        assertEquals("بطل.txt", SaveManager.sanitizeCharacterFileName("بطل.txt"))
+        assertEquals("Hero.txt", SaveManager.sanitizeCharacterFileName("Hero .txt"))
+        assertNull(SaveManager.sanitizeCharacterFileName("Hero"))
+        assertNull(SaveManager.sanitizeCharacterFileName("foo.sav"))
+        assertNull(SaveManager.sanitizeCharacterFileName("../evil.txt"))
+        assertNull(SaveManager.sanitizeCharacterFileName("foo..bar.txt"))
+        assertNull(SaveManager.sanitizeCharacterFileName(".txt"))
+        assertNull(SaveManager.sanitizeCharacterFileName(""))
+
+        val filesDir = tmp.newFolder("chars_files")
+        val wse2Dir = SaveManager.primaryCharacterDir(filesDir).apply { mkdirs() }
+        val legacyDir = SaveManager.characterDirs(filesDir)[1].apply { mkdirs() }
+        File(legacyDir, "legacy.txt").writeText("name = Legacy\n")
+        File(wse2Dir, "aono.txt").writeText("name = Aono\n")
+        File(wse2Dir, "ignore.sav").writeText("not a character")
+
+        val listed = SaveManager.listCharacters(filesDir)
+        assertEquals(listOf("aono.txt", "legacy.txt"), listed.map { it.fileName })
     }
 }

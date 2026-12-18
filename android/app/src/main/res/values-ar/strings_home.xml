@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_play_starting">جارٍ البدء…</string>
+    <string name="home_play_game_open">اللعبة مفتوحة</string>
+    <string name="home_subtitle_scanning">جارٍ فحص المجلد بحثاً عن المودات…</string>
+    <string name="home_subtitle_no_modules">لم يتم العثور على مودات Warband في %1$s</string>
+    <string name="home_subtitle_pick_folder">اختر مجلد Mount &amp; Blade: Warband</string>
+
+    <string name="home_status_starting_reason">جارٍ تشغيل اللعبة. قد يستغرق ذلك بضع ثوانٍ.</string>
+    <string name="home_status_game_open_reason">اللعبة مفتوحة بالفعل. أغلقها لتشغيلها مجدداً.</string>
+    <string name="home_status_scanning_reason">جارٍ فحص %1$s بحثاً عن مودات Warband…</string>
+    <string name="home_status_no_folder">لم يتم اختيار مجلد</string>
+    <string name="home_status_no_folder_reason">اختر مجلد Warband الذي يحتوي على Modules/ و CommonRes/.</string>
+    <string name="home_status_no_module">لا يوجد مود</string>
+    <string name="home_status_no_module_reason">لم يتم تحديد أي مود لـ Warband.</string>
+    <string name="home_status_checking_files">جارٍ التحقق من ملفات Warband المطلوبة…</string>
+    <string name="home_status_ready">جاهز للتشغيل</string>
+    <string name="home_status_missing_files_reason">%1$d ملفات مطلوبة من Warband مفقودة.</string>
+
+    <string name="home_controls_editor">محرر الأزرار</string>
+    <string name="home_view_details">عرض التفاصيل</string>
+    <string name="home_choose_warband_folder">اختر مجلد Warband</string>
+    <string name="home_saves">الحفظ</string>
+    <string name="home_change_folder">تغيير المجلد</string>
+    <string name="home_modules_section">المودات</string>
+    <string name="home_all_modules">جميع المودات</string>
+
+    <string name="dialog_safe_mode_title">أُغلقت اللعبة بشكل غير متوقع</string>
+    <string name="dialog_safe_mode_text">تعمل Warband بشكل أكثر استقراراً على بعض الهواتف في الوضع الآمن. يكون أبطأ قليلاً، ويتم تجهيز اللعبة مجدداً على هذا الهاتف في المرة القادمة التي تبدأها فيها، مما يستغرق بعض الوقت.\n\nيمكنك تغيير ذلك لاحقاً من متقدم &gt; Strict memory ordering.</string>
+    <string name="dialog_safe_mode_confirm">استخدام الوضع الآمن</string>
+    <string name="dialog_safe_mode_dismiss">ليس الآن</string>
+
+    <string name="dialog_prepared_zip_title">استيراد كود اللعبة المُجهَّز على الكمبيوتر؟</string>
+    <string name="dialog_prepared_zip_unknown_size">حجم غير معروف</string>
+    <string name="dialog_prepared_zip_unknown_date">تاريخ غير معروف</string>
+    <string name="dialog_prepared_zip_text">تم العثور على %1$s (%2$s، آخر تعديل %3$s) في مجلد Warband.\n\nنظراً لأن هذا الأرشيف يحتوي على كود تنفيذي مُجهَّز على الكمبيوتر، سيتحقق WSE2 من كل ملف مقابل بصمة SHA-256 في manifest.json قبل الاستيراد.</string>
+    <string name="dialog_prepared_zip_confirm">التحقق والاستيراد</string>
+    <string name="dialog_verifying_zip_title">جارٍ التحقق من أرشيف الكمبيوتر…</string>
+
+    <string name="dialog_scan_error_title">تعذر قراءة هذا المجلد</string>
+    <string name="dialog_scan_error_confirm">اختر مجلداً آخر</string>
+
+    <string name="dialog_missing_files_title">ملفات مفقودة (%1$s)</string>
+    <string name="dialog_missing_files_header">لم يتم العثور على ملفات Warband التالية:</string>
+    <string name="dialog_missing_files_footer">اختر المجلد الذي يحتوي على Modules/ و CommonRes/.</string>
+
+    <string name="dialog_warband_not_found_title">لم يتم العثور على ملفات Warband</string>
+    <string name="dialog_warband_not_found_text">%1$s\n\nاضغط \"اختر المجلد\" وحدد مجلد Mount &amp; Blade: Warband نفسه (الذي يحتوي على Modules و Data و CommonRes).</string>
+
+    <string name="dialog_update_title">يتوفر تحديث (%1$s)</string>
+    <string name="dialog_update_text">يتوفر إصدار أحدث من WSE2 Android على GitHub (المثبت حالياً: %1$s).</string>
+    <string name="dialog_update_text_with_notes">يتوفر إصدار أحدث من WSE2 Android على GitHub (المثبت حالياً: %1$s).\n\n%2$s</string>
+    <string name="dialog_update_confirm">تنزيل</string>
+    <string name="dialog_update_dismiss">لاحقاً</string>
+</resources>
