@@ -1454,13 +1454,32 @@ public:
 
     void inject_mouse_delta(int dx, int dy) {
         record_session_input(SessionEventTag::input_mouse_delta, dx, dy);
-        const std::lock_guard<std::mutex> lock(m_);
-        if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
-        input_mode_ = ActiveInputMode::keyboard_mouse;
-        mouse_dx_ += dx;
-        mouse_dy_ += dy;
-        push_mouse_event_locked(0U, static_cast<std::uint32_t>(dx));
-        push_mouse_event_locked(4U, static_cast<std::uint32_t>(dy));
+        PostWindowMsgFn sink;
+        int cx = 0;
+        int cy = 0;
+        bool moved_cursor = false;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
+            input_mode_ = ActiveInputMode::keyboard_mouse;
+            mouse_dx_ += dx;
+            mouse_dy_ += dy;
+            push_mouse_event_locked(0U, static_cast<std::uint32_t>(dx));
+            push_mouse_event_locked(4U, static_cast<std::uint32_t>(dy));
+            if (dx != 0 || dy != 0) {
+                const int old_cx = cursor_x_;
+                const int old_cy = cursor_y_;
+                cursor_x_ = std::clamp(cursor_x_ + dx, 0, screen_w_ - 1);
+                cursor_y_ = std::clamp(cursor_y_ + dy, 0, screen_h_ - 1);
+                moved_cursor = (cursor_x_ != old_cx || cursor_y_ != old_cy);
+            }
+            cx = cursor_x_;
+            cy = cursor_y_;
+            sink = post_msg_;
+        }
+        if (moved_cursor && sink) {
+            sink(0x0200U, 0U, pack_lparam(cx, cy));  // WM_MOUSEMOVE
+        }
     }
 
     void inject_mouse_button(int button, bool down) {
@@ -2570,7 +2589,21 @@ private:
 
         if (t->is_look) {
             const float sens = 0.85F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
+            const int prev_mdx = mouse_dx_;
+            const int prev_mdy = mouse_dy_;
             add_mouse_delta_float_locked(dx * sens, dy * sens);
+            const int dmx = mouse_dx_ - prev_mdx;
+            const int dmy = mouse_dy_ - prev_mdy;
+            if (dmx != 0 || dmy != 0) {
+                const int old_cx = cursor_x_;
+                const int old_cy = cursor_y_;
+                cursor_x_ = std::clamp(cursor_x_ + dmx, 0, screen_w_ - 1);
+                cursor_y_ = std::clamp(cursor_y_ + dmy, 0, screen_h_ - 1);
+                if (cursor_x_ != old_cx || cursor_y_ != old_cy) {
+                    out_move_cx = cursor_x_;
+                    out_move_cy = cursor_y_;
+                }
+            }
             return;
         }
 

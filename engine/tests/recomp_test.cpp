@@ -10614,6 +10614,62 @@ int run_recomp_suite(const char* fixture_path) {
                    "batch_budget: every planned batch satisfies the 1.5 GiB per-thread RSS budget");
         }
     }
+    {
+        // Issue #12: Relative mouse deltas (captured Bluetooth mouse and touch-look) must also
+        // advance GetCursorPos and emit WM_MOUSEMOVE so scripted deathcams that poll cursor
+        // position instead of DirectInput deltas still rotate.
+        using namespace wse::recomp::shim;
+        RecompInputHub hub;
+        hub.set_screen_size(1920, 1080);
+        hub.on_show_cursor(false);
+        hub.set_inferred_scene(TouchScene::battle);
+        expect(hub.current_scene() == TouchScene::battle,
+               "issue12: setup enters TouchScene::battle");
+        hub.set_cursor_pos(960, 540);
+        std::uint32_t last_msg = 0U;
+        int move_count = 0;
+        int last_mx = -1;
+        int last_my = -1;
+        hub.set_window_msg_sink([&](std::uint32_t msg, std::uint64_t, std::uint64_t lp) {
+            if (msg == 0x0200U) {
+                last_msg = msg;
+                ++move_count;
+                last_mx = static_cast<int>(static_cast<std::int16_t>(lp & 0xFFFFULL));
+                last_my = static_cast<int>(static_cast<std::int16_t>((lp >> 16) & 0xFFFFULL));
+            }
+        });
+
+        hub.inject_mouse_delta(40, -25);
+        int cx = 0, cy = 0;
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 1000 && cy == 515,
+               "issue12: inject_mouse_delta advances cursor_x_/cursor_y_");
+        expect(last_msg == 0x0200U && move_count == 1 && last_mx == 1000 && last_my == 515,
+               "issue12: inject_mouse_delta emits WM_MOUSEMOVE with updated coords");
+
+        // Clamping at edge should not emit redundant WM_MOUSEMOVE.
+        hub.set_cursor_pos(1919, 0);
+        const int before_edge = move_count;
+        hub.inject_mouse_delta(50, -50);
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 1919 && cy == 0 && move_count == before_edge,
+               "issue12: clamped relative delta skips redundant WM_MOUSEMOVE");
+
+        // Zero delta should not emit WM_MOUSEMOVE even if cursor is off-screen.
+        hub.inject_mouse_delta(0, 0);
+        expect(move_count == before_edge,
+               "issue12: zero relative delta skips WM_MOUSEMOVE");
+
+        // Touch-look drag in battle must also advance cursor_x_/cursor_y_ and emit WM_MOUSEMOVE.
+        hub.set_cursor_pos(960, 540);
+        const int before_touch = move_count;
+        hub.on_touch_event(7, 0, 1300.0F, 500.0F);
+        hub.on_touch_event(7, 2, 1360.0F, 480.0F);
+        hub.on_touch_event(7, 1, 1360.0F, 480.0F);
+        hub.get_cursor_pos(cx, cy);
+        expect(cx > 960 && cy < 540 && move_count > before_touch,
+               "issue12: touch-look drag advances cursor position and emits WM_MOUSEMOVE");
+    }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");
         return 0;
