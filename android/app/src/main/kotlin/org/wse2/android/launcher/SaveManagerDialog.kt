@@ -2,6 +2,8 @@ package org.wse2.android.launcher
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -26,10 +29,13 @@ import org.wse2.android.launcher.ui.WseContentDialog
 import org.wse2.android.launcher.ui.WseDialog
 import org.wse2.android.launcher.ui.WseDialogAction
 import org.wse2.android.launcher.ui.WseListRow
+import org.wse2.android.launcher.ui.WseSecondaryButton
+import org.wse2.android.launcher.ui.WseSectionHeader
 import org.wse2.android.launcher.ui.WseTextButton
 import java.text.DateFormat
 import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SaveManagerDialog(
     moduleName: String,
@@ -69,7 +75,7 @@ fun SaveManagerDialog(
                     .fillMaxWidth()
                     .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!statusMessage.isNullOrBlank()) {
                     Text(
@@ -79,11 +85,7 @@ fun SaveManagerDialog(
                     )
                 }
 
-                Text(
-                    text = stringResource(R.string.saves_mirror_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary
-                )
+                WseSectionHeader(title = stringResource(R.string.saves_mirror_title))
                 Text(
                     text = if (mirrorFolderLabel.isNullOrBlank()) {
                         stringResource(R.string.saves_mirror_unconfigured)
@@ -93,8 +95,11 @@ fun SaveManagerDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WseTextButton(
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WseSecondaryButton(
                         text = if (mirrorFolderLabel.isNullOrBlank()) {
                             stringResource(R.string.saves_mirror_pick)
                         } else {
@@ -103,22 +108,32 @@ fun SaveManagerDialog(
                         onClick = onPickMirrorFolder
                     )
                     if (!mirrorFolderLabel.isNullOrBlank()) {
-                        WseTextButton(text = stringResource(R.string.saves_mirror_sync_now), onClick = onSyncMirrorNow)
-                        WseTextButton(text = stringResource(R.string.saves_mirror_turn_off), onClick = onClearMirrorFolder)
+                        WseSecondaryButton(
+                            text = stringResource(R.string.saves_mirror_sync_now),
+                            onClick = onSyncMirrorNow
+                        )
+                        WseTextButton(
+                            text = stringResource(R.string.saves_mirror_turn_off),
+                            onClick = onClearMirrorFolder
+                        )
                     }
                 }
 
                 LauncherSectionDivider()
 
+                WseSectionHeader(
+                    title = stringResource(R.string.saves_section_title),
+                    badge = if (saves.isNotEmpty()) saves.size.toString() else null
+                )
                 if (saves.isEmpty()) {
                     Text(
                         text = stringResource(R.string.saves_empty_for_module, moduleName),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                        modifier = Modifier.padding(vertical = 4.dp)
                     )
                 } else {
-                    for (slot in saves) {
+                    for ((idx, slot) in saves.withIndex()) {
                         val headline = if (slot.header.valid) {
                             val who = slot.header.playerName.ifBlank { slot.header.saveName.ifBlank { slot.fileName } }
                             stringResource(R.string.saves_slot_headline, who, slot.header.day, slot.header.playerLevel)
@@ -147,9 +162,9 @@ fun SaveManagerDialog(
                             supporting = sub,
                             showDivider = false
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!slot.deleted) {
-                                WseTextButton(
+                                WseSecondaryButton(
                                     text = stringResource(R.string.common_export),
                                     onClick = { onExportSave(slot) }
                                 )
@@ -169,20 +184,25 @@ fun SaveManagerDialog(
                                 }
                             }
                         }
-                        LauncherSectionDivider()
+                        if (idx < saves.lastIndex) {
+                            LauncherSectionDivider()
+                        }
                     }
                 }
 
+                LauncherSectionDivider()
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = stringResource(R.string.chars_section_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.primary
+                    WseSectionHeader(
+                        title = stringResource(R.string.chars_section_title),
+                        badge = if (characters.isNotEmpty()) characters.size.toString() else null,
+                        modifier = Modifier.weight(1f)
                     )
-                    WseTextButton(
+                    WseSecondaryButton(
                         text = stringResource(R.string.chars_import_txt),
                         onClick = onImportCharacter
                     )
@@ -191,10 +211,11 @@ fun SaveManagerDialog(
                     Text(
                         text = stringResource(R.string.chars_empty),
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
                     )
                 } else {
-                    for (character in characters) {
+                    for ((idx, character) in characters.withIndex()) {
                         val kb = (character.sizeBytes + 1023L) / 1024L
                         val formattedDate = dateFmt.format(Date(character.lastModifiedMs))
                         WseListRow(
@@ -202,8 +223,8 @@ fun SaveManagerDialog(
                             supporting = stringResource(R.string.chars_row_sub, kb, formattedDate),
                             showDivider = false
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            WseTextButton(
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WseSecondaryButton(
                                 text = stringResource(R.string.chars_edit),
                                 onClick = { onEditCharacter(character) }
                             )
@@ -211,6 +232,9 @@ fun SaveManagerDialog(
                                 text = stringResource(R.string.common_export),
                                 onClick = { onExportCharacter(character) }
                             )
+                        }
+                        if (idx < characters.lastIndex) {
+                            LauncherSectionDivider()
                         }
                     }
                 }

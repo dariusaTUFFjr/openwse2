@@ -572,7 +572,8 @@ fun WseCategoryStrip(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(0.dp)
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    fadeColor: Color = LocalWseColors.current.surface
 ) {
     val colors = LocalWseColors.current
     val animationsEnabled = rememberWseAnimationsEnabled()
@@ -672,7 +673,7 @@ fun WseCategoryStrip(
                         .height(42.dp)
                         .background(
                             Brush.horizontalGradient(
-                                listOf(colors.surface, Color.Transparent)
+                                listOf(fadeColor, Color.Transparent)
                             )
                         )
                 )
@@ -685,7 +686,7 @@ fun WseCategoryStrip(
                         .height(42.dp)
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color.Transparent, colors.surface)
+                                listOf(Color.Transparent, fadeColor)
                             )
                         )
                 )

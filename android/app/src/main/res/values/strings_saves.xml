@@ -63,7 +63,10 @@
     <string name="chars_edit">Edit</string>
     <string name="chars_editor_title">Edit %1$s</string>
     <string name="chars_editor_search">Search stat (e.g. money, strength)…</string>
+    <string name="saves_section_title">Saved games</string>
     <string name="chars_editor_all">All</string>
+    <string name="chars_editor_edit_all">Edit all</string>
+    <string name="chars_editor_core_only">Core</string>
     <string name="chars_editor_no_matches">No stats match your filter.</string>
     <string name="chars_editor_save_count">Save (%1$d)</string>
     <string name="chars_editor_edited">Edited</string>

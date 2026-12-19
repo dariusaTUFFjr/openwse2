@@ -8281,6 +8281,25 @@ void test_r6_input_shims_and_adaptive_touch() {
                    "UI: World Map drag lift preserves concurrently held physical W key");
             uhub.inject_key(dik::kW, false, 0x57U);
             // Cancel and scene exit clear pan keys cleanly.
+            // Deferred tap started on World Map must not fire LMB after entering a menu screen.
+            uhub.on_touch_event(65, 0, 1200.0F, 500.0F);
+            uhub.set_inferred_scene(TouchScene::screens);
+            uhub.on_touch_event(65, 1, 1200.0F, 500.0F);
+            uhub.tick_frame();
+            uhub.tick_frame();
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[12] == 0x00U,
+                   "UI: Deferred World Map tap is cancelled across transition to menu screen");
+            // In-flight hover_then_down tap queued on World Map is cancelled on scene transition.
+            uhub.set_inferred_scene(TouchScene::campaign_map);
+            uhub.on_touch_event(66, 0, 1200.0F, 500.0F);
+            uhub.on_touch_event(66, 1, 1200.0F, 500.0F);
+            uhub.set_inferred_scene(TouchScene::screens);
+            uhub.tick_frame();
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[12] == 0x00U,
+                   "UI: In-flight World Map tap does not bleed into newly opened menu screen");
+            uhub.set_inferred_scene(TouchScene::campaign_map);
             uhub.on_touch_event(64, 0, 1200.0F, 500.0F);
             uhub.on_touch_event(64, 2, 1200.0F, 620.0F);
             uhub.on_touch_event(64, 3, 1200.0F, 620.0F);

@@ -2926,6 +2926,31 @@ private:
             }
         }
         two_finger_gesture_active_ = false;
+        const bool within_battle =
+            (prev == TouchScene::battle && next == TouchScene::orders) ||
+            (prev == TouchScene::orders && next == TouchScene::battle);
+        if (!within_battle) {
+            // Cancel pending/deferred cursor taps across window changes so a tap started
+            // on the world map cannot click into a newly opened settlement menu or scene.
+            if (tap_phase_ == TapPhase::hover_then_down) {
+                tap_phase_ = TapPhase::idle;
+                tap_release_queued_ = false;
+                tap_hold_frames_ = 0;
+                tap_rmb_ = false;
+                if (tap_ctrl_) pulse_release_ctrl_ = false;
+                tap_ctrl_ = false;
+            } else if (tap_phase_ == TapPhase::holding || tap_phase_ == TapPhase::hold_then_up) {
+                tap_phase_ = TapPhase::hold_then_up;
+                tap_hold_frames_ = 1;
+                tap_release_queued_ = false;
+            }
+            for (auto& t : touches_) {
+                if (t.is_cursor) {
+                    t.defer_tap = false;
+                    t.press_at_start = false;
+                }
+            }
+        }
         if (input_mode_ == ActiveInputMode::gamepad) {
             release_gamepad_state_locked();
         }
