@@ -8538,6 +8538,19 @@ void test_r6_input_shims_and_adaptive_touch() {
             uhub.tick_frame();
             expect(uhub.build_overlay_geometry(pad_frame, 2412U, 1080U) && !pad_frame.vertices.empty(),
                    "Gamepad: menus draw the controller cursor");
+            // Mouse mode draws the software cursor arrow in menus (replacing Android's hidden pointer)
+            // and draws nothing while the cursor is hidden in battle.
+            uhub.on_show_cursor(true);
+            uhub.inject_mouse_move_abs(1200, 540);
+            expect(uhub.active_input_mode() == ActiveInputMode::keyboard_mouse &&
+                       uhub.build_overlay_geometry(pad_frame, 2412U, 1080U) && !pad_frame.vertices.empty() &&
+                       pad_frame.vertices.size() <= 12U,
+                   "Mouse: menus draw the software cursor arrow without touch buttons");
+            uhub.on_show_cursor(false);
+            expect(!uhub.build_overlay_geometry(pad_frame, 2412U, 1080U),
+                   "Mouse: hidden cursor draws no overlay");
+            uhub.on_show_cursor(true);
+            uhub.update_gamepad(0U, gp);
             gp.thumb_lx = 0;
             uhub.update_gamepad(0U, gp);
             uhub.on_show_cursor(false);

@@ -1943,7 +1943,7 @@ public:
         }
 
         const std::lock_guard<std::mutex> lock(m_);
-        if (input_mode_ == ActiveInputMode::gamepad) {
+        if (input_mode_ == ActiveInputMode::gamepad || input_mode_ == ActiveInputMode::keyboard_mouse) {
             return build_gamepad_overlay_locked(out_frame, viewport_w, viewport_h);
         }
         if (!cfg_.show_touch_controls || input_mode_ != ActiveInputMode::touch) {
@@ -3318,10 +3318,10 @@ private:
         }
     }
 
-    // Controller mode draws no touch buttons, only what the controller needs to be seen: the
-    // orders wheel while it is held, and the mouse cursor on screens that have one. Warband shows
-    // its cursor through the D3D9 hardware cursor (IDirect3DDevice9::ShowCursor), which Android
-    // never draws; a mouse gets Android's own pointer, a controller nothing, hence this arrow.
+    // Controller and mouse modes draw no touch buttons, only what needs to be seen: the
+    // orders wheel while held on a controller, and the cursor arrow on screens that have one.
+    // Warband shows its cursor through the D3D9 hardware cursor (IDirect3DDevice9::ShowCursor),
+    // which Android never draws, so this arrow replaces the hidden Android system pointer.
     bool build_gamepad_overlay_locked(wse::platform::GeometryFrame& out_frame,
                                       std::uint32_t viewport_w, std::uint32_t viewport_h) const {
         const float w = static_cast<float>(viewport_w);
@@ -3329,7 +3329,8 @@ private:
         const float short_side = std::min(w, h);
         const std::size_t base_vtx = out_frame.vertices.size();
         const std::size_t base_idx = out_frame.indices.size();
-        if (radial_pointer_ == kPadRadialPointer && radial_open_ && scene_ == TouchScene::battle) {
+        if (input_mode_ == ActiveInputMode::gamepad && radial_pointer_ == kPadRadialPointer &&
+            radial_open_ && scene_ == TouchScene::battle) {
             emit_radial_overlay_locked(out_frame, base_vtx, w, h, short_side);
         }
         const bool cursor_scene = scene_ != TouchScene::battle && scene_ != TouchScene::orders;
