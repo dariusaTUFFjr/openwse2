@@ -8327,11 +8327,13 @@ void test_r6_input_shims_and_adaptive_touch() {
                    "UI: Force cursor mode holds across subsequent tactical frames");
             uhub.on_touch_event(68, 0, 640.0F, 360.0F);
             uhub.on_touch_event(68, 1, 640.0F, 360.0F);
+            uhub.tick_frame();
             std::memset(mbuf, 0, sizeof(mbuf));
             uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
             expect(mbuf[12] == 0x80U,
                    "UI: Tap in force cursor mode still fires LMB click even with hidden cursor");
-            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));  // drain queued tap release
+            uhub.tick_frame();
+            uhub.tick_frame();
             uhub.set_force_cursor_mode(false);
             expect(uhub.current_scene() == TouchScene::battle && !uhub.force_cursor_mode(),
                    "UI: Disabling force cursor mode restores tactical battle controls");
