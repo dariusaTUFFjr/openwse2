@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="overlay_force_cursor_mode">إخفاء أزرار القتال (وضع النقر)</string>
+    <string name="overlay_force_cursor_mode_sub">استخدم النقرات العادية للنقر على قوائم التعديلات المخصصة</string>
+    <string name="ingame_mod_keys_title">تم اكتشاف اختصارات تعديل جديدة</string>
+    <string name="ingame_mod_keys_body">%1$s — غير مربوطة بوحدة التحكم بعد</string>
+    <string name="ingame_mod_keys_setup">إعداد</string>
+    <string name="ingame_mod_keys_dismiss">تجاهل</string>
+</resources>

@@ -61,4 +61,11 @@
     <string name="kbd_hint_live">Enviando teclas ao vivo…</string>
     <string name="kbd_hint_draft">Digite o texto e toque em Enter…</string>
     <string name="kbd_enter">↵ Enter</string>
+
+    <string name="overlay_force_cursor_mode">Ocultar botões de combate (modo toque)</string>
+    <string name="overlay_force_cursor_mode_sub">Use toques simples para clicar em menus personalizados de mods</string>
+    <string name="ingame_mod_keys_title">Novas teclas de mod detectadas</string>
+    <string name="ingame_mod_keys_body">%1$s — ainda não vinculadas ao controle</string>
+    <string name="ingame_mod_keys_setup">Configurar</string>
+    <string name="ingame_mod_keys_dismiss">Dispensar</string>
 </resources>

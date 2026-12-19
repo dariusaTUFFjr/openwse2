@@ -118,6 +118,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var aimHold = true
     private var gyroEnabled = false
     private var showTouchControls = true
+    private var forceCursorMode = false
     private var showButtonLabels = false
     private var reduceMapButtonsToGestures = false
     private var tradeCtrlMode = 0
@@ -1267,6 +1268,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 override var showTouchControls: Boolean
                     get() = this@RecompGameActivity.showTouchControls
                     set(value) { this@RecompGameActivity.showTouchControls = value }
+                override var forceCursorMode: Boolean
+                    get() = this@RecompGameActivity.forceCursorMode
+                    set(value) { this@RecompGameActivity.forceCursorMode = value }
                 override var aimHold: Boolean
                     get() = this@RecompGameActivity.aimHold
                     set(value) { this@RecompGameActivity.aimHold = value }
@@ -1321,6 +1325,12 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
                 override fun onGraphicsChanged() = pushGraphicsConfig()
                 override fun onControlsChanged() = pushLiveConfig()
+                override fun onForceCursorModeChanged(enabled: Boolean) {
+                    this@RecompGameActivity.forceCursorMode = enabled
+                    if (R4Native.loadError == null) {
+                        runCatching { R4Native.nativeSetForceCursorMode(enabled) }
+                    }
+                }
                 override fun onFpsOverlayChanged(show: Boolean) {
                     hudPill.visibility = if (show) View.VISIBLE else View.GONE
                     getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)

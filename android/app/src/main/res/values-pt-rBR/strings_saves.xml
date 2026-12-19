@@ -49,4 +49,26 @@
     <string name="zip_status_progress_parts">Verificadas e importadas %1$d partes de %2$s…</string>
     <string name="zip_status_done">Verificadas e importadas %1$d partes de código, %2$d texturas.</string>
     <string name="zip_err_open">Não foi possível abrir %1$s.</string>
+
+    <string name="saves_section_title">Jogos salvos</string>
+    <string name="chars_section_title">Personagens (.txt)</string>
+    <string name="chars_import_txt">Importar .txt</string>
+    <string name="chars_empty">Nenhum arquivo de personagem exportado ainda. Exporte um personagem no jogo para gerenciá-lo aqui.</string>
+    <string name="chars_row_sub">%1$d KB · %2$s</string>
+    <string name="chars_exported_ok">Personagem %1$s exportado.</string>
+    <string name="chars_imported_ok">Personagem %1$s importado.</string>
+    <string name="chars_err_file_missing">O arquivo do personagem não existe.</string>
+    <string name="chars_err_bad_name">Nome de arquivo inválido. Use um arquivo .txt.</string>
+    <string name="chars_err_bad_size">O arquivo do personagem está vazio ou é grande demais (máx. 2 MB).</string>
+    <string name="chars_edit">Editar</string>
+    <string name="chars_editor_title">Editar %1$s</string>
+    <string name="chars_editor_search">Buscar atributo (ex.: money, strength)…</string>
+    <string name="chars_editor_all">Todos</string>
+    <string name="chars_editor_edit_all">Editar tudo</string>
+    <string name="chars_editor_core_only">Principais</string>
+    <string name="chars_editor_no_matches">Nenhum atributo corresponde ao filtro.</string>
+    <string name="chars_editor_save_count">Salvar (%1$d)</string>
+    <string name="chars_editor_edited">Editado</string>
+    <string name="chars_editor_edited_count">%1$d editado(s)</string>
+    <string name="chars_editor_saved">Alterações salvas em %1$s.</string>
 </resources>

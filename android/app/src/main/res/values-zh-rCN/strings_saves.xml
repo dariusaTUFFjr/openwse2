@@ -49,4 +49,26 @@
     <string name="zip_status_progress_parts">已从 %2$s 校验并导入 %1$d 个分片…</string>
     <string name="zip_status_done">已校验并导入 %1$d 个代码分片、%2$d 张贴图。</string>
     <string name="zip_err_open">无法打开 %1$s。</string>
+
+    <string name="saves_section_title">已保存的游戏</string>
+    <string name="chars_section_title">角色 (.txt)</string>
+    <string name="chars_import_txt">导入 .txt</string>
+    <string name="chars_empty">尚未找到已导出的角色文件。请先在游戏内导出角色，然后再在此管理。</string>
+    <string name="chars_row_sub">%1$d KB · %2$s</string>
+    <string name="chars_exported_ok">已导出角色 %1$s。</string>
+    <string name="chars_imported_ok">已导入角色 %1$s。</string>
+    <string name="chars_err_file_missing">角色文件不存在。</string>
+    <string name="chars_err_bad_name">角色文件名无效。请使用 .txt 文件。</string>
+    <string name="chars_err_bad_size">角色文件为空或过大（最大 2 MB）。</string>
+    <string name="chars_edit">编辑</string>
+    <string name="chars_editor_title">编辑 %1$s</string>
+    <string name="chars_editor_search">搜索属性（如 money、strength）…</string>
+    <string name="chars_editor_all">全部</string>
+    <string name="chars_editor_edit_all">编辑全部</string>
+    <string name="chars_editor_core_only">核心</string>
+    <string name="chars_editor_no_matches">没有符合筛选条件的属性。</string>
+    <string name="chars_editor_save_count">保存 (%1$d)</string>
+    <string name="chars_editor_edited">已修改</string>
+    <string name="chars_editor_edited_count">已修改 %1$d 项</string>
+    <string name="chars_editor_saved">已将更改保存到 %1$s。</string>
 </resources>

@@ -46,4 +46,10 @@
 
     <string name="dialog_warband_not_found_title">Warbandファイルが見つかりません</string>
     <string name="dialog_warband_not_found_text">%1$s\n\n「フォルダを選択」をタップし、Mount &amp; Blade: Warbandのフォルダ自体（Modules/、Data/、CommonRes/ が入っているフォルダ）を選択してください。</string>
+
+    <string name="dialog_update_title">アップデートがあります (%1$s)</string>
+    <string name="dialog_update_text">WSE2 Android の新しいバージョンが GitHub で公開されています（現在: %1$s）。</string>
+    <string name="dialog_update_text_with_notes">WSE2 Android の新しいバージョンが GitHub で公開されています（現在: %1$s）。\n\n%2$s</string>
+    <string name="dialog_update_confirm">ダウンロード</string>
+    <string name="dialog_update_dismiss">後で</string>
 </resources>

@@ -49,4 +49,26 @@
     <string name="zip_status_progress_parts">Проверено и импортировано частей: %1$d (из %2$s)…</string>
     <string name="zip_status_done">Проверено и импортировано: частей кода — %1$d, текстур — %2$d.</string>
     <string name="zip_err_open">Не удалось открыть %1$s.</string>
+
+    <string name="saves_section_title">Сохранённые игры</string>
+    <string name="chars_section_title">Персонажи (.txt)</string>
+    <string name="chars_import_txt">Импорт .txt</string>
+    <string name="chars_empty">Экспортированных файлов персонажей пока нет. Экспортируйте персонажа в игре, чтобы управлять им здесь.</string>
+    <string name="chars_row_sub">%1$d КБ · %2$s</string>
+    <string name="chars_exported_ok">Персонаж %1$s экспортирован.</string>
+    <string name="chars_imported_ok">Персонаж %1$s импортирован.</string>
+    <string name="chars_err_file_missing">Файл персонажа не найден.</string>
+    <string name="chars_err_bad_name">Недопустимое имя файла. Используйте файл .txt.</string>
+    <string name="chars_err_bad_size">Файл персонажа пуст или слишком велик (макс. 2 МБ).</string>
+    <string name="chars_edit">Изменить</string>
+    <string name="chars_editor_title">Редактировать %1$s</string>
+    <string name="chars_editor_search">Поиск параметра (напр. money, strength)…</string>
+    <string name="chars_editor_all">Все</string>
+    <string name="chars_editor_edit_all">Редактировать все</string>
+    <string name="chars_editor_core_only">Основные</string>
+    <string name="chars_editor_no_matches">Нет параметров по вашему фильтру.</string>
+    <string name="chars_editor_save_count">Сохранить (%1$d)</string>
+    <string name="chars_editor_edited">Изменено</string>
+    <string name="chars_editor_edited_count">Изменено: %1$d</string>
+    <string name="chars_editor_saved">Изменения сохранены в %1$s.</string>
 </resources>

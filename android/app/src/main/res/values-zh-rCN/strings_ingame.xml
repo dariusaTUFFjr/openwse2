@@ -61,4 +61,11 @@
     <string name="kbd_hint_live">正在实时发送按键…</string>
     <string name="kbd_hint_draft">输入文字后点击回车…</string>
     <string name="kbd_enter">↵ 回车</string>
+
+    <string name="overlay_force_cursor_mode">隐藏战斗按钮（点按模式）</string>
+    <string name="overlay_force_cursor_mode_sub">使用普通点击来操作自定义 Mod 菜单</string>
+    <string name="ingame_mod_keys_title">检测到新的 Mod 按键</string>
+    <string name="ingame_mod_keys_body">%1$s — 尚未绑定到手柄</string>
+    <string name="ingame_mod_keys_setup">设置</string>
+    <string name="ingame_mod_keys_dismiss">忽略</string>
 </resources>

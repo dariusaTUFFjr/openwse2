@@ -61,4 +61,11 @@
     <string name="kbd_hint_live">Передача нажатий в реальном времени…</string>
     <string name="kbd_hint_draft">Введите текст и нажмите Enter…</string>
     <string name="kbd_enter">↵ Enter</string>
+
+    <string name="overlay_force_cursor_mode">Скрыть кнопки боя (режим нажатий)</string>
+    <string name="overlay_force_cursor_mode_sub">Обычные нажатия для кликов по меню модов</string>
+    <string name="ingame_mod_keys_title">Обнаружены новые клавиши мода</string>
+    <string name="ingame_mod_keys_body">%1$s — ещё не назначены на геймпад</string>
+    <string name="ingame_mod_keys_setup">Настроить</string>
+    <string name="ingame_mod_keys_dismiss">Скрыть</string>
 </resources>

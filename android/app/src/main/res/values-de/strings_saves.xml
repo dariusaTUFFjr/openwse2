@@ -49,4 +49,26 @@
     <string name="zip_status_progress_parts">%1$d Teile aus %2$s geprüft &amp; importiert…</string>
     <string name="zip_status_done">%1$d Codeteile, %2$d Texturen geprüft &amp; importiert.</string>
     <string name="zip_err_open">%1$s konnte nicht geöffnet werden.</string>
+
+    <string name="saves_section_title">Spielstände</string>
+    <string name="chars_section_title">Charaktere (.txt)</string>
+    <string name="chars_import_txt">.txt importieren</string>
+    <string name="chars_empty">Noch keine exportierten Charakterdateien gefunden. Exportiere im Spiel einen Charakter, um ihn hier zu verwalten.</string>
+    <string name="chars_row_sub">%1$d KB · %2$s</string>
+    <string name="chars_exported_ok">Charakter %1$s exportiert.</string>
+    <string name="chars_imported_ok">Charakter %1$s importiert.</string>
+    <string name="chars_err_file_missing">Charakterdatei existiert nicht.</string>
+    <string name="chars_err_bad_name">Ungültiger Charakter-Dateiname. Bitte eine .txt-Datei verwenden.</string>
+    <string name="chars_err_bad_size">Charakterdatei ist leer oder zu groß (max. 2 MB).</string>
+    <string name="chars_edit">Bearbeiten</string>
+    <string name="chars_editor_title">%1$s bearbeiten</string>
+    <string name="chars_editor_search">Wert suchen (z. B. money, strength)…</string>
+    <string name="chars_editor_all">Alle</string>
+    <string name="chars_editor_edit_all">Alle bearbeiten</string>
+    <string name="chars_editor_core_only">Basis</string>
+    <string name="chars_editor_no_matches">Keine Werte entsprechen deinem Filter.</string>
+    <string name="chars_editor_save_count">Speichern (%1$d)</string>
+    <string name="chars_editor_edited">Bearbeitet</string>
+    <string name="chars_editor_edited_count">%1$d bearbeitet</string>
+    <string name="chars_editor_saved">Änderungen in %1$s gespeichert.</string>
 </resources>

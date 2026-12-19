@@ -46,4 +46,10 @@
 
     <string name="dialog_warband_not_found_title">Warband-Dateien nicht gefunden</string>
     <string name="dialog_warband_not_found_text">%1$s\n\nTippe auf \"Ordner wählen\" und wähle direkt den Mount &amp; Blade: Warband-Ordner (den mit Modules, Data und CommonRes).</string>
+
+    <string name="dialog_update_title">Update verfügbar (%1$s)</string>
+    <string name="dialog_update_text">Eine neuere Version von WSE2 Android ist auf GitHub verfügbar (installiert: %1$s).</string>
+    <string name="dialog_update_text_with_notes">Eine neuere Version von WSE2 Android ist auf GitHub verfügbar (installiert: %1$s).\n\n%2$s</string>
+    <string name="dialog_update_confirm">Herunterladen</string>
+    <string name="dialog_update_dismiss">Später</string>
 </resources>

@@ -46,4 +46,10 @@
 
     <string name="dialog_warband_not_found_title">No se encontraron archivos de Warband</string>
     <string name="dialog_warband_not_found_text">%1$s\n\nToca \"Elegir carpeta\" y selecciona la carpeta de Mount &amp; Blade: Warband (la que contiene Modules, Data y CommonRes).</string>
+
+    <string name="dialog_update_title">Actualización disponible (%1$s)</string>
+    <string name="dialog_update_text">Hay una versión más reciente de WSE2 Android disponible en GitHub (instalada: %1$s).</string>
+    <string name="dialog_update_text_with_notes">Hay una versión más reciente de WSE2 Android disponible en GitHub (instalada: %1$s).\n\n%2$s</string>
+    <string name="dialog_update_confirm">Descargar</string>
+    <string name="dialog_update_dismiss">Más tarde</string>
 </resources>

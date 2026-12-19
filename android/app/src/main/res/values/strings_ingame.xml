@@ -26,6 +26,8 @@
     <string name="overlay_fxaa_subtitle">Lightweight post-process AA</string>
 
     <string name="overlay_show_touch_controls">Show touch controls</string>
+    <string name="overlay_force_cursor_mode">Hide battle buttons (tap mode)</string>
+    <string name="overlay_force_cursor_mode_sub">Use plain taps to click custom mod menus</string>
     <string name="overlay_hold_to_zoom">Hold to zoom</string>
     <string name="overlay_button_size">Button size</string>
     <string name="overlay_look_speed">Look speed</string>

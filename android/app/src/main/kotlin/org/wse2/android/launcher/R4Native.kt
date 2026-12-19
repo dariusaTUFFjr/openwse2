@@ -198,6 +198,9 @@ object R4Native {
     external fun nativeSetLayoutEditMode(enabled: Boolean)
 
     @JvmStatic
+    external fun nativeSetForceCursorMode(enabled: Boolean)
+
+    @JvmStatic
     external fun nativeResetTouchLayout()
 
     @JvmStatic

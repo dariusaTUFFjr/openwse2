@@ -61,4 +61,11 @@
     <string name="kbd_hint_live">Tastenanschläge werden live gesendet…</string>
     <string name="kbd_hint_draft">Text eingeben, dann Enter tippen…</string>
     <string name="kbd_enter">↵ Enter</string>
+
+    <string name="overlay_force_cursor_mode">Kampftasten ausblenden (Tipp-Modus)</string>
+    <string name="overlay_force_cursor_mode_sub">Normales Tippen zum Bedienen eigener Mod-Menüs nutzen</string>
+    <string name="ingame_mod_keys_title">Neue Mod-Tastenbelegungen erkannt</string>
+    <string name="ingame_mod_keys_body">%1$s — noch nicht auf deinem Controller belegt</string>
+    <string name="ingame_mod_keys_setup">Einrichten</string>
+    <string name="ingame_mod_keys_dismiss">Schließen</string>
 </resources>

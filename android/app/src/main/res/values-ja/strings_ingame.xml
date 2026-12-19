@@ -61,4 +61,11 @@
     <string name="kbd_hint_live">キー入力をリアルタイム送信中…</string>
     <string name="kbd_hint_draft">文字を入力して Enter をタップ…</string>
     <string name="kbd_enter">↵ Enter</string>
+
+    <string name="overlay_force_cursor_mode">戦闘ボタンを隠す（タップモード）</string>
+    <string name="overlay_force_cursor_mode_sub">MODの独自メニューを通常のタップで操作する</string>
+    <string name="ingame_mod_keys_title">新しいMODキーを検出</string>
+    <string name="ingame_mod_keys_body">%1$s — コントローラーに未割り当て</string>
+    <string name="ingame_mod_keys_setup">設定</string>
+    <string name="ingame_mod_keys_dismiss">閉じる</string>
 </resources>

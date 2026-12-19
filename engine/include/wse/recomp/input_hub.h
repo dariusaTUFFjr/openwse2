@@ -1200,7 +1200,7 @@ public:
             const std::lock_guard<std::mutex> lock(m_);
             vis_changed = (cursor_visible_ != visible);
             cursor_visible_ = visible;
-            if (!manual_scene_override_) {
+            if (!manual_scene_override_ && !force_cursor_mode_) {
                 const TouchScene prev = scene_;
                 if (!visible) {
                     if (scene_ != TouchScene::orders) {
@@ -1230,19 +1230,64 @@ public:
 
     void set_inferred_scene(TouchScene s) {
         const std::lock_guard<std::mutex> lock(m_);
+        last_inferred_scene_ = s;
         if (s != TouchScene::battle && s != TouchScene::orders) {
             inferred_ui_scene_ = s;
         }
-        if (!manual_scene_override_) {
+        if (force_cursor_mode_) {
             const TouchScene prev = scene_;
-            scene_ = s;
-            if (s == TouchScene::battle || s == TouchScene::orders) {
+            scene_ = TouchScene::screens;
+            if (scene_ != prev) {
+                on_scene_changed_locked(prev, scene_);
+            }
+            return;
+        }
+        if (!manual_scene_override_) {
+            // When mbTacticalWindow (battle) is on top but the game is showing the mouse cursor
+            // (e.g. Viking Conquest's 3D settlement menu, Backspace tactical map, or any mod's
+            // interactive in-scene presentation), stay in cursor-tap UI mode instead of covering
+            // the menu with battle controls.
+            const TouchScene effective =
+                (s == TouchScene::battle && cursor_visible_) ? TouchScene::screens : s;
+            const TouchScene prev = scene_;
+            scene_ = effective;
+            if (effective == TouchScene::battle || effective == TouchScene::orders) {
                 reset_menu_zoom_locked();
             }
             if (scene_ != prev) {
                 on_scene_changed_locked(prev, scene_);
             }
         }
+    }
+
+    // Escape hatch from the in-game Quick Options menu: hides battle/map buttons and forces
+    // plain cursor-tap input even if a mod shows a custom clickable UI with the cursor hidden.
+    void set_force_cursor_mode(bool enabled) {
+        const std::lock_guard<std::mutex> lock(m_);
+        if (force_cursor_mode_ == enabled) return;
+        force_cursor_mode_ = enabled;
+        const TouchScene prev = scene_;
+        if (enabled) {
+            manual_scene_override_ = false;
+            scene_ = TouchScene::screens;
+        } else if (!manual_scene_override_) {
+            const TouchScene target =
+                (last_inferred_scene_ == TouchScene::battle)
+                    ? (cursor_visible_ ? TouchScene::screens : TouchScene::battle)
+                    : inferred_ui_scene_;
+            scene_ = target;
+            if (target == TouchScene::battle || target == TouchScene::orders) {
+                reset_menu_zoom_locked();
+            }
+        }
+        if (scene_ != prev) {
+            on_scene_changed_locked(prev, scene_);
+        }
+    }
+
+    [[nodiscard]] bool force_cursor_mode() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return force_cursor_mode_;
     }
 
     void set_battle_context(const BattleContextFlags& ctx) {
@@ -3948,8 +3993,10 @@ private:
     std::uint32_t pad_zoom_last_ms_ = 0U;
     bool cursor_visible_ = true;
     bool manual_scene_override_ = false;
+    bool force_cursor_mode_ = false;
     TouchScene scene_ = TouchScene::main_menu;
     TouchScene inferred_ui_scene_ = TouchScene::main_menu;
+    TouchScene last_inferred_scene_ = TouchScene::main_menu;
     ActiveInputMode input_mode_ = ActiveInputMode::touch;
     BattleContextFlags battle_ctx_{};
     MenuZoomView menu_zoom_{};

@@ -49,4 +49,26 @@
     <string name="zip_status_progress_parts">%2$s から %1$d件のパーツを検証・インポート中…</string>
     <string name="zip_status_done">コードパーツ %1$d件、テクスチャ %2$d件の検証・インポートが完了しました。</string>
     <string name="zip_err_open">%1$s を開けませんでした。</string>
+
+    <string name="saves_section_title">セーブデータ</string>
+    <string name="chars_section_title">キャラクター (.txt)</string>
+    <string name="chars_import_txt">.txt をインポート</string>
+    <string name="chars_empty">エクスポート済みのキャラクターファイルはまだありません。ゲーム内でキャラクターをエクスポートすると、ここで管理できます。</string>
+    <string name="chars_row_sub">%1$d KB · %2$s</string>
+    <string name="chars_exported_ok">キャラクター %1$s をエクスポートしました。</string>
+    <string name="chars_imported_ok">キャラクター %1$s をインポートしました。</string>
+    <string name="chars_err_file_missing">キャラクターファイルが見つかりません。</string>
+    <string name="chars_err_bad_name">無効なファイル名です。.txt ファイルを使用してください。</string>
+    <string name="chars_err_bad_size">キャラクターファイルが空か、サイズが大きすぎます（最大 2 MB）。</string>
+    <string name="chars_edit">編集</string>
+    <string name="chars_editor_title">%1$s を編集</string>
+    <string name="chars_editor_search">ステータスを検索（例: money, strength）…</string>
+    <string name="chars_editor_all">すべて</string>
+    <string name="chars_editor_edit_all">すべて編集</string>
+    <string name="chars_editor_core_only">基本</string>
+    <string name="chars_editor_no_matches">条件に一致するステータスがありません。</string>
+    <string name="chars_editor_save_count">保存 (%1$d)</string>
+    <string name="chars_editor_edited">編集済み</string>
+    <string name="chars_editor_edited_count">%1$d 件編集済み</string>
+    <string name="chars_editor_saved">%1$s への変更を保存しました。</string>
 </resources>

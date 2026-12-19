@@ -2592,6 +2592,11 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     wse::recomp::shim::RecompInputHub::shared().set_edit_mode(enabled == JNI_TRUE);
 }
 
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetForceCursorMode(
+    JNIEnv*, jclass, jboolean enabled) {
+    wse::recomp::shim::RecompInputHub::shared().set_force_cursor_mode(enabled == JNI_TRUE);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeResetTouchLayout(JNIEnv*, jclass) {
     wse::recomp::shim::RecompInputHub::shared().reset_layout_to_defaults();
 }

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="saves_section_title">الألعاب المحفوظة</string>
+    <string name="chars_section_title">الشخصيات (.txt)</string>
+    <string name="chars_import_txt">استيراد .txt</string>
+    <string name="chars_empty">لا توجد ملفات شخصيات مُصدّرة بعد. صدّر شخصية داخل اللعبة لإدارتها هنا.</string>
+    <string name="chars_row_sub">%1$d كيلوبايت · %2$s</string>
+    <string name="chars_exported_ok">تم تصدير الشخصية %1$s.</string>
+    <string name="chars_imported_ok">تم استيراد الشخصية %1$s.</string>
+    <string name="chars_err_file_missing">ملف الشخصية غير موجود.</string>
+    <string name="chars_err_bad_name">اسم ملف الشخصية غير صالح. استخدم ملف .txt.</string>
+    <string name="chars_err_bad_size">ملف الشخصية فارغ أو كبير جداً (الحد الأقصى 2 ميجابايت).</string>
+    <string name="chars_edit">تعديل</string>
+    <string name="chars_editor_title">تعديل %1$s</string>
+    <string name="chars_editor_search">ابحث عن إحصائية (مثل money، strength)…</string>
+    <string name="chars_editor_all">الكل</string>
+    <string name="chars_editor_edit_all">تعديل الكل</string>
+    <string name="chars_editor_core_only">الأساسية</string>
+    <string name="chars_editor_no_matches">لا توجد إحصائيات تطابق بحثك.</string>
+    <string name="chars_editor_save_count">حفظ (%1$d)</string>
+    <string name="chars_editor_edited">تم التعديل</string>
+    <string name="chars_editor_edited_count">تم تعديل %1$d</string>
+    <string name="chars_editor_saved">تم حفظ التغييرات في %1$s.</string>
+</resources>

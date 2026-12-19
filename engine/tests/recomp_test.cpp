@@ -8299,6 +8299,51 @@ void test_r6_input_shims_and_adaptive_touch() {
             uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
             expect(mbuf[12] == 0x00U,
                    "UI: In-flight World Map tap does not bleed into newly opened menu screen");
+            // Interactive 3D-backed menu / presentation (mbTacticalWindow on top while ShowCursor(TRUE),
+            // e.g. Viking Conquest settlement menu or Backspace battle map) must stay in cursor-tap mode
+            // instead of switching to battle controls until the game hides the cursor.
+            uhub.on_show_cursor(true);
+            uhub.set_inferred_scene(TouchScene::battle);
+            expect(uhub.current_scene() == TouchScene::screens,
+                   "UI: Tactical window with visible cursor stays in screens tap mode");
+            uhub.on_show_cursor(false);
+            uhub.set_inferred_scene(TouchScene::battle);
+            expect(uhub.current_scene() == TouchScene::battle,
+                   "UI: Tactical window with hidden cursor switches to battle mode");
+            uhub.on_show_cursor(true);
+            uhub.set_inferred_scene(TouchScene::battle);
+            expect(uhub.current_scene() == TouchScene::screens,
+                   "UI: Showing cursor during tactical scene returns to screens tap mode");
+            // Manual tap-only escape hatch forces screens mode even when cursor is hidden, and
+            // restores battle mode cleanly when toggled back off.
+            uhub.on_show_cursor(false);
+            uhub.set_inferred_scene(TouchScene::battle);
+            uhub.set_force_cursor_mode(true);
+            expect(uhub.current_scene() == TouchScene::screens && uhub.force_cursor_mode(),
+                   "UI: Force cursor mode hides battle controls even with hidden cursor");
+            uhub.set_inferred_scene(TouchScene::battle);
+            uhub.on_show_cursor(false);
+            expect(uhub.current_scene() == TouchScene::screens,
+                   "UI: Force cursor mode holds across subsequent tactical frames");
+            uhub.on_touch_event(68, 0, 640.0F, 360.0F);
+            uhub.on_touch_event(68, 1, 640.0F, 360.0F);
+            std::memset(mbuf, 0, sizeof(mbuf));
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));
+            expect(mbuf[12] == 0x80U,
+                   "UI: Tap in force cursor mode still fires LMB click even with hidden cursor");
+            uhub.fill_dinput_mouse_state(mbuf, sizeof(mbuf));  // drain queued tap release
+            uhub.set_force_cursor_mode(false);
+            expect(uhub.current_scene() == TouchScene::battle && !uhub.force_cursor_mode(),
+                   "UI: Disabling force cursor mode restores tactical battle controls");
+            // Turning force cursor mode off on a 3D cursor-visible menu (after campaign_map)
+            // must stay in screens tap mode without a 1-frame jump back to campaign_map.
+            uhub.set_inferred_scene(TouchScene::campaign_map);
+            uhub.on_show_cursor(true);
+            uhub.set_inferred_scene(TouchScene::battle);
+            uhub.set_force_cursor_mode(true);
+            uhub.set_force_cursor_mode(false);
+            expect(uhub.current_scene() == TouchScene::screens,
+                   "UI: Disabling force cursor mode on cursor-visible tactical menu stays in screens");
             uhub.set_inferred_scene(TouchScene::campaign_map);
             uhub.on_touch_event(64, 0, 1200.0F, 500.0F);
             uhub.on_touch_event(64, 2, 1200.0F, 620.0F);

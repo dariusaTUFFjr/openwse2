@@ -334,6 +334,7 @@ internal class QuickOptionsOverlay(
         var pictureSharpen: Boolean
         var pictureFxaa: Boolean
         var showTouchControls: Boolean
+        var forceCursorMode: Boolean
         var aimHold: Boolean
         var gyroEnabled: Boolean
         var touchOpacity: Float
@@ -353,6 +354,7 @@ internal class QuickOptionsOverlay(
 
         fun onGraphicsChanged()
         fun onControlsChanged()
+        fun onForceCursorModeChanged(enabled: Boolean)
         fun onFpsOverlayChanged(show: Boolean)
         fun onFpsCompactChanged(compact: Boolean)
         fun onResetFpsPillPosition()
@@ -529,6 +531,16 @@ internal class QuickOptionsOverlay(
                 s.switchRow(activity.getString(R.string.overlay_show_touch_controls), initial = callbacks.showTouchControls) {
                     callbacks.showTouchControls = it
                     callbacks.onControlsChanged()
+                }
+            )
+            addView(
+                s.switchRow(
+                    title = activity.getString(R.string.overlay_force_cursor_mode),
+                    subtitle = activity.getString(R.string.overlay_force_cursor_mode_sub),
+                    initial = callbacks.forceCursorMode
+                ) {
+                    callbacks.forceCursorMode = it
+                    callbacks.onForceCursorModeChanged(it)
                 }
             )
             addView(
