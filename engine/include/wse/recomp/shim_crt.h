@@ -568,7 +568,8 @@ private:
         win64_return(s, 1);
     }
 
-    // INIT_ONCE: 0 = not run, 1 = running, 2 = done (other bits free for the context: unused).
+    // INIT_ONCE: low 2 bits are 0 = not run, 1 = running, 2 = done; upper bits store the
+    // 4-byte-aligned context pointer written by the callback to `*ctx`.
     void init_once(CpuState& s) {
         const std::uint64_t once = win64_arg(s, 0);
         const std::uint64_t fn = win64_arg(s, 1);
@@ -578,13 +579,14 @@ private:
         while (true) {
             std::uint64_t cur = __atomic_load_n(word, __ATOMIC_ACQUIRE);
             if ((cur & 3) == 2) {
-                if (ctx != 0) crt_detail::put<std::uint64_t>(ctx, 0);
+                if (ctx != 0) crt_detail::put<std::uint64_t>(ctx, cur & ~std::uint64_t{3});
                 win64_return(s, 1);
                 return;
             }
             std::uint64_t expected = 0;
             if ((cur & 3) == 0 &&
                 __atomic_compare_exchange_n(word, &expected, std::uint64_t{1}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                if (ctx != 0) crt_detail::put<std::uint64_t>(ctx, 0);
                 bool ok = true;
                 const std::uint64_t r = rt_.call_guest(s, fn, {once, param, ctx}, &ok);
                 if (s.unwind_rsp != 0) {
@@ -592,7 +594,12 @@ private:
                     return;
                 }
                 const bool success = ok && (r & 0xFFFFFFFF) != 0;
-                __atomic_store_n(word, success ? std::uint64_t{2} : std::uint64_t{0}, __ATOMIC_RELEASE);
+                std::uint64_t done = 2;
+                if (success && ctx != 0) {
+                    const std::uint64_t saved = crt_detail::get<std::uint64_t>(ctx);
+                    if ((saved & 3) == 0) done |= saved;
+                }
+                __atomic_store_n(word, success ? done : std::uint64_t{0}, __ATOMIC_RELEASE);
                 win64_return(s, success ? 1 : 0);
                 return;
             }

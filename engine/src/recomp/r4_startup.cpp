@@ -1278,11 +1278,24 @@ void write_crash_report(const std::string& summary) {
     }
     std::string body = summary;
     if (const CpuState* st = Runtime::current_thread_state()) {
-        char line[512];
-        std::snprintf(line, sizeof(line), "module: %s\nguest rip: 0x%llx (%s)\nguest rsp: 0x%llx\n",
+        char line[1024];
+        std::snprintf(line, sizeof(line),
+                      "module: %s\nguest rip: 0x%llx (%s)\nguest rsp: 0x%llx\n"
+                      "guest gpr: rax=0x%llx rcx=0x%llx rdx=0x%llx rbx=0x%llx "
+                      "rsp=0x%llx rbp=0x%llx rsi=0x%llx rdi=0x%llx\n"
+                      "guest gpr: r8=0x%llx r9=0x%llx r10=0x%llx r11=0x%llx "
+                      "r12=0x%llx r13=0x%llx r14=0x%llx r15=0x%llx\n",
                       g_crash_module.empty() ? "?" : g_crash_module.c_str(),
                       static_cast<unsigned long long>(st->rip), symbolize_va(st->rip).c_str(),
-                      static_cast<unsigned long long>(st->gpr[4]));
+                      static_cast<unsigned long long>(st->gpr[4]),
+                      static_cast<unsigned long long>(st->gpr[0]), static_cast<unsigned long long>(st->gpr[1]),
+                      static_cast<unsigned long long>(st->gpr[2]), static_cast<unsigned long long>(st->gpr[3]),
+                      static_cast<unsigned long long>(st->gpr[4]), static_cast<unsigned long long>(st->gpr[5]),
+                      static_cast<unsigned long long>(st->gpr[6]), static_cast<unsigned long long>(st->gpr[7]),
+                      static_cast<unsigned long long>(st->gpr[8]), static_cast<unsigned long long>(st->gpr[9]),
+                      static_cast<unsigned long long>(st->gpr[10]), static_cast<unsigned long long>(st->gpr[11]),
+                      static_cast<unsigned long long>(st->gpr[12]), static_cast<unsigned long long>(st->gpr[13]),
+                      static_cast<unsigned long long>(st->gpr[14]), static_cast<unsigned long long>(st->gpr[15]));
         body += line;
         const std::uint64_t rsp = st->gpr[4];
         std::uint64_t top = 0;

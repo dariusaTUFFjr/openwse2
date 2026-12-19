@@ -3419,6 +3419,11 @@ std::vector<std::uint64_t> g_queue;  // parameter, fired per call
 
 void init_fn(CpuState* s) {  // BOOL CALLBACK (once, param, ctx)
     ++g_init_calls;
+    const std::uint64_t ctx = win64_arg(*s, 2);
+    if (ctx != 0) {
+        const std::uint64_t value = 0x12345678ULL;
+        std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(ctx)), &value, sizeof(value));
+    }
     s->gpr[0] = win64_arg(*s, 1) == 0x77 ? 1 : 0;
     rt_test::guest_ret(s);
 }
@@ -3559,6 +3564,15 @@ void test_time_crt_sysinfo() {
     const bool i1 = call(s, "InitOnceExecuteOnce", {va(&once), kInitFn, 0x77, 0}) == 1;
     const bool i2 = call(s, "InitOnceExecuteOnce", {va(&once), kInitFn, 0x77, 0}) == 1;
     expect(i1 && i2 && g_init_calls == 1 && once == 2, "crt: InitOnceExecuteOnce runs the callback once");
+    alignas(8) std::uint64_t once_ctx = 0;
+    std::uint64_t ctx_out = 0;
+    std::uint64_t ctx_out2 = 0;
+    g_init_calls = 0;
+    const bool ic1 = call(s, "InitOnceExecuteOnce", {va(&once_ctx), kInitFn, 0x77, va(&ctx_out)}) == 1;
+    const bool ic2 = call(s, "InitOnceExecuteOnce", {va(&once_ctx), kInitFn, 0x77, va(&ctx_out2)}) == 1;
+    expect(ic1 && ic2 && g_init_calls == 1 && ctx_out == 0x12345678ULL && ctx_out2 == 0x12345678ULL &&
+               once_ctx == (0x12345678ULL | 2ULL),
+           "crt: InitOnceExecuteOnce preserves and returns the callback context pointer");
     expect(call(s, "UnhandledExceptionFilter", {0x1234}) == 0 && call(s, "SetUnhandledExceptionFilter", {kFilter}) == 0 &&
                call(s, "SetUnhandledExceptionFilter", {kFilter}) == kFilter && call(s, "UnhandledExceptionFilter", {0x1234}) == 1,
            "crt: UnhandledExceptionFilter calls the filter SetUnhandledExceptionFilter installed");
