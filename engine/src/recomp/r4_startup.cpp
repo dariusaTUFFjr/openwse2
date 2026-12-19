@@ -9,6 +9,9 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/time.h>
+#if defined(__linux__)
+#include <sys/uio.h>
+#endif
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -1297,6 +1300,61 @@ void write_crash_report(const std::string& summary) {
                       static_cast<unsigned long long>(st->gpr[12]), static_cast<unsigned long long>(st->gpr[13]),
                       static_cast<unsigned long long>(st->gpr[14]), static_cast<unsigned long long>(st->gpr[15]));
         body += line;
+#if defined(__linux__)
+        // Safely snapshot bytes around rdi (format string pointer in CRT _output_l) using
+        // process_vm_readv so an invalid pointer returns EFAULT instead of double-faulting.
+        {
+            const std::uint64_t rdi_untagged = st->gpr[7] & 0x00FFFFFFFFFFFFFFULL;
+            if (rdi_untagged >= 0x10000ULL && rdi_untagged < 0x0000800000000000ULL) {
+                unsigned char buf[160]{};
+                std::size_t rdi_off = 32U;
+                std::uint64_t start = rdi_untagged - 32ULL;
+                struct iovec local_iov{buf, sizeof(buf)};
+                struct iovec remote_iov{reinterpret_cast<void*>(static_cast<std::uintptr_t>(start)), sizeof(buf)};
+                ssize_t got = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+                if (got <= 0) {
+                    // Preceding page may be unmapped; retry starting directly at rdi.
+                    rdi_off = 0U;
+                    start = rdi_untagged;
+                    local_iov = {buf, 128U};
+                    remote_iov = {reinterpret_cast<void*>(static_cast<std::uintptr_t>(start)), 128U};
+                    got = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+                }
+                if (got > 0) {
+                    char ascii[700];
+                    std::size_t pos = 0U;
+                    const char prefix[] = "guest rdi mem: ";
+                    std::memcpy(ascii, prefix, sizeof(prefix) - 1U);
+                    pos = sizeof(prefix) - 1U;
+                    for (ssize_t i = 0; i < got && pos + 8U < sizeof(ascii); ++i) {
+                        const unsigned char c = buf[i];
+                        if (i == static_cast<ssize_t>(rdi_off)) {
+                            ascii[pos++] = '[';
+                            ascii[pos++] = '>';
+                            ascii[pos++] = ']';
+                        }
+                        if (c >= 0x20U && c < 0x7FU) {
+                            ascii[pos++] = static_cast<char>(c);
+                        } else if (c == 0U) {
+                            ascii[pos++] = '\\';
+                            ascii[pos++] = '0';
+                        } else {
+                            pos += static_cast<std::size_t>(
+                                std::snprintf(ascii + pos, sizeof(ascii) - pos, "\\x%02x", c));
+                        }
+                    }
+                    if (static_cast<std::size_t>(got) <= rdi_off && pos + 16U < sizeof(ascii)) {
+                        const char tail[] = "[>unreadable]";
+                        std::memcpy(ascii + pos, tail, sizeof(tail) - 1U);
+                        pos += sizeof(tail) - 1U;
+                    }
+                    ascii[pos++] = '\n';
+                    ascii[pos] = '\0';
+                    body += ascii;
+                }
+            }
+        }
+#endif
         const std::uint64_t rsp = st->gpr[4];
         std::uint64_t top = 0;
         if (st->teb != 0) std::memcpy(&top, reinterpret_cast<const void*>(st->teb + teb::tebo::stack_base), 8);
