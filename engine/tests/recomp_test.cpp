@@ -7606,6 +7606,40 @@ void test_r6_fmod_audio_and_haptics() {
     expect(call("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {ch_3d}) == 0U, "R6 FMOD: stop channel");
     expect(call("?update@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {sys}) == 0U, "R6 FMOD: System::update");
 
+    // Issue #14: WSE2 initializes FMOD with FMOD_INIT_3D_RIGHTHANDED (0x2) and Warband Z-up
+    // coordinates (forward = +Y, up = +Z => right = forward x up = +X).
+    expect(call("?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z",
+                {sys, 32U, kFmodInit3DRightHanded, 0U}) == 0U,
+           "R6 FMOD issue14: System::init with FMOD_INIT_3D_RIGHTHANDED");
+    float rh_fwd[3] = {0.0F, 1.0F, 0.0F};
+    float rh_up[3] = {0.0F, 0.0F, 1.0F};
+    expect(call("?set3DListenerAttributes@System@FMOD@@QEAA?AW4FMOD_RESULT@@HPEBUFMOD_VECTOR@@000@Z",
+                {sys, 0U, reinterpret_cast<std::uintptr_t>(lpos), 0U,
+                 reinterpret_cast<std::uintptr_t>(rh_fwd), reinterpret_cast<std::uintptr_t>(rh_up)}) == 0U,
+           "R6 FMOD issue14: set3DListenerAttributes in right-handed Z-up frame");
+    std::uint64_t ch_rh = 0U;
+    expect(call("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                {sys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), snd_3d, 0U,
+                 reinterpret_cast<std::uintptr_t>(&ch_rh)}) == 0U && ch_rh != 0U,
+           "R6 FMOD issue14: playSound 3D right-handed");
+    float rh_right_pos[3] = {1.5F, 0.0F, 0.0F};
+    expect(call("?set3DAttributes@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_VECTOR@@0@Z",
+                {ch_rh, reinterpret_cast<std::uintptr_t>(rh_right_pos), 0U}) == 0U,
+           "R6 FMOD issue14: set3DAttributes right (+X)");
+    dev.clear();
+    expect(fmod.pump_once(1024U, 512U) == 1024U, "R6 FMOD issue14: pump right-handed +X");
+    expect(dev.rms_right() > dev.rms_left() * 2.0 && dev.rms_right() > 0.05,
+           "R6 FMOD issue14: right-handed source on listener right (+X) pans to right speaker");
+    float rh_left_pos[3] = {-1.5F, 0.0F, 0.0F};
+    expect(call("?set3DAttributes@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_VECTOR@@0@Z",
+                {ch_rh, reinterpret_cast<std::uintptr_t>(rh_left_pos), 0U}) == 0U,
+           "R6 FMOD issue14: set3DAttributes left (-X)");
+    dev.clear();
+    expect(fmod.pump_once(1024U, 512U) == 1024U, "R6 FMOD issue14: pump right-handed -X");
+    expect(dev.rms_left() > dev.rms_right() * 2.0 && dev.rms_left() > 0.05,
+           "R6 FMOD issue14: right-handed source on listener left (-X) pans to left speaker");
+    expect(call("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {ch_rh}) == 0U, "R6 FMOD issue14: stop ch_rh");
+
     // C2: Missing sound file returns FMOD_ERR_FILE_NOTFOUND (23) so module->root fallback proceeds.
     const std::string missing_path = "Modules\\Native\\Sounds\\does_not_exist.ogg";
     std::uint64_t snd_missing = 0xDEADU;

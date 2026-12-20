@@ -52,6 +52,7 @@ namespace wse::recomp::shim {
 
 inline constexpr std::uint32_t kFmodVersion = 0x00044464U;  // FMOD Ex 4.44.64
 inline constexpr std::uint32_t kFmodSpeakerModeStereo = 2U;
+inline constexpr std::uint32_t kFmodInit3DRightHanded = 0x00000002U;
 
 // FMOD Ex 4.44 FMOD_RESULT codes used by the shim.
 inline constexpr std::uint32_t kFmodOk = 0U;
@@ -273,9 +274,11 @@ public:
         // System::init(this, maxchannels, flags, extradriverdata)
         fmod("?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z", [this](CpuState& s) {
             const auto max_ch = static_cast<std::int32_t>(win64_arg(s, 1));
+            const auto init_flags = static_cast<std::uint32_t>(win64_arg(s, 2));
             {
                 const std::lock_guard<std::mutex> lock(m_);
                 max_channels_ = std::clamp(max_ch > 0 ? max_ch : 64, 1, 256);
+                right_handed_3d_ = (init_flags & kFmodInit3DRightHanded) != 0U;
                 init_channel_pool_locked(max_channels_);
             }
             win64_return(s, kFmodOk);
@@ -352,8 +355,11 @@ public:
                      read_vec3(p_up, listener_.up);
                      if (listener_.up.length() > 1e-6F) listener_.up.normalize();
                  }
-                 // FMOD Ex uses a left-handed 3D coordinate system by default: right = up x forward.
-                 wse::core::WseVec4 r = listener_.up.cross(listener_.forward);
+                 // FMOD Ex defaults to left-handed (right = up x forward), or right-handed
+                 // (right = forward x up) when initialized with FMOD_INIT_3D_RIGHTHANDED (0x2).
+                 wse::core::WseVec4 r = right_handed_3d_
+                     ? listener_.forward.cross(listener_.up)
+                     : listener_.up.cross(listener_.forward);
                  if (r.length() > 1e-6F) {
                      r.normalize();
                      listener_.right = r;
@@ -1934,6 +1940,7 @@ private:
     std::int32_t max_channels_ = 64;
     float distance_factor_ = 1.0F;
     float rolloff_scale_ = 1.0F;
+    bool right_handed_3d_ = false;
     std::atomic<float> master_volume_{1.0F};
     wse::platform::AudioListener listener_{};
     CombatHapticsClassifier haptics_{};
