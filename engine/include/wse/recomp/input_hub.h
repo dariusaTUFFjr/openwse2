@@ -535,7 +535,7 @@ enum class OverlayActionKind : std::uint8_t {
     mouse_button,       // Hold mouse button 0=LMB, 1=RMB, 2=MMB
     mouse_wheel_step,   // Pulse wheel delta (+120 / -120)
     slide_attack,       // Slide-to-aim melee direction + LMB attack
-    easy_dismount,      // Brief downward look pitch + F interact
+    easy_dismount,      // Interact / dismount (plain F; no auto camera pitch)
     zoom_hold,          // Hold-to-zoom (aim slowdown + opt-in gyro)
     orders_open,        // Switch to Orders 4-button sub-pad
     orders_close,       // Return from Orders sub-pad to Battle
@@ -2989,13 +2989,19 @@ private:
             macro_hold_frames_ = 0;
             macro_gap_frames_ = 0;
         } else if (prev != TouchScene::battle && prev != TouchScene::orders) {
-            // Drop any accumulated cursor deltas from dialog/menus so returning to battle
-            // cannot snap the camera pitch on the first frame.
+            // Drop any accumulated cursor deltas and buffered axis events from dialog/menus
+            // so returning to battle cannot snap the camera pitch on the first frame.
             dismount_frames_ = 0;
             mouse_dx_ = 0;
             mouse_dy_ = 0;
             mouse_rem_x_ = 0.0F;
             mouse_rem_y_ = 0.0F;
+            mouse_events_.erase(
+                std::remove_if(mouse_events_.begin(), mouse_events_.end(),
+                               [](const BufferedInputEvent& ev) {
+                                   return ev.ofs == 0U || ev.ofs == 4U || ev.ofs == 8U;
+                               }),
+                mouse_events_.end());
         }
         if (next != TouchScene::campaign_map) {
             clear_map_pan_keys_locked();

@@ -10751,18 +10751,32 @@ int run_recomp_suite(const char* fixture_path) {
                "issue13: Use keeps horse_dismount icon when dismounting without interactable");
         if (use_btn != nullptr) {
             std::uint8_t ms[16]{};
+            std::uint8_t ks[256]{};
             hub.fill_dinput_mouse_state(ms, sizeof(ms));
             const float ux = use_btn->nx * 1920.0F;
             const float uy = use_btn->ny * 1080.0F;
             hub.on_touch_event(10, 0, ux, uy);
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool f_down = (ks[dik::kF] & 0x80U) != 0U;
             for (int f = 0; f < 5; ++f) hub.tick_frame();
             hub.on_touch_event(10, 1, ux, uy);
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool f_up = (ks[dik::kF] == 0U);
             hub.fill_dinput_mouse_state(ms, sizeof(ms));
             std::int32_t mdy = 0;
             std::memcpy(&mdy, ms + 4U, sizeof(mdy));
-            expect(mdy == 0,
+            expect(f_down && f_up && mdy == 0,
                    "issue13: pressing Use while dismounting sends plain F without camera pitch");
         }
+
+        // Returning from dialog/menus to battle must drop buffered XY mouse events too.
+        hub.on_show_cursor(true);
+        hub.set_inferred_scene(TouchScene::dialog);
+        hub.inject_mouse_delta(0, 200);
+        hub.on_show_cursor(false);
+        hub.set_inferred_scene(TouchScene::battle);
+        expect(hub.read_dinput_events(true, 20U, nullptr, 0U, true) == 0U,
+               "issue13: returning from dialog to battle drops stale buffered mouse axis events");
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

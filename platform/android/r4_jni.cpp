@@ -1309,21 +1309,30 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         report("textures on demand: " + what + "\n");
     }
 
-    // Sync the launcher's chosen game language (`config/performance.json`) into the writable
-    // install overlay (`install/language.txt`), which WSE2 1.1.5.8 reads at startup. Only write
-    // when a non-default language is selected or an overlay already exists, so an existing
-    // `language.txt` in the PC install folder (e.g. `cns` or `ru`) is never overwritten by default `en`.
+    // Sync the launcher's chosen game language (`filesDir/config/performance.json`) into the
+    // writable install overlay (`install/language.txt`), which WSE2 1.1.5.8 reads at startup.
+    // Only write when a non-default language is selected or an overlay already exists, so an
+    // existing `language.txt` in the PC install folder (e.g. `cns` or `ru`) is never overwritten
+    // by default `en`.
     {
+        wse::platform::HostVfs config_vfs(files_root.empty() ? user_root : files_root);
         wse::platform::PerformanceSettings perf{};
         std::string perf_err;
-        if (wse::platform::load_performance_settings(user, perf, &perf_err) &&
-            !perf.language.empty() &&
-            (perf.language != "en" || user.is_file("install/language.txt"))) {
+        const bool loaded = wse::platform::load_performance_settings(config_vfs, perf, &perf_err);
+        if (!loaded) {
+            if (config_vfs.is_file(wse::platform::performance_settings_vfs_path())) {
+                report("language: failed to read config/performance.json (" + perf_err + ")\n");
+            }
+        } else if (!perf.language.empty() &&
+                   (perf.language != "en" || user.is_file("install/language.txt"))) {
+            (void)wse::platform::make_parent_dirs(user, "install/language.txt");
             const std::span<const std::uint8_t> lang_bytes(
                 reinterpret_cast<const std::uint8_t*>(perf.language.data()),
                 perf.language.size());
             if (user.write_file("install/language.txt", lang_bytes)) {
                 report("language: synced '" + perf.language + "' to install/language.txt\n");
+            } else {
+                report("language: failed to write install/language.txt\n");
             }
         }
     }
