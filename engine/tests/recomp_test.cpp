@@ -10615,17 +10615,21 @@ int run_recomp_suite(const char* fixture_path) {
         }
     }
     {
-        // Issue #12: Relative mouse deltas (captured Bluetooth mouse and touch-look) must also
-        // advance GetCursorPos and emit WM_MOUSEMOVE so scripted deathcams that poll cursor
-        // position instead of DirectInput deltas still rotate.
+        // Issue #12: Relative mouse deltas (captured Bluetooth mouse and touch-look) advance
+        // GetCursorPos for cursor-polling deathcams while suppressing WM_MOUSEMOVE in hidden-
+        // cursor battle mode to avoid double-feeding WndProc alongside DirectInput deltas.
         using namespace wse::recomp::shim;
         RecompInputHub hub;
         hub.set_screen_size(1920, 1080);
+        hub.set_cursor_pos(0, 0);
         hub.on_show_cursor(false);
         hub.set_inferred_scene(TouchScene::battle);
         expect(hub.current_scene() == TouchScene::battle,
                "issue12: setup enters TouchScene::battle");
-        hub.set_cursor_pos(960, 540);
+        int cx = 0, cy = 0;
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 960 && cy == 540,
+               "issue12: on_show_cursor(false) re-centers cursor to screen center");
         std::uint32_t last_msg = 0U;
         int move_count = 0;
         int last_mx = -1;
@@ -10639,36 +10643,44 @@ int run_recomp_suite(const char* fixture_path) {
             }
         });
 
+        // Hidden-cursor battle mode: cursor advances for GetCursorPos, no WM_MOUSEMOVE spam.
         hub.inject_mouse_delta(40, -25);
-        int cx = 0, cy = 0;
         hub.get_cursor_pos(cx, cy);
-        expect(cx == 1000 && cy == 515,
-               "issue12: inject_mouse_delta advances cursor_x_/cursor_y_");
-        expect(last_msg == 0x0200U && move_count == 1 && last_mx == 1000 && last_my == 515,
-               "issue12: inject_mouse_delta emits WM_MOUSEMOVE with updated coords");
+        expect(cx == 1000 && cy == 515 && move_count == 0,
+               "issue12: hidden-cursor inject_mouse_delta advances cursor without WM_MOUSEMOVE");
 
-        // Clamping at edge should not emit redundant WM_MOUSEMOVE.
-        hub.set_cursor_pos(1919, 0);
-        const int before_edge = move_count;
-        hub.inject_mouse_delta(50, -50);
-        hub.get_cursor_pos(cx, cy);
-        expect(cx == 1919 && cy == 0 && move_count == before_edge,
-               "issue12: clamped relative delta skips redundant WM_MOUSEMOVE");
-
-        // Zero delta should not emit WM_MOUSEMOVE even if cursor is off-screen.
-        hub.inject_mouse_delta(0, 0);
-        expect(move_count == before_edge,
-               "issue12: zero relative delta skips WM_MOUSEMOVE");
-
-        // Touch-look drag in battle must also advance cursor_x_/cursor_y_ and emit WM_MOUSEMOVE.
+        // Touch-look drag in battle also advances GetCursorPos without WM_MOUSEMOVE.
         hub.set_cursor_pos(960, 540);
-        const int before_touch = move_count;
         hub.on_touch_event(7, 0, 1300.0F, 500.0F);
         hub.on_touch_event(7, 2, 1360.0F, 480.0F);
         hub.on_touch_event(7, 1, 1360.0F, 480.0F);
         hub.get_cursor_pos(cx, cy);
-        expect(cx > 960 && cy < 540 && move_count > before_touch,
-               "issue12: touch-look drag advances cursor position and emits WM_MOUSEMOVE");
+        expect(cx > 960 && cy < 540 && move_count == 0,
+               "issue12: hidden-cursor touch-look advances cursor without WM_MOUSEMOVE");
+
+        // Visible cursor (menus/dialogs): relative delta advances cursor and emits WM_MOUSEMOVE.
+        hub.on_show_cursor(true);
+        hub.set_cursor_pos(960, 540);
+        hub.inject_mouse_delta(40, -25);
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 1000 && cy == 515,
+               "issue12: visible-cursor inject_mouse_delta advances cursor_x_/cursor_y_");
+        expect(last_msg == 0x0200U && move_count == 1 && last_mx == 1000 && last_my == 515,
+               "issue12: visible-cursor inject_mouse_delta emits WM_MOUSEMOVE");
+
+        // Extreme deltas must clamp cleanly without signed 32-bit overflow.
+        hub.inject_mouse_delta(std::numeric_limits<int>::max(), std::numeric_limits<int>::min());
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 1919 && cy == 0,
+               "issue12: extreme relative deltas clamp without overflow");
+
+        // Clamping at edge and zero delta skip redundant WM_MOUSEMOVE.
+        const int before_edge = move_count;
+        hub.inject_mouse_delta(50, -50);
+        hub.inject_mouse_delta(0, 0);
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 1919 && cy == 0 && move_count == before_edge,
+               "issue12: clamped and zero deltas skip redundant WM_MOUSEMOVE");
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

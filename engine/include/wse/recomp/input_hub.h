@@ -1206,6 +1206,11 @@ public:
                     if (scene_ != TouchScene::orders) {
                         scene_ = TouchScene::battle;
                     }
+                    if (vis_changed) {
+                        cursor_x_ = screen_w_ / 2;
+                        cursor_y_ = screen_h_ / 2;
+                        park_frames_ = 0;
+                    }
                     reset_menu_zoom_locked();
                 } else if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
                     scene_ = inferred_ui_scene_;
@@ -1457,7 +1462,7 @@ public:
         PostWindowMsgFn sink;
         int cx = 0;
         int cy = 0;
-        bool moved_cursor = false;
+        bool emit_move = false;
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
@@ -1466,18 +1471,13 @@ public:
             mouse_dy_ += dy;
             push_mouse_event_locked(0U, static_cast<std::uint32_t>(dx));
             push_mouse_event_locked(4U, static_cast<std::uint32_t>(dy));
-            if (dx != 0 || dy != 0) {
-                const int old_cx = cursor_x_;
-                const int old_cy = cursor_y_;
-                cursor_x_ = std::clamp(cursor_x_ + dx, 0, screen_w_ - 1);
-                cursor_y_ = std::clamp(cursor_y_ + dy, 0, screen_h_ - 1);
-                moved_cursor = (cursor_x_ != old_cx || cursor_y_ != old_cy);
-            }
+            const bool moved_cursor = advance_relative_cursor_locked(dx, dy);
+            emit_move = moved_cursor && cursor_visible_;
             cx = cursor_x_;
             cy = cursor_y_;
             sink = post_msg_;
         }
-        if (moved_cursor && sink) {
+        if (emit_move && sink) {
             sink(0x0200U, 0U, pack_lparam(cx, cy));  // WM_MOUSEMOVE
         }
     }
@@ -2594,15 +2594,9 @@ private:
             add_mouse_delta_float_locked(dx * sens, dy * sens);
             const int dmx = mouse_dx_ - prev_mdx;
             const int dmy = mouse_dy_ - prev_mdy;
-            if (dmx != 0 || dmy != 0) {
-                const int old_cx = cursor_x_;
-                const int old_cy = cursor_y_;
-                cursor_x_ = std::clamp(cursor_x_ + dmx, 0, screen_w_ - 1);
-                cursor_y_ = std::clamp(cursor_y_ + dmy, 0, screen_h_ - 1);
-                if (cursor_x_ != old_cx || cursor_y_ != old_cy) {
-                    out_move_cx = cursor_x_;
-                    out_move_cy = cursor_y_;
-                }
+            if (advance_relative_cursor_locked(dmx, dmy) && cursor_visible_) {
+                out_move_cx = cursor_x_;
+                out_move_cy = cursor_y_;
             }
             return;
         }
@@ -3054,6 +3048,23 @@ private:
         set_key_locked(dik::kLCtrl, ctrl);
         set_key_locked(dik::kLShift, shift);
         set_key_locked(dik::kLAlt, alt);
+    }
+
+    // Advances the virtual cursor for relative mouse/touch look while avoiding a jump from the
+    // parked (-1, -1) menu sentinel to (0, 0). Returns true when cursor coordinates changed.
+    bool advance_relative_cursor_locked(int dx, int dy) {
+        if (dx == 0 && dy == 0) return false;
+        if (cursor_x_ < 0 || cursor_y_ < 0 || cursor_x_ >= screen_w_ || cursor_y_ >= screen_h_) {
+            cursor_x_ = screen_w_ / 2;
+            cursor_y_ = screen_h_ / 2;
+        }
+        const int old_cx = cursor_x_;
+        const int old_cy = cursor_y_;
+        cursor_x_ = static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(cursor_x_) + dx, 0, screen_w_ - 1));
+        cursor_y_ = static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(cursor_y_) + dy, 0, screen_h_ - 1));
+        return (cursor_x_ != old_cx || cursor_y_ != old_cy);
     }
 
     void add_mouse_delta_float_locked(float fdx, float fdy) {
