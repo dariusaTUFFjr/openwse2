@@ -1309,6 +1309,25 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         report("textures on demand: " + what + "\n");
     }
 
+    // Sync the launcher's chosen game language (`config/performance.json`) into the writable
+    // install overlay (`install/language.txt`), which WSE2 1.1.5.8 reads at startup. Only write
+    // when a non-default language is selected or an overlay already exists, so an existing
+    // `language.txt` in the PC install folder (e.g. `cns` or `ru`) is never overwritten by default `en`.
+    {
+        wse::platform::PerformanceSettings perf{};
+        std::string perf_err;
+        if (wse::platform::load_performance_settings(user, perf, &perf_err) &&
+            !perf.language.empty() &&
+            (perf.language != "en" || user.is_file("install/language.txt"))) {
+            const std::span<const std::uint8_t> lang_bytes(
+                reinterpret_cast<const std::uint8_t*>(perf.language.data()),
+                perf.language.size());
+            if (user.write_file("install/language.txt", lang_bytes)) {
+                report("language: synced '" + perf.language + "' to install/language.txt\n");
+            }
+        }
+    }
+
     wse::recomp::StartupOptions o;
     o.strict_tso = g_strict_tso;
     o.profile_in = g_profile_in;

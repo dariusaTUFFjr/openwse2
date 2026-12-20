@@ -10722,7 +10722,21 @@ int run_recomp_suite(const char* fixture_path) {
                    "issue13: pressing Use while interacting does not pitch camera downward");
         }
 
-        // Dismount-only (no interactable object in range) keeps horse_dismount icon and pitch.
+        // Riding while moving (kDismount false, kInteract false) must keep Use visible with horse_dismount.
+        ctx.value_mask = BattleContextFlags::kRiding;
+        hub.set_battle_context(ctx);
+        const auto vis_riding = hub.visible_buttons_snapshot();
+        use_btn = nullptr;
+        for (const auto& b : vis_riding) {
+            if (b.id == "use") {
+                use_btn = &b;
+                break;
+            }
+        }
+        expect(use_btn != nullptr && use_btn->icon == wse::platform::TouchIconId::horse_dismount,
+               "issue13: Use stays visible with horse_dismount icon while riding horseback");
+
+        // Dismounting without an interactable keeps horse_dismount icon and does NOT pitch camera down.
         ctx.value_mask = BattleContextFlags::kDismount | BattleContextFlags::kRiding;
         hub.set_battle_context(ctx);
         const auto vis_dismount = hub.visible_buttons_snapshot();
@@ -10746,8 +10760,8 @@ int run_recomp_suite(const char* fixture_path) {
             hub.fill_dinput_mouse_state(ms, sizeof(ms));
             std::int32_t mdy = 0;
             std::memcpy(&mdy, ms + 4U, sizeof(mdy));
-            expect(mdy > 0,
-                   "issue13: pressing Use while dismounting still pitches camera downward");
+            expect(mdy == 0,
+                   "issue13: pressing Use while dismounting sends plain F without camera pitch");
         }
     }
     if (g_failures == 0) {

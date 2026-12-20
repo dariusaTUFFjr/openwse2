@@ -1784,11 +1784,9 @@ public:
                 tick_gamepad_locked(queued_msgs, dt_scale);
             }
 
-            // Easy-dismount sequence: pitch down briefly, press F, release F.
+            // Legacy dismount sequence kept harmless (no automatic camera pitch on Use).
             if (dismount_frames_ > 0) {
-                if (dismount_frames_ > 2) {
-                    add_mouse_delta_float_locked(0.0F, 110.0F);
-                } else if (dismount_frames_ == 2) {
+                if (dismount_frames_ == 2) {
                     set_key_locked(dik::kF, true);
                 } else if (dismount_frames_ == 1) {
                     set_key_locked(dik::kF, false);
@@ -2237,7 +2235,8 @@ private:
             if (b.id == "use") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kInteract, true) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kMount, false) ||
-                       battle_ctx_.test_or_default(BattleContextFlags::kDismount, false);
+                       battle_ctx_.test_or_default(BattleContextFlags::kDismount, false) ||
+                       battle_ctx_.test_or_default(BattleContextFlags::kRiding, false);
             }
             // Kick & Crouch are unavailable while mounted on horseback.
             if (b.id == "kick") {
@@ -2294,7 +2293,8 @@ private:
             if (battle_ctx_.test_or_default(BattleContextFlags::kInteract, false)) {
                 return wse::platform::TouchIconId::hand_use;
             }
-            if (battle_ctx_.test_or_default(BattleContextFlags::kDismount, false)) {
+            if (battle_ctx_.test_or_default(BattleContextFlags::kDismount, false) ||
+                battle_ctx_.test_or_default(BattleContextFlags::kRiding, false)) {
                 return wse::platform::TouchIconId::horse_dismount;
             }
             if (battle_ctx_.test_or_default(BattleContextFlags::kMount, false)) {
@@ -2821,12 +2821,7 @@ private:
             set_mouse_button_locked(0, true);
             break;
         case OverlayActionKind::easy_dismount:
-            if (battle_ctx_.test_or_default(BattleContextFlags::kDismount, false) &&
-                !battle_ctx_.test_or_default(BattleContextFlags::kInteract, false)) {
-                dismount_frames_ = 5;
-            } else {
-                set_key_locked(dik::kF, true);
-            }
+            set_key_locked(dik::kF, true);
             break;
         case OverlayActionKind::zoom_hold:
             if (cfg_.aim_hold) {
@@ -2981,6 +2976,7 @@ private:
         // Leaving the battle (the Orders sub-pad is part of it): a held radial wheel closes
         // without firing, and queued order keys are dropped, so none reach a menu.
         if (next != TouchScene::battle && next != TouchScene::orders) {
+            dismount_frames_ = 0;
             radial_mode_ = RadialMode::none;
             radial_pointer_ = -1;
             radial_open_ = false;
@@ -2992,6 +2988,14 @@ private:
             macro_keys_.clear();
             macro_hold_frames_ = 0;
             macro_gap_frames_ = 0;
+        } else if (prev != TouchScene::battle && prev != TouchScene::orders) {
+            // Drop any accumulated cursor deltas from dialog/menus so returning to battle
+            // cannot snap the camera pitch on the first frame.
+            dismount_frames_ = 0;
+            mouse_dx_ = 0;
+            mouse_dy_ = 0;
+            mouse_rem_x_ = 0.0F;
+            mouse_rem_y_ = 0.0F;
         }
         if (next != TouchScene::campaign_map) {
             clear_map_pan_keys_locked();
