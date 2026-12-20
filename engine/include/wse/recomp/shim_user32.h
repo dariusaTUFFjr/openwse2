@@ -678,7 +678,7 @@ private:
         int cx = 0;
         int cy = 0;
         if (input_hub != nullptr) {
-            input_hub->get_cursor_pos(cx, cy);
+            input_hub->get_cursor_pos(cx, cy, /*mark_relative_read=*/false);
             int ox = 0;
             int oy = 0;
             {

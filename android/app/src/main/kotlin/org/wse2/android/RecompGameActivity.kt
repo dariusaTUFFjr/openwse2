@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -505,14 +506,53 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         updateMousePointerCapture()
     }
 
+    private fun syncSurfaceAndFocusAfterWindowChange() {
+        if (!activityResumed || isFinishing || isDestroyed) return
+        applyImmersiveFullscreen()
+        if (started.get() && R4Native.loadError == null && ::surfaceView.isInitialized) {
+            if (surfaceView.width > 0 && surfaceView.height > 0) {
+                R4Native.nativeSetSurfaceSize(surfaceView.width, surfaceView.height)
+            }
+            if (!surfaceView.hasFocus()) {
+                surfaceView.requestFocus()
+            }
+        }
+        updateMousePointerCapture()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applyImmersiveFullscreen()
-            updateMousePointerCapture()
+            syncSurfaceAndFocusAfterWindowChange()
+            if (::surfaceView.isInitialized) {
+                surfaceView.post { syncSurfaceAndFocusAfterWindowChange() }
+            }
         } else {
             releasePressedPhysicalKeys()
             releaseMousePointerCapture(releaseButtons = true)
+            if (started.get() && R4Native.loadError == null) {
+                R4Native.nativeReleaseInput()
+            }
+        }
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        releasePressedPhysicalKeys()
+        releaseMousePointerCapture(releaseButtons = true)
+        if (started.get() && R4Native.loadError == null) {
+            R4Native.nativeReleaseInput()
+        }
+        if (::surfaceView.isInitialized) {
+            surfaceView.post { syncSurfaceAndFocusAfterWindowChange() }
+        }
+        telemetryHandler.postDelayed({ syncSurfaceAndFocusAfterWindowChange() }, 200L)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::surfaceView.isInitialized) {
+            surfaceView.post { syncSurfaceAndFocusAfterWindowChange() }
         }
     }
 

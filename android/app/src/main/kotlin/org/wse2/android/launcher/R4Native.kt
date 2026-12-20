@@ -76,6 +76,10 @@ object R4Native {
     @JvmStatic
     external fun nativeSetPaused(paused: Boolean)
 
+    // Releases all held touches, virtual stick/buttons, keys, and mouse buttons (e.g. on focus/window transitions).
+    @JvmStatic
+    external fun nativeReleaseInput()
+
     // Saves the pipeline cache, detaches the surface, and flushes the final driver + FPS report.
     @JvmStatic
     external fun nativeFinishReport()

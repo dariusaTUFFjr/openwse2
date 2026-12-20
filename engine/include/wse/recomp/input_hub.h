@@ -676,6 +676,7 @@ public:
             sink = post_msg_;
             cx = cursor_x_;
             cy = cursor_y_;
+            relative_cursor_read_ = false;
             touches_.clear();
             stick_pointer_ = -1;
             update_stick_keys_locked(0.0F, 0.0F);
@@ -1210,6 +1211,7 @@ public:
                         cursor_x_ = screen_w_ / 2;
                         cursor_y_ = screen_h_ / 2;
                         park_frames_ = 0;
+                        relative_cursor_read_ = false;
                     }
                     reset_menu_zoom_locked();
                 } else if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
@@ -1813,6 +1815,16 @@ public:
                 macro_hold_frames_ = 2;
             }
 
+            // Hidden-cursor battle/spectator mode: once the game has polled GetCursorPos on
+            // this frame, spring the virtual cursor back to screen center (matching Windows
+            // Warband) so cursor-polling deathcams (e.g. Prophesy of Pendor) never hit the
+            // screen edge and stall on continuous swipes.
+            if (!cursor_visible_ && relative_cursor_read_) {
+                cursor_x_ = screen_w_ / 2;
+                cursor_y_ = screen_h_ / 2;
+                relative_cursor_read_ = false;
+            }
+
             // One-frame pulse release for discrete UI & cheat chord actions.
             if (pulse_release_dik_ != 0U) {
                 set_key_locked(pulse_release_dik_, false);
@@ -1831,16 +1843,20 @@ public:
     }
 
     // ---- Consumer APIs for Shims (DirectInput 8, USER32, XInput 1.3) ----
-    void get_cursor_pos(int& out_x, int& out_y) const {
+    void get_cursor_pos(int& out_x, int& out_y, bool mark_relative_read = true) const {
         const std::lock_guard<std::mutex> lock(m_);
         out_x = cursor_x_;
         out_y = cursor_y_;
+        if (mark_relative_read) {
+            relative_cursor_read_ = true;
+        }
     }
 
     void set_cursor_pos(int x, int y) {
         const std::lock_guard<std::mutex> lock(m_);
         cursor_x_ = std::clamp(x, 0, screen_w_ - 1);
         cursor_y_ = std::clamp(y, 0, screen_h_ - 1);
+        relative_cursor_read_ = false;
     }
 
     void fill_dinput_keyboard_state(std::uint8_t* out_256, std::size_t size) const {
@@ -2355,6 +2371,11 @@ private:
     void handle_pointer_down_locked(int pointer_id, float x_px, float y_px, float, float,
                                     std::string& out_ui_action, int& out_move_cx, int& out_move_cy,
                                     int& out_flush_btn, int& out_flush_cx, int& out_flush_cy) {
+        // If a system gesture or freeform/fullscreen transition swallowed ACTION_UP/ACTION_CANCEL,
+        // cancel the orphaned entry first so it never shadows the fresh touch in find_touch_locked.
+        if (find_touch_locked(pointer_id) != nullptr) {
+            handle_pointer_up_locked(pointer_id, x_px, y_px, true, out_move_cx, out_move_cy);
+        }
         const float w = static_cast<float>(screen_w_);
         const float h = static_cast<float>(screen_h_);
         const float short_side = std::min(w, h);
@@ -3082,6 +3103,7 @@ private:
             static_cast<std::int64_t>(cursor_x_) + dx, 0, screen_w_ - 1));
         cursor_y_ = static_cast<int>(std::clamp<std::int64_t>(
             static_cast<std::int64_t>(cursor_y_) + dy, 0, screen_h_ - 1));
+        relative_cursor_read_ = false;
         return (cursor_x_ != old_cx || cursor_y_ != old_cy);
     }
 
@@ -4030,6 +4052,7 @@ private:
     int surface_h_ = 0;
     int cursor_x_ = 960;
     int cursor_y_ = 540;
+    mutable bool relative_cursor_read_ = false;
     float mouse_rem_x_ = 0.0F;
     float mouse_rem_y_ = 0.0F;
     bool phys_ctrl_ = false;

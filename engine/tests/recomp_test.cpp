@@ -10681,6 +10681,50 @@ int run_recomp_suite(const char* fixture_path) {
         hub.get_cursor_pos(cx, cy);
         expect(cx == 1919 && cy == 0 && move_count == before_edge,
                "issue12: clamped and zero deltas skip redundant WM_MOUSEMOVE");
+
+        // Visible cursor must NOT be re-centered by tick_frame().
+        hub.tick_frame();
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 1919 && cy == 0,
+               "issue12: visible cursor is not re-centered on tick_frame");
+
+        // Hidden-cursor spectator mode: tick_frame() springs cursor back to center after
+        // GetCursorPos reads it, so repeated right swipes never clamp at screen_w_ - 1.
+        hub.on_show_cursor(false);
+        hub.set_inferred_scene(TouchScene::battle);
+        for (int i = 0; i < 40; ++i) {
+            hub.inject_mouse_delta(80, 0);
+            hub.get_cursor_pos(cx, cy);
+            expect(cx == 1040 && cy == 540,
+                   "issue12: repeated right swipes stay centered and never clamp at right edge");
+            hub.tick_frame();
+        }
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 960 && cy == 540,
+               "issue12: idle hidden cursor returns to exact screen center");
+
+        // Non-consuming peek (MSG::pt in put_msg) and unread deltas must survive tick_frame().
+        hub.inject_mouse_delta(35, -15);
+        hub.get_cursor_pos(cx, cy, /*mark_relative_read=*/false);
+        expect(cx == 995 && cy == 525,
+               "issue12: non-consuming cursor peek reads displaced coords");
+        hub.tick_frame();
+        hub.get_cursor_pos(cx, cy);
+        expect(cx == 995 && cy == 525,
+               "issue12: unread relative delta survives non-consuming peek and tick_frame");
+
+        // Orphaned touch pointer (missed ACTION_UP/CANCEL on freeform -> fullscreen transition)
+        // must be replaced on the next ACTION_DOWN so drag-to-look still works.
+        hub.on_touch_event(0, 0, 260.0F, 800.0F);  // start on left movement stick (no UP!)
+        hub.on_touch_event(0, 0, 1400.0F, 500.0F); // fresh DOWN with same pointer_id in look area
+        hub.on_touch_event(0, 2, 1480.0F, 500.0F); // drag right
+        hub.on_touch_event(0, 1, 1480.0F, 500.0F);
+        std::uint8_t dinput_mouse[20]{};
+        hub.fill_dinput_mouse_state(dinput_mouse, sizeof(dinput_mouse));
+        std::int32_t dmx_after_orphan = 0;
+        std::memcpy(&dmx_after_orphan, dinput_mouse, sizeof(dmx_after_orphan));
+        expect(dmx_after_orphan > 0,
+               "issue12: duplicate pointer_id on DOWN clears orphaned touch so camera look works");
     }
     {
         // Issue #13: When both kInteract and kDismount are known true (e.g., stopped on horseback

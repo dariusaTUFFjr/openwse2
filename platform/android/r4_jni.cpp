@@ -2334,6 +2334,10 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     g_pause_cv.notify_all();
 }
 
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeReleaseInput(JNIEnv*, jclass) {
+    wse::recomp::shim::RecompInputHub::shared().release_all();
+}
+
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeFinishReport(JNIEnv*, jclass) {
     wse::recomp::flush_pgo_profile_now();
     {
