@@ -10682,6 +10682,74 @@ int run_recomp_suite(const char* fixture_path) {
         expect(cx == 1919 && cy == 0 && move_count == before_edge,
                "issue12: clamped and zero deltas skip redundant WM_MOUSEMOVE");
     }
+    {
+        // Issue #13: When both kInteract and kDismount are known true (e.g., stopped on horseback
+        // next to an NPC), the Use button must show hand_use and send plain F without pitching down.
+        using namespace wse::recomp::shim;
+        RecompInputHub hub;
+        hub.set_screen_size(1920, 1080);
+        hub.on_show_cursor(false);
+        hub.set_inferred_scene(TouchScene::battle);
+
+        BattleContextFlags ctx{};
+        ctx.known_mask = BattleContextFlags::kInteract | BattleContextFlags::kDismount |
+                         BattleContextFlags::kRiding;
+        ctx.value_mask = BattleContextFlags::kInteract | BattleContextFlags::kDismount |
+                         BattleContextFlags::kRiding;
+        hub.set_battle_context(ctx);
+        const auto vis_interact = hub.visible_buttons_snapshot();
+        const TouchButtonSpec* use_btn = nullptr;
+        for (const auto& b : vis_interact) {
+            if (b.id == "use") {
+                use_btn = &b;
+                break;
+            }
+        }
+        expect(use_btn != nullptr && use_btn->icon == wse::platform::TouchIconId::hand_use,
+               "issue13: Use shows hand_use icon when kInteract and kDismount are both active");
+        if (use_btn != nullptr) {
+            std::uint8_t ms[16]{};
+            hub.fill_dinput_mouse_state(ms, sizeof(ms));
+            const float ux = use_btn->nx * 1920.0F;
+            const float uy = use_btn->ny * 1080.0F;
+            hub.on_touch_event(9, 0, ux, uy);
+            for (int f = 0; f < 5; ++f) hub.tick_frame();
+            hub.on_touch_event(9, 1, ux, uy);
+            hub.fill_dinput_mouse_state(ms, sizeof(ms));
+            std::int32_t mdy = 0;
+            std::memcpy(&mdy, ms + 4U, sizeof(mdy));
+            expect(mdy == 0,
+                   "issue13: pressing Use while interacting does not pitch camera downward");
+        }
+
+        // Dismount-only (no interactable object in range) keeps horse_dismount icon and pitch.
+        ctx.value_mask = BattleContextFlags::kDismount | BattleContextFlags::kRiding;
+        hub.set_battle_context(ctx);
+        const auto vis_dismount = hub.visible_buttons_snapshot();
+        use_btn = nullptr;
+        for (const auto& b : vis_dismount) {
+            if (b.id == "use") {
+                use_btn = &b;
+                break;
+            }
+        }
+        expect(use_btn != nullptr && use_btn->icon == wse::platform::TouchIconId::horse_dismount,
+               "issue13: Use keeps horse_dismount icon when dismounting without interactable");
+        if (use_btn != nullptr) {
+            std::uint8_t ms[16]{};
+            hub.fill_dinput_mouse_state(ms, sizeof(ms));
+            const float ux = use_btn->nx * 1920.0F;
+            const float uy = use_btn->ny * 1080.0F;
+            hub.on_touch_event(10, 0, ux, uy);
+            for (int f = 0; f < 5; ++f) hub.tick_frame();
+            hub.on_touch_event(10, 1, ux, uy);
+            hub.fill_dinput_mouse_state(ms, sizeof(ms));
+            std::int32_t mdy = 0;
+            std::memcpy(&mdy, ms + 4U, sizeof(mdy));
+            expect(mdy > 0,
+                   "issue13: pressing Use while dismounting still pitches camera downward");
+        }
+    }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");
         return 0;

@@ -1467,8 +1467,12 @@ public:
             const std::lock_guard<std::mutex> lock(m_);
             if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
             input_mode_ = ActiveInputMode::keyboard_mouse;
-            mouse_dx_ += dx;
-            mouse_dy_ += dy;
+            mouse_dx_ = static_cast<int>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(mouse_dx_) + dx,
+                std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+            mouse_dy_ = static_cast<int>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(mouse_dy_) + dy,
+                std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
             push_mouse_event_locked(0U, static_cast<std::uint32_t>(dx));
             push_mouse_event_locked(4U, static_cast<std::uint32_t>(dy));
             const bool moved_cursor = advance_relative_cursor_locked(dx, dy);
@@ -2287,6 +2291,9 @@ private:
 
     [[nodiscard]] wse::platform::TouchIconId resolved_icon_locked(const TouchButtonSpec& b) const noexcept {
         if (b.id == "use") {
+            if (battle_ctx_.test_or_default(BattleContextFlags::kInteract, false)) {
+                return wse::platform::TouchIconId::hand_use;
+            }
             if (battle_ctx_.test_or_default(BattleContextFlags::kDismount, false)) {
                 return wse::platform::TouchIconId::horse_dismount;
             }
@@ -2814,7 +2821,8 @@ private:
             set_mouse_button_locked(0, true);
             break;
         case OverlayActionKind::easy_dismount:
-            if (battle_ctx_.test_or_default(BattleContextFlags::kDismount, false)) {
+            if (battle_ctx_.test_or_default(BattleContextFlags::kDismount, false) &&
+                !battle_ctx_.test_or_default(BattleContextFlags::kInteract, false)) {
                 dismount_frames_ = 5;
             } else {
                 set_key_locked(dik::kF, true);
