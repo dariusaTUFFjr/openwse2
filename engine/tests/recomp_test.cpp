@@ -10863,7 +10863,7 @@ int run_recomp_suite(const char* fixture_path) {
             const std::string layout_json =
                 "{\"version\":2,\"meta\":{\"attack\":{\"label\":\"" + cjk_name + "\"}}}";
             expect(hub.import_layout_json(layout_json), "issue16: import_layout_json accepts UTF-8 CJK label");
-            hub.set_touch_config([](TouchControlConfig& c) {
+            hub.update_config([](TouchControlConfig& c) {
                 c.show_touch_controls = true;
                 c.show_button_labels = true;
             });
@@ -10875,7 +10875,7 @@ int run_recomp_suite(const char* fixture_path) {
             }
             expect(atk_item != nullptr && atk_item->label == cjk_name && atk_item->label_h >= 11.0F,
                    "issue16: CJK custom button label preserved intact (27 bytes) and exposed to Android overlay");
-            hub.set_touch_config([](TouchControlConfig& c) { c.show_button_labels = false; });
+            hub.update_config([](TouchControlConfig& c) { c.show_button_labels = false; });
             const auto hidden_items = hub.visible_custom_icon_buttons(1920U, 1080U);
             bool found_when_off = false;
             for (const auto& it : hidden_items) {
