@@ -8,6 +8,7 @@
     <string name="controls_scene_inventory">Inventar</string>
     <string name="controls_scene_party">Trupp</string>
     <string name="controls_scene_orders">Befehle</string>
+    <string name="controls_scene_mods">Mods</string>
     <string name="controls_scene_cheats">Cheats</string>
 
     <string name="controls_section_buttons_gestures">Tasten &amp; Gesten</string>

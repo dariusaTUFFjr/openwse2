@@ -61,5 +61,6 @@
     <string name="kbd_visual_section_bindings">مفاتيح الحاسوب الافتراضية (%1$s)</string>
     <string name="kbd_visual_typing_auto_note">يتم اكتشاف لوحة المفاتيح الفعلية المتصلة تلقائياً حتى تبقى لوحة المفاتيح على الشاشة بعيدة عن طريقك.</string>
     <string name="controls_scene_orders">الأوامر</string>
+    <string name="controls_scene_mods">التعديلات</string>
     <string name="controls_scene_cheats">الغش</string>
 </resources>

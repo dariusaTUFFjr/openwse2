@@ -8,6 +8,7 @@
     <string name="controls_scene_inventory">Инвентарь</string>
     <string name="controls_scene_party">Отряд</string>
     <string name="controls_scene_orders">Приказы</string>
+    <string name="controls_scene_mods">Моды</string>
     <string name="controls_scene_cheats">Читы</string>
 
     <string name="controls_section_buttons_gestures">Кнопки и жесты</string>

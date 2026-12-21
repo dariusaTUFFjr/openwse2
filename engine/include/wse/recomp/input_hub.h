@@ -1180,6 +1180,12 @@ public:
                             b->has_custom_color = false;
                         }
                         ++applied;
+                    } else if (std::string* wlbl = wheel_label_slot_locked(id)) {
+                        const std::string lbl = extract_json_string_field(entry, "label");
+                        if (!lbl.empty()) {
+                            *wlbl = truncate_utf8_codepoints(lbl, 18U);
+                            ++applied;
+                        }
                     }
                     pos = obj_close + 1U;
                 }
@@ -1267,6 +1273,61 @@ public:
                 ch,
                 pack_rgb(ic_r, ic_g, ic_b),
             });
+        }
+        if (radial_mode_ != RadialMode::none && radial_open_ && scene_ == TouchScene::battle) {
+            constexpr float kPi = 3.14159265358979323846F;
+            constexpr float kTwoPi = 6.28318530717958647692F;
+            const bool is_orders = (radial_mode_ == RadialMode::orders);
+            const int wedges = is_orders ? 6 : 4;
+            const float uw = rw * (1.0F - safe_area_.left - safe_area_.right);
+            const float uh = rh * (1.0F - safe_area_.top - safe_area_.bottom);
+            const float r_out = short_side * (is_orders ? 0.195F : 0.160F) * aspect_button_scale(uw, uh);
+            const float r_in = r_out * 0.34F;
+            const bool pad_wheel = (radial_pointer_ == kPadRadialPointer);
+            const float wcx = std::clamp(pad_wheel ? rw * 0.5F : radial_anchor_x_, r_out + 12.0F, rw - r_out - 12.0F);
+            const float wcy = std::clamp(pad_wheel ? rh * 0.5F : radial_anchor_y_, r_out + 12.0F, rh - r_out - 12.0F);
+            const float step = kTwoPi / static_cast<float>(wedges);
+            const float ring_thick = r_out - r_in;
+            const float label_h = std::clamp(ring_thick * 0.155F, 10.0F, 14.0F);
+            const float mid_r = 0.5F * (r_in + r_out);
+            const TouchThemeColors& th = cfg_.theme;
+            for (int i = 0; i < wedges; ++i) {
+                const std::string& lbl = is_orders ? orders_wheel_labels_[i] : weapon_wheel_labels_[i];
+                if (lbl.empty() || !has_non_ascii(lbl)) continue;
+                const float center_a = -kPi * 0.5F + static_cast<float>(i) * step;
+                const float ix = wcx + std::cos(center_a) * mid_r;
+                const float iy = wcy + std::sin(center_a) * mid_r;
+                const bool sel = (radial_selected_ == i);
+                const float fg_r = sel ? th.active_icon_r : th.icon_r;
+                const float fg_g = sel ? th.active_icon_g : th.icon_g;
+                const float fg_b = sel ? th.active_icon_b : th.icon_b;
+                const float fg_a = sel ? 0.98F : 0.88F;
+                out.push_back(CustomIconButtonPos{
+                    (is_orders ? "wheel_orders_" : "wheel_weapon_") + std::to_string(i),
+                    rx + ix,
+                    ry + iy,
+                    0.0F,
+                    fg_a,
+                    lbl,
+                    ry + iy + ring_thick * 0.22F,
+                    label_h,
+                    pack_rgb(fg_r, fg_g, fg_b),
+                });
+            }
+            const std::string& center_lbl = is_orders ? orders_wheel_cancel_label_ : weapon_wheel_next_label_;
+            if (!center_lbl.empty() && has_non_ascii(center_lbl)) {
+                out.push_back(CustomIconButtonPos{
+                    is_orders ? "wheel_orders_cancel" : "wheel_weapon_next",
+                    rx + wcx,
+                    ry + wcy,
+                    0.0F,
+                    0.92F,
+                    center_lbl,
+                    ry + wcy + r_in * 0.42F,
+                    std::max(9.0F, label_h * 0.85F),
+                    pack_rgb(th.active_icon_r, th.active_icon_g, th.active_icon_b),
+                });
+            }
         }
         return out;
     }
@@ -2241,6 +2302,19 @@ public:
     }
 
     // Test/inspection helper returning visible buttons for the current scene & context.
+    [[nodiscard]] std::string wheel_label(std::string_view id) const {
+        const std::lock_guard<std::mutex> lock(m_);
+        if (id == "wheel_orders_cancel") return orders_wheel_cancel_label_;
+        if (id == "wheel_weapon_next") return weapon_wheel_next_label_;
+        if (id.rfind("wheel_orders_", 0) == 0 && id.size() == 14U && id[13] >= '0' && id[13] <= '5') {
+            return orders_wheel_labels_[static_cast<std::size_t>(id[13] - '0')];
+        }
+        if (id.rfind("wheel_weapon_", 0) == 0 && id.size() == 14U && id[13] >= '0' && id[13] <= '3') {
+            return weapon_wheel_labels_[static_cast<std::size_t>(id[13] - '0')];
+        }
+        return {};
+    }
+
     [[nodiscard]] std::vector<TouchButtonSpec> visible_buttons_snapshot() const {
         const std::lock_guard<std::mutex> lock(m_);
         std::vector<TouchButtonSpec> out;
@@ -3444,17 +3518,11 @@ private:
             Icon::crosshair,      // 4: Bottom-Left - Archers (2)
             Icon::formation_wall, // 5: Top-Left - Infantry (1)
         };
-        static constexpr const char* kOrdersLabels[6] = {
-            "CHARGE", "FOLLOW", "HOLD", "CAV", "ARCH", "INF"
-        };
         static constexpr Icon kWeaponIcons[4] = {
             Icon::weapon_mode,    // 0: Top - Weapon Mode (X)
             Icon::boot_kick,      // 1: Right - Kick (E)
             Icon::drop_item,      // 2: Bottom - Drop Weapon (G)
             Icon::next_shield,    // 3: Left - Next Shield (wheel-)
-        };
-        static constexpr const char* kWeaponLabels[4] = {
-            "MODE", "KICK", "DROP", "SHIELD"
         };
 
         const float ring_thick = r_out - r_in;
@@ -3474,15 +3542,17 @@ private:
             const float ix = cx + std::cos(center_a) * mid_r;
             const float iy = cy + std::sin(center_a) * mid_r;
             const Icon ic = is_orders ? kOrdersIcons[i] : kWeaponIcons[i];
-            const char* lbl = is_orders ? kOrdersLabels[i] : kWeaponLabels[i];
+            const std::string& lbl = is_orders ? orders_wheel_labels_[i] : weapon_wheel_labels_[i];
             const float fg_r = sel ? th.active_icon_r : th.icon_r;
             const float fg_g = sel ? th.active_icon_g : th.icon_g;
             const float fg_b = sel ? th.active_icon_b : th.icon_b;
             const float fg_a = sel ? 0.98F : 0.88F;
             wse::platform::emit_touch_icon(out_frame, base_vtx, ic, ix, iy - label_h * 0.65F,
                                            ring_thick * 0.24F, fg_r, fg_g, fg_b, fg_a);
-            wse::platform::emit_touch_label(out_frame, base_vtx, lbl, ix, iy + ring_thick * 0.22F,
-                                            label_h, fg_r, fg_g, fg_b, fg_a);
+            if (!lbl.empty() && !has_non_ascii(lbl)) {
+                wse::platform::emit_touch_label(out_frame, base_vtx, lbl, ix, iy + ring_thick * 0.22F,
+                                                label_h, fg_r, fg_g, fg_b, fg_a);
+            }
         }
         emit_ring(out_frame, base_vtx, cx, cy, r_out, 2.2F, th.wheel_rim_r, th.wheel_rim_g, th.wheel_rim_b, 0.82F);
         const bool center_sel = (radial_selected_ == -1);
@@ -3497,9 +3567,12 @@ private:
                                        is_orders ? Icon::banner_orders : Icon::switch_weapon,
                                        cx, cy - label_h * 0.55F, r_in * 0.34F,
                                        th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.95F);
-        wse::platform::emit_touch_label(out_frame, base_vtx, is_orders ? "CANCEL" : "NEXT",
-                                        cx, cy + r_in * 0.42F, std::max(9.0F, label_h * 0.85F),
-                                        th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.92F);
+        const std::string& center_lbl = is_orders ? orders_wheel_cancel_label_ : weapon_wheel_next_label_;
+        if (!center_lbl.empty() && !has_non_ascii(center_lbl)) {
+            wse::platform::emit_touch_label(out_frame, base_vtx, center_lbl,
+                                            cx, cy + r_in * 0.42F, std::max(9.0F, label_h * 0.85F),
+                                            th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.92F);
+        }
 
         // Live thumb indicator dot inside the wheel showing exact flick direction from start.
         const float cur_len = std::sqrt(radial_cursor_dx_ * radial_cursor_dx_ + radial_cursor_dy_ * radial_cursor_dy_);
@@ -4302,6 +4375,22 @@ private:
     bool cheats_expanded_ = false;
     std::size_t detected_mod_count_ = 0U;
     bool mods_expanded_ = false;
+    std::string* wheel_label_slot_locked(std::string_view id) noexcept {
+        if (id == "wheel_orders_cancel") return &orders_wheel_cancel_label_;
+        if (id == "wheel_weapon_next") return &weapon_wheel_next_label_;
+        if (id.rfind("wheel_orders_", 0) == 0 && id.size() == 14U && id[13] >= '0' && id[13] <= '5') {
+            return &orders_wheel_labels_[static_cast<std::size_t>(id[13] - '0')];
+        }
+        if (id.rfind("wheel_weapon_", 0) == 0 && id.size() == 14U && id[13] >= '0' && id[13] <= '3') {
+            return &weapon_wheel_labels_[static_cast<std::size_t>(id[13] - '0')];
+        }
+        return nullptr;
+    }
+
+    std::array<std::string, 6> orders_wheel_labels_{"CHARGE", "FOLLOW", "HOLD", "CAV", "ARCH", "INF"};
+    std::string orders_wheel_cancel_label_{"CANCEL"};
+    std::array<std::string, 4> weapon_wheel_labels_{"MODE", "KICK", "DROP", "SHIELD"};
+    std::string weapon_wheel_next_label_{"NEXT"};
     RadialMode radial_mode_ = RadialMode::none;
     int radial_pointer_ = -1;
     std::uint32_t radial_down_ms_ = 0U;

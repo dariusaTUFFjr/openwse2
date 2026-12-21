@@ -1335,6 +1335,30 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                 report("language: failed to write install/language.txt\n");
             }
         }
+        // Set the Win32 ANSI code page (CP_ACP / GetACP) from the effective language.txt so
+        // CP1251 (ru), CP1250 (pl/cs/...), CP1253 (el), and CP1254 (tr) decode cleanly in-game.
+        {
+            std::vector<std::uint8_t> eff_lang_bytes;
+            const bool have_eff = user.read_file("install/language.txt", eff_lang_bytes) ||
+                                  install.read_file("language.txt", eff_lang_bytes);
+            std::string eff_lang;
+            if (have_eff) {
+                eff_lang.assign(eff_lang_bytes.begin(), eff_lang_bytes.end());
+                while (!eff_lang.empty() && (eff_lang.back() == '\r' || eff_lang.back() == '\n' || eff_lang.back() == ' ' || eff_lang.back() == '\t')) {
+                    eff_lang.pop_back();
+                }
+                while (!eff_lang.empty() && (eff_lang.front() == ' ' || eff_lang.front() == '\t')) {
+                    eff_lang.erase(eff_lang.begin());
+                }
+                for (char& ch : eff_lang) {
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                }
+            }
+            const std::uint32_t acp = wse::recomp::shim::ansi_code_page_for_language(eff_lang);
+            wse::recomp::shim::set_active_ansi_code_page(acp);
+            report("language: effective='" + (eff_lang.empty() ? std::string("en") : eff_lang) +
+                   "' cp_acp=" + std::to_string(acp) + "\n");
+        }
     }
 
     wse::recomp::StartupOptions o;

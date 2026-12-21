@@ -114,7 +114,8 @@ enum class EditorScene(@StringRes val labelRes: Int) {
     CAMPAIGN_MAP(R.string.controls_scene_world_map),
     TRADE(R.string.controls_scene_inventory),
     PARTY(R.string.controls_scene_party),
-    CHEATS(R.string.controls_scene_cheats)
+    CHEATS(R.string.controls_scene_cheats),
+    MODS(R.string.controls_scene_mods)
 }
 
 data class EditableTouchButton(
@@ -238,8 +239,69 @@ object ControlsEditorCodec {
         EditableTouchButton("soft_keyboard", "Keyboard", "Keyboard", EditorScene.CHEATS, "keyboard", "keyboard", 0.945f, 0.095f, 0.095f, true)
     )
 
-    fun parseLayout(rawJson: String?): Pair<List<EditableTouchButton>, TouchThemeSpec> {
-        val base = defaultButtons().toMutableList()
+    val ORDERS_WHEEL_KEYS: List<String> = listOf(
+        "wheel_orders_0", "wheel_orders_1", "wheel_orders_2",
+        "wheel_orders_3", "wheel_orders_4", "wheel_orders_5"
+    )
+    const val ORDERS_WHEEL_CANCEL_KEY: String = "wheel_orders_cancel"
+    val WEAPON_WHEEL_KEYS: List<String> = listOf(
+        "wheel_weapon_0", "wheel_weapon_1", "wheel_weapon_2", "wheel_weapon_3"
+    )
+    const val WEAPON_WHEEL_NEXT_KEY: String = "wheel_weapon_next"
+
+    val DEFAULT_WHEEL_LABELS: Map<String, String> = mapOf(
+        "wheel_orders_0" to "CHARGE",
+        "wheel_orders_1" to "FOLLOW",
+        "wheel_orders_2" to "HOLD",
+        "wheel_orders_3" to "CAV",
+        "wheel_orders_4" to "ARCH",
+        "wheel_orders_5" to "INF",
+        "wheel_orders_cancel" to "CANCEL",
+        "wheel_weapon_0" to "MODE",
+        "wheel_weapon_1" to "KICK",
+        "wheel_weapon_2" to "DROP",
+        "wheel_weapon_3" to "SHIELD",
+        "wheel_weapon_next" to "NEXT"
+    )
+
+    fun parseWheelLabels(rawJson: String?): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (rawJson.isNullOrBlank()) return out
+        return try {
+            val meta = JSONObject(rawJson).optJSONObject("meta") ?: return out
+            for (k in DEFAULT_WHEEL_LABELS.keys) {
+                val lbl = meta.optJSONObject(k)?.optString("label", "")?.trim().orEmpty()
+                if (lbl.isNotEmpty()) out[k] = lbl.take(18)
+            }
+            out
+        } catch (_: Throwable) {
+            out
+        }
+    }
+
+    fun modButtonsFromCatalog(items: List<ModKeybindDef>): List<EditableTouchButton> =
+        items.take(10).mapIndexed { i, item ->
+            val ex = if (i < 5) (0.045f + i * 0.068f) else (0.560f + (i - 5) * 0.068f)
+            val ey = if (i < 5) 0.235f else 0.095f
+            EditableTouchButton(
+                id = item.id,
+                defaultLabel = item.label,
+                label = item.label,
+                scene = EditorScene.MODS,
+                defaultIcon = "star",
+                icon = "star",
+                nx = ex,
+                ny = ey,
+                sizeShort = 0.090f,
+                visible = true
+            )
+        }
+
+    fun parseLayout(
+        rawJson: String?,
+        detectedModItems: List<ModKeybindDef> = emptyList()
+    ): Pair<List<EditableTouchButton>, TouchThemeSpec> {
+        val base = (defaultButtons() + modButtonsFromCatalog(detectedModItems)).toMutableList()
         var theme = TouchThemeSpec()
         if (rawJson.isNullOrBlank()) return base to theme
         return try {
@@ -296,7 +358,8 @@ object ControlsEditorCodec {
     fun serializeLayout(
         buttons: List<EditableTouchButton>,
         theme: TouchThemeSpec,
-        existingJson: String? = null
+        existingJson: String? = null,
+        wheelLabels: Map<String, String> = emptyMap()
     ): String {
         val btns = JSONObject()
         val meta = JSONObject()
@@ -336,6 +399,15 @@ object ControlsEditorCodec {
             if (!b.customFillHex.isNullOrBlank()) m.put("fill", b.customFillHex)
             if (!b.customRimHex.isNullOrBlank()) m.put("rim", b.customRimHex)
             meta.put(b.id, m)
+        }
+        for ((wk, rawLbl) in wheelLabels) {
+            if (wk !in DEFAULT_WHEEL_LABELS) continue
+            val clean = rawLbl.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(18)
+            if (clean.isNotEmpty()) {
+                meta.put(wk, JSONObject().put("label", clean))
+            } else {
+                meta.remove(wk)
+            }
         }
         val th = JSONObject()
             .put("fill", theme.fill)
@@ -484,11 +556,14 @@ fun ControlsEditorScreen(
     val initialLayoutJson = remember(moduleName) {
         ModuleProfileStore.loadTouchLayoutJson(filesDir, moduleName)
     }
-    val initialParsed = remember(moduleName, initialLayoutJson) {
-        ControlsEditorCodec.parseLayout(initialLayoutJson)
+    val initialParsed = remember(moduleName, initialLayoutJson, detectedModCatalog) {
+        ControlsEditorCodec.parseLayout(initialLayoutJson, detectedModCatalog.items)
     }
     var buttons by remember(moduleName) { mutableStateOf(initialParsed.first) }
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
+    var wheelLabels by remember(moduleName) {
+        mutableStateOf(ControlsEditorCodec.parseWheelLabels(initialLayoutJson))
+    }
     var activeInputTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
     var selectedScene by rememberSaveable { mutableStateOf(EditorScene.BATTLE) }
     var selectedButtonId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -529,7 +604,7 @@ fun ControlsEditorScreen(
         ModuleProfileStore.saveTouchLayoutJson(
             filesDir,
             moduleName,
-            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = initialLayoutJson)
+            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = initialLayoutJson, wheelLabels = wheelLabels)
         )
     }
 
@@ -537,7 +612,7 @@ fun ControlsEditorScreen(
         onClose()
     }
 
-    val sceneList = remember { EditorScene.entries }
+    val sceneList = remember(detectedModCatalog) { if (detectedModCatalog.items.isNotEmpty()) EditorScene.entries else EditorScene.entries.filter { it != EditorScene.MODS } }
     val sceneTabs = sceneList.map { WseCategoryTab(stringResource(it.labelRes)) }
     val visibleInScene = remember(buttons, selectedScene, prefs.reduceMapButtonsToGestures, prefs.tradeCtrlMode) {
         buttons.filter { b ->
@@ -683,6 +758,7 @@ fun ControlsEditorScreen(
                         selectedButtonId = selectedButtonId,
                         wheelPreviewMode = effectiveWheelMode,
                         wheelPreviewWedge = wheelPreviewWedge,
+                        wheelLabels = wheelLabels,
                         prefs = prefs,
                         theme = theme,
                         customIcons = customIconBitmaps,
@@ -941,9 +1017,59 @@ fun ControlsEditorScreen(
                                     InteractiveRadialWheelPreview(
                                         mode = wheelPreviewMode,
                                         selectedWedge = wheelPreviewWedge,
+                                        wheelLabels = wheelLabels,
                                         theme = theme,
                                         onSelectWedge = { wheelPreviewWedge = it }
                                     )
+                                    val wKeys = if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
+                                        ControlsEditorCodec.ORDERS_WHEEL_KEYS
+                                    } else {
+                                        ControlsEditorCodec.WEAPON_WHEEL_KEYS
+                                    }
+                                    val wItems = if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
+                                        ORDERS_WHEEL_ITEMS
+                                    } else {
+                                        WEAPON_WHEEL_ITEMS
+                                    }
+                                    val selKey = wKeys[wheelPreviewWedge.coerceIn(0, wKeys.lastIndex)]
+                                    val selDefault = stringResource(wItems[wheelPreviewWedge.coerceIn(0, wItems.lastIndex)].second)
+                                    val centerKey = if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
+                                        ControlsEditorCodec.ORDERS_WHEEL_CANCEL_KEY
+                                    } else {
+                                        ControlsEditorCodec.WEAPON_WHEEL_NEXT_KEY
+                                    }
+                                    val centerDefault = stringResource(
+                                        if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
+                                            R.string.controls_wheel_cancel
+                                        } else {
+                                            R.string.controls_wheel_next
+                                        }
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = wheelLabels[selKey] ?: selDefault,
+                                            onValueChange = { txt ->
+                                                val clean = txt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').take(18)
+                                                wheelLabels = wheelLabels + (selKey to clean)
+                                            },
+                                            label = { Text(selDefault) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedTextField(
+                                            value = wheelLabels[centerKey] ?: centerDefault,
+                                            onValueChange = { txt ->
+                                                val clean = txt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').take(18)
+                                                wheelLabels = wheelLabels + (centerKey to clean)
+                                            },
+                                            label = { Text(centerDefault) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                             ColorSwatchPickerRow(stringResource(R.string.controls_color_button_fill), theme.fill) {
@@ -999,8 +1125,9 @@ fun ControlsEditorScreen(
             text = stringResource(R.string.controls_reset_dialog_text, moduleName),
             confirm = WseDialogAction(stringResource(R.string.common_reset)) {
                 showResetDialog = false
-                buttons = ControlsEditorCodec.defaultButtons()
+                buttons = ControlsEditorCodec.defaultButtons() + ControlsEditorCodec.modButtonsFromCatalog(detectedModCatalog.items)
                 theme = TouchThemeSpec()
+                wheelLabels = emptyMap()
                 prefs = ModuleControlsPrefs()
                 gamepadBindings = GamepadBindings()
                 selectedButtonId = null
@@ -1020,6 +1147,7 @@ fun ControlsEditorScreen(
 private fun InteractiveRadialWheelPreview(
     mode: WheelPreviewMode,
     selectedWedge: Int,
+    wheelLabels: Map<String, String>,
     theme: TouchThemeSpec,
     onSelectWedge: (Int) -> Unit
 ) {
@@ -1137,7 +1265,7 @@ private fun InteractiveRadialWheelPreview(
                         .height(11.dp)
                 ) {
                     Text(
-                        text = stringResource(items[i].second),
+                        text = wheelLabels[(if (mode == WheelPreviewMode.ORDERS) ControlsEditorCodec.ORDERS_WHEEL_KEYS else ControlsEditorCodec.WEAPON_WHEEL_KEYS)[i]]?.ifBlank { null } ?: stringResource(items[i].second),
                         color = if (i == activeIdx) aic else ic,
                         fontSize = 8.sp,
                         lineHeight = 9.5.sp,
@@ -1161,9 +1289,11 @@ private fun InteractiveRadialWheelPreview(
             ) {
                 Text(
                     text = if (mode == WheelPreviewMode.ORDERS) {
-                        stringResource(R.string.controls_wheel_cancel)
+                        wheelLabels[ControlsEditorCodec.ORDERS_WHEEL_CANCEL_KEY]?.ifBlank { null }
+                            ?: stringResource(R.string.controls_wheel_cancel)
                     } else {
-                        stringResource(R.string.controls_wheel_next)
+                        wheelLabels[ControlsEditorCodec.WEAPON_WHEEL_NEXT_KEY]?.ifBlank { null }
+                            ?: stringResource(R.string.controls_wheel_next)
                     },
                     color = aic,
                     fontSize = 7.5.sp,
@@ -1189,6 +1319,7 @@ private fun ControlsPreviewCanvas(
     selectedButtonId: String?,
     wheelPreviewMode: WheelPreviewMode,
     wheelPreviewWedge: Int,
+    wheelLabels: Map<String, String> = emptyMap(),
     prefs: ModuleControlsPrefs,
     theme: TouchThemeSpec,
     customIcons: Map<String, ImageBitmap>,

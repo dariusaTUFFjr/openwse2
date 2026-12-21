@@ -8,6 +8,7 @@
     <string name="controls_scene_inventory">Inventario</string>
     <string name="controls_scene_party">Grupo</string>
     <string name="controls_scene_orders">Órdenes</string>
+    <string name="controls_scene_mods">Mods</string>
     <string name="controls_scene_cheats">Trucos</string>
 
     <string name="controls_section_buttons_gestures">Botones y gestos</string>

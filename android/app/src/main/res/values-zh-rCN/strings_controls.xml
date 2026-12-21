@@ -8,6 +8,7 @@
     <string name="controls_scene_inventory">物品栏</string>
     <string name="controls_scene_party">部队</string>
     <string name="controls_scene_orders">指令</string>
+    <string name="controls_scene_mods">模组</string>
     <string name="controls_scene_cheats">作弊</string>
 
     <string name="controls_section_buttons_gestures">按键与手势</string>
