@@ -10859,66 +10859,70 @@ int run_recomp_suite(const char* fixture_path) {
         // Issue #16: non-ASCII (e.g. Chinese) custom button names preserve full UTF-8 codepoints
         // on JSON import and route to the Android overlay instead of the ASCII-only vector font.
         {
+            RecompInputHub hub16;
+            hub16.set_screen_size(1920, 1080);
+            hub16.on_show_cursor(false);
+            hub16.set_inferred_scene(TouchScene::battle);
             const std::string cjk_name = "\xE6\x94\xBB\xE5\x87\xBB\xE6\x8C\x89\xE9\x92\xAE\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89\xE6\xB5\x8B\xE8\xAF\x95";  // 9 CJK chars (27 bytes > 20)
             const std::string layout_json =
                 "{\"version\":2,\"meta\":{\"attack\":{\"label\":\"" + cjk_name + "\"}}}";
-            expect(hub.import_layout_json(layout_json), "issue16: import_layout_json accepts UTF-8 CJK label");
-            hub.update_config([](TouchControlConfig& c) {
+            expect(hub16.import_layout_json(layout_json), "issue16: import_layout_json accepts UTF-8 CJK label");
+            hub16.update_config([](TouchControlConfig& c) {
                 c.show_touch_controls = true;
                 c.show_button_labels = true;
             });
-            hub.set_inferred_scene(TouchScene::battle);
-            const auto overlay_items = hub.visible_custom_icon_buttons(1920U, 1080U);
+            const auto overlay_items = hub16.visible_custom_icon_buttons(1920U, 1080U);
             const CustomIconButtonPos* atk_item = nullptr;
             for (const auto& it : overlay_items) {
                 if (it.id == "attack") atk_item = &it;
             }
             expect(atk_item != nullptr && atk_item->label == cjk_name && atk_item->label_h >= 11.0F,
                    "issue16: CJK custom button label preserved intact (27 bytes) and exposed to Android overlay");
-            hub.update_config([](TouchControlConfig& c) { c.show_button_labels = false; });
-            const auto hidden_items = hub.visible_custom_icon_buttons(1920U, 1080U);
+            hub16.update_config([](TouchControlConfig& c) { c.show_button_labels = false; });
+            const auto hidden_items = hub16.visible_custom_icon_buttons(1920U, 1080U);
             bool found_when_off = false;
             for (const auto& it : hidden_items) {
                 if (it.id == "attack") found_when_off = true;
             }
             expect(!found_when_off,
                    "issue16: non-ASCII label-only button omitted from Android overlay when show_button_labels is false");
-            (void)hub.import_layout_json("{\"version\":2,\"meta\":{\"attack\":{\"label\":\"ATTACK\"}}}");
         }
 
         // Issue #6: controller free camera panning on the campaign map (hold map_pan / LB + left stick).
         {
-            hub.set_inferred_scene(TouchScene::campaign_map);
-            hub.on_show_cursor(true);
-            hub.set_cursor_pos(960, 540);
+            RecompInputHub hub6;
+            hub6.set_screen_size(1920, 1080);
+            hub6.set_inferred_scene(TouchScene::campaign_map);
+            hub6.on_show_cursor(true);
+            hub6.set_cursor_pos(960, 540);
             XInputPadState pad{};
             pad.connected = true;
             pad.thumb_lx = 30000;
             pad.thumb_ly = 30000;
-            hub.update_gamepad(0U, pad);
-            hub.tick_frame();
+            hub6.update_gamepad(0U, pad);
+            hub6.tick_frame();
             std::uint8_t ks[256]{};
-            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            hub6.fill_dinput_keyboard_state(ks, sizeof(ks));
             int cx = 0, cy = 0;
-            hub.get_cursor_pos(cx, cy);
+            hub6.get_cursor_pos(cx, cy);
             expect((ks[dik::kW] & 0x80U) == 0U && (ks[dik::kD] & 0x80U) == 0U && (cx != 960 || cy != 540),
                    "issue6: left stick moves map cursor without WASD when map_pan (LB) is not held");
 
-            hub.set_cursor_pos(960, 540);
+            hub6.set_cursor_pos(960, 540);
             pad.buttons = pad_btn::kLb;
-            hub.update_gamepad(0U, pad);
-            hub.tick_frame();
-            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
-            hub.get_cursor_pos(cx, cy);
+            hub6.update_gamepad(0U, pad);
+            hub6.tick_frame();
+            hub6.fill_dinput_keyboard_state(ks, sizeof(ks));
+            hub6.get_cursor_pos(cx, cy);
             expect((ks[dik::kW] & 0x80U) != 0U && (ks[dik::kD] & 0x80U) != 0U && cx == 960 && cy == 540,
                    "issue6: holding map_pan (LB) switches left stick to WASD map camera panning without moving cursor");
 
             pad.buttons = 0U;
             pad.thumb_lx = 0;
             pad.thumb_ly = 0;
-            hub.update_gamepad(0U, pad);
-            hub.tick_frame();
-            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            hub6.update_gamepad(0U, pad);
+            hub6.tick_frame();
+            hub6.fill_dinput_keyboard_state(ks, sizeof(ks));
             expect((ks[dik::kW] & 0x80U) == 0U && (ks[dik::kD] & 0x80U) == 0U,
                    "issue6: releasing map_pan (LB) clears WASD map pan keys cleanly");
         }
