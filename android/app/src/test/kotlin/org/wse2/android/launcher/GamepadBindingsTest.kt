@@ -32,7 +32,7 @@ class GamepadBindingsTest {
                 "attack", "block", "jump", "use", "kick", "weapon_mode", "next_weapon", "prev_weapon", "orders_wheel",
                 "zoom", "camera", "orders_move", "orders_formation", "orders_fire", "select_all", "leave",
                 "crouch", "drop_weapon", "battle_map", "orders_dismount",
-                "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_zoom_in", "map_zoom_out",
+                "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_pan", "map_zoom_in", "map_zoom_out",
                 "map_character", "map_inventory", "map_party", "map_quests",
                 "menu_click", "menu_right_click", "menu_back", "menu_confirm", "menu_stack", "menu_ten"
             ),

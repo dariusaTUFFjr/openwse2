@@ -211,6 +211,7 @@
     <string name="pad_action_map_wait">Ждать (удерживать)</string>
     <string name="pad_action_map_fast_wait">Ждать быстрее (удерживать)</string>
     <string name="pad_action_map_center">Камера к отряду</string>
+    <string name="pad_action_map_pan">Свободная камера (удерживать + стик)</string>
     <string name="pad_action_map_zoom_in">Приблизить</string>
     <string name="pad_action_map_zoom_out">Отдалить</string>
     <string name="pad_action_map_character">Персонаж</string>

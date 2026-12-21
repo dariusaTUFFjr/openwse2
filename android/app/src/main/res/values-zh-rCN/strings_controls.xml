@@ -211,6 +211,7 @@
     <string name="pad_action_map_wait">等待（按住）</string>
     <string name="pad_action_map_fast_wait">快速等待（按住）</string>
     <string name="pad_action_map_center">镜头回到部队</string>
+    <string name="pad_action_map_pan">自由移动视角（按住 + 摇杆）</string>
     <string name="pad_action_map_zoom_in">放大</string>
     <string name="pad_action_map_zoom_out">缩小</string>
     <string name="pad_action_map_character">角色</string>

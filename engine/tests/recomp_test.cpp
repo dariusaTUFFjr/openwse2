@@ -10885,6 +10885,43 @@ int run_recomp_suite(const char* fixture_path) {
                    "issue16: non-ASCII label-only button omitted from Android overlay when show_button_labels is false");
             (void)hub.import_layout_json("{\"version\":2,\"meta\":{\"attack\":{\"label\":\"ATTACK\"}}}");
         }
+
+        // Issue #6: controller free camera panning on the campaign map (hold map_pan / LB + left stick).
+        {
+            hub.set_inferred_scene(TouchScene::campaign_map);
+            hub.on_show_cursor(true);
+            hub.set_cursor_pos(960, 540);
+            XInputPadState pad{};
+            pad.connected = true;
+            pad.thumb_lx = 30000;
+            pad.thumb_ly = 30000;
+            hub.update_gamepad(0U, pad);
+            hub.tick_frame();
+            std::uint8_t ks[256]{};
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            int cx = 0, cy = 0;
+            hub.get_cursor_pos(cx, cy);
+            expect((ks[dik::kW] & 0x80U) == 0U && (ks[dik::kD] & 0x80U) == 0U && (cx != 960 || cy != 540),
+                   "issue6: left stick moves map cursor without WASD when map_pan (LB) is not held");
+
+            hub.set_cursor_pos(960, 540);
+            pad.buttons = pad_btn::kLb;
+            hub.update_gamepad(0U, pad);
+            hub.tick_frame();
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            hub.get_cursor_pos(cx, cy);
+            expect((ks[dik::kW] & 0x80U) != 0U && (ks[dik::kD] & 0x80U) != 0U && cx == 960 && cy == 540,
+                   "issue6: holding map_pan (LB) switches left stick to WASD map camera panning without moving cursor");
+
+            pad.buttons = 0U;
+            pad.thumb_lx = 0;
+            pad.thumb_ly = 0;
+            hub.update_gamepad(0U, pad);
+            hub.tick_frame();
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            expect((ks[dik::kW] & 0x80U) == 0U && (ks[dik::kD] & 0x80U) == 0U,
+                   "issue6: releasing map_pan (LB) clears WASD map pan keys cleanly");
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

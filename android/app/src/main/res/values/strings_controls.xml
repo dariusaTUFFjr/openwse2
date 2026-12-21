@@ -215,6 +215,7 @@
     <string name="pad_action_map_wait">Wait (hold)</string>
     <string name="pad_action_map_fast_wait">Wait faster (hold)</string>
     <string name="pad_action_map_center">Camera to your party</string>
+    <string name="pad_action_map_pan">Pan camera (hold + stick)</string>
     <string name="pad_action_map_zoom_in">Zoom in</string>
     <string name="pad_action_map_zoom_out">Zoom out</string>
     <string name="pad_action_map_character">Character</string>

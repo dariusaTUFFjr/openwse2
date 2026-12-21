@@ -362,7 +362,7 @@ enum class PadAction : std::uint8_t {
     attack, block, jump, use, kick, weapon_mode, next_weapon, prev_weapon, orders_wheel, zoom, camera,
     orders_move, orders_formation, orders_fire, select_all, leave,
     crouch, drop_weapon, battle_map, orders_dismount,
-    map_select, map_back, map_wait, map_fast_wait, map_center, map_zoom_in, map_zoom_out,
+    map_select, map_back, map_wait, map_fast_wait, map_center, map_pan, map_zoom_in, map_zoom_out,
     map_character, map_inventory, map_party, map_quests,
     menu_click, menu_right_click, menu_back, menu_confirm, menu_stack, menu_ten,
     count
@@ -391,7 +391,7 @@ inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames =
     "attack", "block", "jump", "use", "kick", "weapon_mode", "next_weapon", "prev_weapon", "orders_wheel",
     "zoom", "camera", "orders_move", "orders_formation", "orders_fire", "select_all", "leave",
     "crouch", "drop_weapon", "battle_map", "orders_dismount",
-    "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_zoom_in", "map_zoom_out",
+    "map_select", "map_back", "map_wait", "map_fast_wait", "map_center", "map_pan", "map_zoom_in", "map_zoom_out",
     "map_character", "map_inventory", "map_party", "map_quests",
     "menu_click", "menu_right_click", "menu_back", "menu_confirm", "menu_stack", "menu_ten",
 };
@@ -451,6 +451,7 @@ inline constexpr std::array<std::string_view, kPadActionCount> kPadActionNames =
     set(PadAction::map_wait, kY);
     set(PadAction::map_fast_wait, kX);
     set(PadAction::map_center, kRb);
+    set(PadAction::map_pan, kLb);
     set(PadAction::map_zoom_in, kRt);
     set(PadAction::map_zoom_out, kLt);
     set(PadAction::map_character, kUp);
@@ -3896,8 +3897,10 @@ private:
         }
         const std::uint16_t bits = pad_bits(pad);
         const bool battle = (scene_ == TouchScene::battle || scene_ == TouchScene::orders);
+        const bool map_pan_active =
+            (scene_ == TouchScene::campaign_map) && pad_held_locked(PadAction::map_pan, bits);
 
-        if (!battle) {
+        if (!battle && !map_pan_active) {
             for (const std::uint8_t k : {dik::kW, dik::kA, dik::kS, dik::kD}) set_pad_key_locked(k, false);
         }
         if (scene_ != TouchScene::campaign_map && pad_rs_rmb_) {
@@ -3924,10 +3927,19 @@ private:
             return;
         }
 
+        // World map free camera pan: while map_pan (default LB/L1) is held, the left stick
+        // drives WASD to pan across the campaign map instead of moving the mouse cursor.
+        if (map_pan_active) {
+            set_pad_key_locked(dik::kW, ly > 0.15F);
+            set_pad_key_locked(dik::kS, ly < -0.15F);
+            set_pad_key_locked(dik::kA, lx < -0.15F);
+            set_pad_key_locked(dik::kD, lx > 0.15F);
+        }
+
         // Cursor screens: the left stick moves the cursor; a D-pad direction no menu action uses
         // moves it slowly, for small buttons.
-        float mvx = lx;
-        float mvy = -ly;
+        float mvx = map_pan_active ? 0.0F : lx;
+        float mvy = map_pan_active ? 0.0F : -ly;
         if (scene_ != TouchScene::campaign_map) {
             std::uint16_t menu_bound = 0U;
             for (std::size_t a = static_cast<std::size_t>(PadAction::menu_click); a < kPadActionCount; ++a) {
