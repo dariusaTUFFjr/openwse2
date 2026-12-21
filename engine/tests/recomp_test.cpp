@@ -10855,6 +10855,36 @@ int run_recomp_suite(const char* fixture_path) {
         hub.set_inferred_scene(TouchScene::battle);
         expect(hub.read_dinput_events(true, 20U, nullptr, 0U, true) == 0U,
                "issue13: returning from dialog to battle drops stale buffered mouse axis events");
+
+        // Issue #16: non-ASCII (e.g. Chinese) custom button names preserve full UTF-8 codepoints
+        // on JSON import and route to the Android overlay instead of the ASCII-only vector font.
+        {
+            const std::string cjk_name = "\xE6\x94\xBB\xE5\x87\xBB\xE6\x8C\x89\xE9\x92\xAE\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89\xE6\xB5\x8B\xE8\xAF\x95";  // 9 CJK chars (27 bytes > 20)
+            const std::string layout_json =
+                "{\"version\":2,\"meta\":{\"attack\":{\"label\":\"" + cjk_name + "\"}}}";
+            expect(hub.import_layout_json(layout_json), "issue16: import_layout_json accepts UTF-8 CJK label");
+            hub.set_touch_config([](TouchControlConfig& c) {
+                c.show_touch_controls = true;
+                c.show_button_labels = true;
+            });
+            hub.set_inferred_scene(TouchScene::battle);
+            const auto overlay_items = hub.visible_custom_icon_buttons(1920U, 1080U);
+            const CustomIconButtonPos* atk_item = nullptr;
+            for (const auto& it : overlay_items) {
+                if (it.id == "attack") atk_item = &it;
+            }
+            expect(atk_item != nullptr && atk_item->label == cjk_name && atk_item->label_h >= 11.0F,
+                   "issue16: CJK custom button label preserved intact (27 bytes) and exposed to Android overlay");
+            hub.set_touch_config([](TouchControlConfig& c) { c.show_button_labels = false; });
+            const auto hidden_items = hub.visible_custom_icon_buttons(1920U, 1080U);
+            bool found_when_off = false;
+            for (const auto& it : hidden_items) {
+                if (it.id == "attack") found_when_off = true;
+            }
+            expect(!found_when_off,
+                   "issue16: non-ASCII label-only button omitted from Android overlay when show_button_labels is false");
+            (void)hub.import_layout_json("{\"version\":2,\"meta\":{\"attack\":{\"label\":\"ATTACK\"}}}");
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

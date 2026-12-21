@@ -285,13 +285,18 @@ struct TouchThemeColors {
     float wheel_rim_r = 0.78F, wheel_rim_g = 0.64F, wheel_rim_b = 0.36F;
 };
 
-// Screen-space circle for buttons that have a user-picked external PNG icon overlaid on Android.
+// Screen-space circle for buttons that have a user-picked external PNG icon or non-ASCII
+// (e.g. Chinese/Cyrillic/Arabic) custom label overlaid on Android.
 struct CustomIconButtonPos {
     std::string id;
     float cx = 0.0F;
     float cy = 0.0F;
     float radius = 0.0F;
     float alpha = 1.0F;
+    std::string label;
+    float label_y = 0.0F;
+    float label_h = 0.0F;
+    std::uint32_t label_rgb = 0xFFFFFFU;
 };
 
 struct TouchControlConfig {
@@ -788,6 +793,59 @@ public:
         edit_selected_btn_ = static_cast<std::size_t>(-1);
     }
 
+    [[nodiscard]] static bool has_non_ascii(std::string_view s) noexcept {
+        for (const char ch : s) {
+            if (static_cast<unsigned char>(ch) >= 0x80U) return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] static std::string truncate_utf8_codepoints(std::string_view s, std::size_t max_cp) {
+        std::string out;
+        out.reserve(std::min(s.size(), max_cp * 4U));
+        std::size_t i = 0U;
+        std::size_t cp = 0U;
+        while (i < s.size() && cp < max_cp) {
+            const auto b = static_cast<unsigned char>(s[i]);
+            std::size_t len = 1U;
+            if (b < 0x80U) {
+                len = 1U;
+            } else if ((b & 0xE0U) == 0xC0U) {
+                len = 2U;
+            } else if ((b & 0xF0U) == 0xE0U) {
+                len = 3U;
+            } else if ((b & 0xF8U) == 0xF0U) {
+                len = 4U;
+            } else {
+                ++i;
+                continue;
+            }
+            if (i + len > s.size()) break;
+            bool valid_cont = true;
+            for (std::size_t k = 1U; k < len; ++k) {
+                if ((static_cast<unsigned char>(s[i + k]) & 0xC0U) != 0x80U) {
+                    valid_cont = false;
+                    break;
+                }
+            }
+            if (!valid_cont) {
+                ++i;
+                continue;
+            }
+            out.append(s.data() + i, len);
+            i += len;
+            ++cp;
+        }
+        return out;
+    }
+
+    [[nodiscard]] static std::uint32_t pack_rgb(float r, float g, float b) noexcept {
+        auto to_u8 = [](float v) noexcept -> std::uint32_t {
+            return static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(v * 255.0F)), 0, 255));
+        };
+        return (to_u8(r) << 16U) | (to_u8(g) << 8U) | to_u8(b);
+    }
+
     static void append_json_escaped(std::string& out, std::string_view s) {
         out.push_back('"');
         for (const char ch : s) {
@@ -1031,7 +1089,7 @@ public:
                     if (TouchButtonSpec* b = find_button(id)) {
                         const std::string lbl = extract_json_string_field(entry, "label");
                         if (!lbl.empty()) {
-                            b->label = lbl.substr(0U, 20U);
+                            b->label = truncate_utf8_codepoints(lbl, 18U);
                         }
                         const std::string ic = extract_json_string_field(entry, "icon");
                         if (!ic.empty()) {
@@ -1114,13 +1172,33 @@ public:
         }
         const float idle_a = cfg_.opacity;
         const float press_a = std::min(0.92F, cfg_.opacity + 0.30F);
+        const float short_side = std::min(rw, rh);
+        const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
         for (const auto& b : buttons_) {
-            if (!b.custom_icon || !is_button_visible_locked(b)) continue;
+            if (!is_button_visible_locked(b)) continue;
+            const bool need_unicode_label = cfg_.show_button_labels && !b.label.empty() && has_non_ascii(b.label);
+            if (!b.custom_icon && !need_unicode_label) continue;
             float cx = 0.0F, cy = 0.0F, cr = 0.0F;
             button_pixel_circle_locked(b, rw, rh, cx, cy, cr);
             const bool hi = b.pressed || b.latched;
             const float a = !b.enabled ? (idle_a * 0.32F) : (hi ? press_a : idle_a);
-            out.push_back(CustomIconButtonPos{b.id, rx + cx, ry + cy, cr, std::min(1.0F, a + 0.25F)});
+            const float ly = (cy + cr + ch * 0.95F < rh - 4.0F) ? (cy + cr + ch * 0.72F)
+                                                                : (cy - cr - ch * 0.72F);
+            const float ic_r = hi ? cfg_.theme.active_icon_r : cfg_.theme.icon_r;
+            const float ic_g = hi ? cfg_.theme.active_icon_g : cfg_.theme.icon_g;
+            const float ic_b = hi ? cfg_.theme.active_icon_b : cfg_.theme.icon_b;
+            const float icon_a = b.enabled ? std::min(1.0F, a + 0.25F) : a;
+            out.push_back(CustomIconButtonPos{
+                b.id,
+                rx + cx,
+                ry + cy,
+                cr,
+                icon_a,
+                need_unicode_label ? b.label : std::string(),
+                ry + ly,
+                ch,
+                pack_rgb(ic_r, ic_g, ic_b),
+            });
         }
         return out;
     }
@@ -2066,7 +2144,7 @@ public:
                 wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
                                                ic_r, ic_g, ic_b, icon_a);
             }
-            if (cfg_.show_button_labels && !btn.label.empty()) {
+            if (cfg_.show_button_labels && !btn.label.empty() && !has_non_ascii(btn.label)) {
                 const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
                 const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
                                                                    : (by - br - ch * 0.72F);

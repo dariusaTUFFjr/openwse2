@@ -2576,10 +2576,16 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_wse2_android_launcher_R4Native_nat
     char buf[128]{};
     for (const auto& it : items) {
         out += it.id;
-        std::snprintf(buf, sizeof(buf), "\t%.1f\t%.1f\t%.1f\t%.3f\n",
+        std::snprintf(buf, sizeof(buf), "\t%.1f\t%.1f\t%.1f\t%.3f\t%.1f\t%.1f\t%06x\t",
                       static_cast<double>(it.cx), static_cast<double>(it.cy),
-                      static_cast<double>(it.radius), static_cast<double>(it.alpha));
+                      static_cast<double>(it.radius), static_cast<double>(it.alpha),
+                      static_cast<double>(it.label_y), static_cast<double>(it.label_h),
+                      static_cast<unsigned>(it.label_rgb & 0xFFFFFFU));
         out += buf;
+        for (const char ch : it.label) {
+            if (ch != '\t' && ch != '\n' && ch != '\r') out.push_back(ch);
+        }
+        out.push_back('\n');
     }
     return utf8_to_jstring(env, out);
 }

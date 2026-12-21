@@ -1530,12 +1530,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         updateMousePointerCapture()
     }
 
-    // (Re)creates the overlay that draws the player's own button images, if there are any.
+    private fun shouldShowCustomOverlay(): Boolean =
+        showButtonLabels || ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)
+
+    // (Re)creates the overlay that draws custom button images and non-ASCII button labels.
     private fun rebuildCustomIconsView() {
         telemetryHandler.removeCallbacks(customIconsRefresher)
         customIconsView?.let { rootContainer.removeView(it) }
         customIconsView = null
-        if (!ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)) return
+        if (!shouldShowCustomOverlay()) return
         val iconsOverlay = CustomButtonIconsView(this, filesDir, activeModule).apply {
             isClickable = false
             isFocusable = false
@@ -1763,6 +1766,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         R4Native.nativeSetAudioConfig(
             soundVolume, hapticsEnabled, hapticWhenHit, hapticWhenDealing, hapticStrength
         )
+        if (shouldShowCustomOverlay() != (customIconsView != null)) {
+            rebuildCustomIconsView()
+        }
     }
 
     private fun startGameThread(initialSurface: Surface) {
@@ -2096,11 +2102,26 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         filesDir: java.io.File,
         moduleName: String
     ) : View(context) {
-        private data class DrawItem(val bmp: Bitmap, val cx: Float, val cy: Float, val r: Float, val alpha: Int)
+        private data class DrawItem(
+            val bmp: Bitmap?,
+            val cx: Float,
+            val cy: Float,
+            val r: Float,
+            val alpha: Int,
+            val label: String,
+            val labelY: Float,
+            val labelH: Float,
+            val labelRgb: Int
+        )
 
         private val bitmaps = HashMap<String, Bitmap>()
         private val items = ArrayList<DrawItem>()
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setShadowLayer(2f, 0f, 1f, Color.argb(200, 0, 0, 0))
+        }
         private val dstRect = RectF()
         private val clipPath = Path()
         private var lastRaw = ""
@@ -2122,17 +2143,22 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             if (raw == lastRaw) return
             lastRaw = raw
             items.clear()
-            if (raw.isNotEmpty() && bitmaps.isNotEmpty()) {
+            if (raw.isNotEmpty()) {
                 for (line in raw.lineSequence()) {
                     if (line.isBlank()) continue
                     val parts = line.split('\t')
                     if (parts.size < 5) continue
-                    val bmp = bitmaps[parts[0]] ?: continue
+                    val bmp = bitmaps[parts[0]]
+                    val label = if (parts.size >= 9) parts[8] else ""
+                    if (bmp == null && label.isEmpty()) continue
                     val cx = parts[1].toFloatOrNull() ?: continue
                     val cy = parts[2].toFloatOrNull() ?: continue
                     val r = parts[3].toFloatOrNull() ?: continue
                     val a = ((parts[4].toFloatOrNull() ?: 1f) * 255f).roundToInt().coerceIn(0, 255)
-                    items.add(DrawItem(bmp, cx, cy, r * 0.78f, a))
+                    val labelY = if (parts.size >= 6) parts[5].toFloatOrNull() ?: (cy + r) else (cy + r)
+                    val labelH = if (parts.size >= 7) parts[6].toFloatOrNull() ?: 0f else 0f
+                    val labelRgb = if (parts.size >= 8) parts[7].toIntOrNull(16) ?: 0xFFFFFF else 0xFFFFFF
+                    items.add(DrawItem(bmp, cx, cy, r * 0.78f, a, label, labelY, labelH, labelRgb))
                 }
             }
             invalidate()
@@ -2140,14 +2166,24 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
         override fun onDraw(canvas: Canvas) {
             for (it in items) {
-                paint.alpha = it.alpha
-                dstRect.set(it.cx - it.r, it.cy - it.r, it.cx + it.r, it.cy + it.r)
-                canvas.save()
-                clipPath.reset()
-                clipPath.addCircle(it.cx, it.cy, it.r, Path.Direction.CW)
-                canvas.clipPath(clipPath)
-                canvas.drawBitmap(it.bmp, null, dstRect, paint)
-                canvas.restore()
+                if (it.bmp != null) {
+                    paint.alpha = it.alpha
+                    dstRect.set(it.cx - it.r, it.cy - it.r, it.cx + it.r, it.cy + it.r)
+                    canvas.save()
+                    clipPath.reset()
+                    clipPath.addCircle(it.cx, it.cy, it.r, Path.Direction.CW)
+                    canvas.clipPath(clipPath)
+                    canvas.drawBitmap(it.bmp, null, dstRect, paint)
+                    canvas.restore()
+                }
+                if (it.label.isNotEmpty() && it.labelH >= 4f) {
+                    textPaint.color = (0xFF000000.toInt() or (it.labelRgb and 0xFFFFFF))
+                    textPaint.alpha = it.alpha.coerceAtMost(242)
+                    textPaint.textSize = it.labelH * 1.15f
+                    val fm = textPaint.fontMetrics
+                    val baseline = it.labelY - (fm.ascent + fm.descent) * 0.5f
+                    canvas.drawText(it.label, it.cx, baseline, textPaint)
+                }
             }
         }
     }
