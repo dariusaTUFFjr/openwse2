@@ -10886,6 +10886,34 @@ int run_recomp_suite(const char* fixture_path) {
             }
             expect(!found_when_off,
                    "issue16: non-ASCII label-only button omitted from Android overlay when show_button_labels is false");
+
+            // Secondary menu buttons (Orders sub-pad, Cheats, escaped \uXXXX Unicode) across languages.
+            const std::string multi_json =
+                R"({"meta":{)"
+                R"("orders_up":{"label":"\u4e0a\u79fb"},)"
+                R"("orders_choose":{"label":"Выбор"},)"
+                R"("orders_down":{"label":"الأسفل"},)"
+                R"("orders_back":{"label":"戻る\uD83D\uDDE1\uD800\u0000"})"
+                R"(}})";
+            expect(hub16.import_layout_json(multi_json),
+                   "issue16: import_layout_json accepts secondary-menu buttons with \\uXXXX and multilingual UTF-8");
+            hub16.update_config([](TouchControlConfig& c) { c.show_button_labels = true; });
+            hub16.set_inferred_scene(TouchScene::orders);
+            const auto order_items = hub16.visible_custom_icon_buttons(1920U, 1080U);
+            auto find_lbl = [&](std::string_view id) -> std::string {
+                for (const auto& it : order_items) {
+                    if (it.id == id) return it.label;
+                }
+                return {};
+            };
+            expect(find_lbl("orders_up") == "上移",
+                   "issue16: \\uXXXX escaped Chinese label decodes cleanly on orders_up");
+            expect(find_lbl("orders_choose") == "Выбор",
+                   "issue16: Cyrillic label preserved on orders_choose");
+            expect(find_lbl("orders_down") == "الأسفل",
+                   "issue16: Arabic label preserved on orders_down");
+            expect(find_lbl("orders_back") == "戻る🗡",
+                   "issue16: Japanese label + UTF-16 surrogate pair decoded on orders_back with lone surrogate/NUL dropped");
         }
 
         // Issue #6: controller free camera panning on the campaign map (hold map_pan / LB + left stick).

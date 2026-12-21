@@ -7,6 +7,8 @@
     <string name="controls_scene_world_map">World Map</string>
     <string name="controls_scene_inventory">Inventory</string>
     <string name="controls_scene_party">Party</string>
+    <string name="controls_scene_orders">Orders</string>
+    <string name="controls_scene_cheats">Cheats</string>
 
     <string name="controls_section_buttons_gestures">Buttons &amp; gestures</string>
     <string name="controls_show_button_names">Show button names</string>

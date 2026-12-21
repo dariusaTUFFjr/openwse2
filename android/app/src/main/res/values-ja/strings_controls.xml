@@ -7,6 +7,8 @@
     <string name="controls_scene_world_map">ワールドマップ</string>
     <string name="controls_scene_inventory">インベントリ</string>
     <string name="controls_scene_party">パーティ</string>
+    <string name="controls_scene_orders">命令</string>
+    <string name="controls_scene_cheats">チート</string>
 
     <string name="controls_section_buttons_gestures">ボタンとジェスチャー</string>
     <string name="controls_show_button_names">ボタン名を表示</string>

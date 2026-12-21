@@ -110,9 +110,11 @@ enum class ControlsInputTab(@StringRes val labelRes: Int) {
 
 enum class EditorScene(@StringRes val labelRes: Int) {
     BATTLE(R.string.controls_scene_battle),
+    ORDERS(R.string.controls_scene_orders),
     CAMPAIGN_MAP(R.string.controls_scene_world_map),
     TRADE(R.string.controls_scene_inventory),
-    PARTY(R.string.controls_scene_party)
+    PARTY(R.string.controls_scene_party),
+    CHEATS(R.string.controls_scene_cheats)
 }
 
 data class EditableTouchButton(
@@ -195,18 +197,45 @@ object ControlsEditorCodec {
         EditableTouchButton("switch_weapon", "Weapon", "Weapon", EditorScene.BATTLE, "weapon", "weapon", 0.695f, 0.780f, 0.100f, true),
         EditableTouchButton("crouch", "Crouch", "Crouch", EditorScene.BATTLE, "crouch", "crouch", 0.065f, 0.440f, 0.098f, true),
         EditableTouchButton("kick", "Kick", "Kick", EditorScene.BATTLE, "kick", "kick", 0.815f, 0.490f, 0.102f, false),
+        EditableTouchButton("next_shield", "Shield", "Shield", EditorScene.BATTLE, "next_shield", "next_shield", 0.765f, 0.820f, 0.092f, false),
         EditableTouchButton("weapon_mode", "Mode", "Mode", EditorScene.BATTLE, "weapon_mode", "weapon_mode", 0.690f, 0.590f, 0.094f, false),
         EditableTouchButton("drop", "Drop", "Drop", EditorScene.BATTLE, "drop", "drop", 0.610f, 0.800f, 0.088f, false),
+        EditableTouchButton("mod_menu", "Mods", "Mods", EditorScene.BATTLE, "star", "star", 0.246f, 0.095f, 0.090f, true),
+        EditableTouchButton("chat", "Chat", "Chat", EditorScene.BATTLE, "chat", "chat", 0.315f, 0.095f, 0.088f, true),
+        EditableTouchButton("orders_more", "More", "More", EditorScene.BATTLE, "orders_more", "orders_more", 0.325f, 0.095f, 0.088f, false),
+        EditableTouchButton("cheat_menu", "Cheats", "Cheats", EditorScene.BATTLE, "cheats", "cheats", 0.045f, 0.340f, 0.092f, true),
+        // Orders sub-pad (secondary menu)
+        EditableTouchButton("orders_up", "Up", "Up", EditorScene.ORDERS, "up", "up", 0.840f, 0.420f, 0.112f, true),
+        EditableTouchButton("orders_choose", "Choose", "Choose", EditorScene.ORDERS, "right", "right", 0.920f, 0.580f, 0.112f, true),
+        EditableTouchButton("orders_down", "Down", "Down", EditorScene.ORDERS, "down", "down", 0.840f, 0.740f, 0.112f, true),
+        EditableTouchButton("orders_back", "Back", "Back", EditorScene.ORDERS, "left", "left", 0.760f, 0.580f, 0.112f, true),
+        EditableTouchButton("cheat_console_o", "Console", "Console", EditorScene.ORDERS, "console", "console", 0.105f, 0.340f, 0.092f, true),
         // World Map
         EditableTouchButton("stop_rest", "Rest", "Rest", EditorScene.CAMPAIGN_MAP, "rest", "rest", 0.065f, 0.720f, 0.108f, true),
         EditableTouchButton("fast_travel", "Fast", "Fast", EditorScene.CAMPAIGN_MAP, "fast_travel", "fast_travel", 0.145f, 0.720f, 0.108f, true),
         EditableTouchButton("map_camera", "Follow", "Follow", EditorScene.CAMPAIGN_MAP, "map_follow", "map_follow", 0.855f, 0.720f, 0.108f, true),
         EditableTouchButton("map_look", "Look", "Look", EditorScene.CAMPAIGN_MAP, "map_look", "map_look", 0.935f, 0.720f, 0.108f, true),
+        EditableTouchButton("cheat_console_m", "Console", "Console", EditorScene.CAMPAIGN_MAP, "console", "console", 0.045f, 0.220f, 0.092f, true),
+        EditableTouchButton("cheat_teleport", "Teleport", "Teleport", EditorScene.CAMPAIGN_MAP, "teleport", "teleport", 0.045f, 0.460f, 0.092f, true),
+        EditableTouchButton("cheat_reveal_map", "Reveal Map", "Reveal Map", EditorScene.CAMPAIGN_MAP, "reveal_map", "reveal_map", 0.045f, 0.580f, 0.092f, true),
         // Inventory / Trade / Loot
         EditableTouchButton("trade_ctrl", "Ctrl", "Ctrl", EditorScene.TRADE, "stack_all", "stack_all", 0.935f, 0.560f, 0.108f, true),
+        EditableTouchButton("cheat_gold", "+1000 Gold", "+1000 Gold", EditorScene.TRADE, "gold", "gold", 0.045f, 0.460f, 0.092f, true),
+        EditableTouchButton("cheat_console_t", "Console", "Console", EditorScene.TRADE, "console", "console", 0.045f, 0.580f, 0.092f, true),
         // Party
         EditableTouchButton("party_stack", "Stack", "Stack", EditorScene.PARTY, "stack_all", "stack_all", 0.935f, 0.420f, 0.108f, true),
-        EditableTouchButton("party_ten", "10", "10", EditorScene.PARTY, "ten", "ten", 0.935f, 0.580f, 0.108f, true)
+        EditableTouchButton("party_ten", "10", "10", EditorScene.PARTY, "ten", "ten", 0.935f, 0.580f, 0.108f, true),
+        EditableTouchButton("cheat_party_xp", "+1000 XP", "+1000 XP", EditorScene.PARTY, "xp", "xp", 0.045f, 0.460f, 0.092f, true),
+        EditableTouchButton("cheat_console_p", "Console", "Console", EditorScene.PARTY, "console", "console", 0.045f, 0.580f, 0.092f, true),
+        // Cheats drawer & Utility
+        EditableTouchButton("cheat_console_b", "Console", "Console", EditorScene.CHEATS, "console", "console", 0.105f, 0.340f, 0.092f, true),
+        EditableTouchButton("cheat_heal", "Heal", "Heal", EditorScene.CHEATS, "heal_self", "heal_self", 0.165f, 0.340f, 0.092f, true),
+        EditableTouchButton("cheat_heal_horse", "Heal Horse", "Heal Horse", EditorScene.CHEATS, "heal_horse", "heal_horse", 0.225f, 0.340f, 0.092f, true),
+        EditableTouchButton("cheat_ko_one", "KO Enemy", "KO Enemy", EditorScene.CHEATS, "ko_enemy", "ko_enemy", 0.285f, 0.340f, 0.092f, true),
+        EditableTouchButton("cheat_ko_all", "KO All", "KO All", EditorScene.CHEATS, "ko_all", "ko_all", 0.345f, 0.340f, 0.092f, true),
+        EditableTouchButton("cheat_slowmo", "Slow-Mo", "Slow-Mo", EditorScene.CHEATS, "slowmo", "slowmo", 0.405f, 0.340f, 0.092f, true),
+        EditableTouchButton("cheat_ai_ctrl", "AI Control", "AI Control", EditorScene.CHEATS, "ai_ctrl", "ai_ctrl", 0.465f, 0.340f, 0.092f, true),
+        EditableTouchButton("soft_keyboard", "Keyboard", "Keyboard", EditorScene.CHEATS, "keyboard", "keyboard", 0.945f, 0.095f, 0.095f, true)
     )
 
     fun parseLayout(rawJson: String?): Pair<List<EditableTouchButton>, TouchThemeSpec> {
@@ -672,6 +701,35 @@ fun ControlsEditorScreen(
                             }
                         }
                     )
+
+                    // Quick button selector strip so every button in this scene (including hidden or closely spaced secondary buttons) is 1-tap selectable.
+                    if (visibleInScene.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (btn in visibleInScene) {
+                                val isSel = btn.id == selectedButtonId
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSel) colors.primary.copy(alpha = 0.18f) else colors.surfaceContainer)
+                                        .border(1.dp, if (isSel) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                                        .wseFocusRing()
+                                        .clickable { selectedButtonId = if (isSel) null else btn.id }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = btn.label.ifBlank { btn.defaultLabel },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSel) colors.primary else colors.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     // Progressive disclosure: Per-button inspector appears when any button on the canvas is tapped!
                     if (selectedButton != null) {
@@ -1181,7 +1239,7 @@ private fun ControlsPreviewCanvas(
                 val y = size.height * (j / 4f)
                 drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
             }
-            if (scene == EditorScene.BATTLE) {
+            if (scene == EditorScene.BATTLE || scene == EditorScene.ORDERS) {
                 val sx = size.width * 0.135f
                 val sy = size.height * 0.72f
                 val sr = shortPx * 0.135f * prefs.buttonScale * aspectScale
@@ -1356,7 +1414,10 @@ private fun ButtonInspectorCard(
 
             OutlinedTextField(
                 value = button.label,
-                onValueChange = { txt -> onUpdate(button.copy(label = txt.take(18))) },
+                onValueChange = { txt ->
+                    val clean = txt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').take(18)
+                    onUpdate(button.copy(label = clean))
+                },
                 label = { Text(stringResource(R.string.controls_inspector_button_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()

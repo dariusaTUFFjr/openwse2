@@ -357,6 +357,34 @@ class Wave2To4UnitTest {
     }
 
     @Test
+    fun controlsEditorExposesSecondaryMenuButtonsAndMultilingualLabels() {
+        val defaults = ControlsEditorCodec.defaultButtons()
+        val ids = defaults.map { it.id }.toSet()
+        for (expected in listOf(
+            "orders_up", "orders_choose", "orders_down", "orders_back",
+            "cheat_menu", "cheat_heal", "cheat_teleport", "cheat_gold", "cheat_party_xp",
+            "mod_menu", "next_shield", "chat", "orders_more", "soft_keyboard"
+        )) {
+            assertTrue("Expected secondary/optional button $expected in ControlsEditorCodec", ids.contains(expected))
+        }
+        val renamed = defaults.map { b ->
+            when (b.id) {
+                "orders_up" -> b.copy(label = "上移")
+                "orders_choose" -> b.copy(label = "Выбор")
+                "cheat_heal" -> b.copy(label = "الشفاء")
+                "soft_keyboard" -> b.copy(label = "キーボード")
+                else -> b
+            }
+        }
+        val json = ControlsEditorCodec.serializeLayout(renamed, ControlsEditorCodec.THEME_PRESETS.first())
+        val (reparsed, _) = ControlsEditorCodec.parseLayout(json)
+        assertEquals("上移", reparsed.first { it.id == "orders_up" }.label)
+        assertEquals("Выбор", reparsed.first { it.id == "orders_choose" }.label)
+        assertEquals("الشفاء", reparsed.first { it.id == "cheat_heal" }.label)
+        assertEquals("キーボード", reparsed.first { it.id == "soft_keyboard" }.label)
+    }
+
+    @Test
     fun touchIconCatalogExposesAllBuiltInIconsIncludingOldIcons() {
         val keys = TouchIconCatalog.ALL.map { it.key }
         assertEquals(79 + TouchIconExtras.ICONS.size, keys.size)

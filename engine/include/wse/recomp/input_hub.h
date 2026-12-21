@@ -904,6 +904,40 @@ public:
         return std::string_view::npos;
     }
 
+    static void append_utf8_codepoint(std::string& out, std::uint32_t cp) {
+        if (cp <= 0x7FU) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFU) {
+            out.push_back(static_cast<char>(0xC0U | (cp >> 6U)));
+            out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else if (cp <= 0xFFFFU) {
+            out.push_back(static_cast<char>(0xE0U | (cp >> 12U)));
+            out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+            out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else if (cp <= 0x10FFFFU) {
+            out.push_back(static_cast<char>(0xF0U | (cp >> 18U)));
+            out.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU)));
+            out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+            out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        }
+    }
+
+    static bool parse_hex4(std::string_view s, std::size_t pos, std::uint32_t& out) noexcept {
+        if (pos + 4U > s.size()) return false;
+        std::uint32_t v = 0U;
+        for (std::size_t i = 0U; i < 4U; ++i) {
+            const char c = s[pos + i];
+            std::uint32_t d = 0U;
+            if (c >= '0' && c <= '9') d = static_cast<std::uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') d = static_cast<std::uint32_t>(10 + (c - 'a'));
+            else if (c >= 'A' && c <= 'F') d = static_cast<std::uint32_t>(10 + (c - 'A'));
+            else return false;
+            v = (v << 4U) | d;
+        }
+        out = v;
+        return true;
+    }
+
     static std::string extract_json_string_field(std::string_view obj, std::string_view key) {
         const std::string needle = "\"" + std::string(key) + "\"";
         std::size_t pos = obj.find(needle);
@@ -916,8 +950,41 @@ public:
         ++pos;
         std::string val;
         while (pos < obj.size() && obj[pos] != '"') {
-            if (obj[pos] == '\\' && pos + 1U < obj.size()) ++pos;
-            val.push_back(obj[pos++]);
+            if (obj[pos] == '\\' && pos + 1U < obj.size()) {
+                ++pos;
+                const char esc = obj[pos++];
+                if (esc == 'u') {
+                    std::uint32_t cp = 0U;
+                    if (parse_hex4(obj, pos, cp)) {
+                        pos += 4U;
+                        if (cp >= 0xD800U && cp <= 0xDBFFU) {
+                            std::uint32_t lo = 0U;
+                            if (pos + 6U <= obj.size() && obj[pos] == '\\' && obj[pos + 1U] == 'u' &&
+                                parse_hex4(obj, pos + 2U, lo) && lo >= 0xDC00U && lo <= 0xDFFFU) {
+                                pos += 6U;
+                                cp = 0x10000U + (((cp - 0xD800U) << 10U) | (lo - 0xDC00U));
+                                append_utf8_codepoint(val, cp);
+                            }
+                            // Drop unpaired high surrogate instead of emitting invalid UTF-8.
+                        } else if (cp >= 0xDC00U && cp <= 0xDFFFU) {
+                            // Drop unpaired low surrogate instead of emitting invalid UTF-8.
+                        } else if (cp != 0U) {
+                            append_utf8_codepoint(val, cp);
+                        }
+                    } else {
+                        // Skip malformed or truncated \u escape payload instead of leaking raw hex text.
+                        pos = std::min(pos + 4U, obj.size());
+                    }
+                } else if (esc == 'n' || esc == 'r' || esc == 't') {
+                    val.push_back(' ');
+                } else if (esc == 'b' || esc == 'f') {
+                    // Drop control characters.
+                } else {
+                    val.push_back(esc);
+                }
+            } else {
+                val.push_back(obj[pos++]);
+            }
         }
         return val;
     }

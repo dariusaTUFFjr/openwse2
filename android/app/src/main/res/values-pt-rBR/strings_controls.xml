@@ -7,6 +7,8 @@
     <string name="controls_scene_world_map">Mapa Mundial</string>
     <string name="controls_scene_inventory">Inventário</string>
     <string name="controls_scene_party">Grupo</string>
+    <string name="controls_scene_orders">Ordens</string>
+    <string name="controls_scene_cheats">Trapaças</string>
 
     <string name="controls_section_buttons_gestures">Botões e gestos</string>
     <string name="controls_show_button_names">Mostrar nomes dos botões</string>

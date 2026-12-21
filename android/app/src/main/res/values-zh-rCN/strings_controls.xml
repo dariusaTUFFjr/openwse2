@@ -7,6 +7,8 @@
     <string name="controls_scene_world_map">大地图</string>
     <string name="controls_scene_inventory">物品栏</string>
     <string name="controls_scene_party">部队</string>
+    <string name="controls_scene_orders">指令</string>
+    <string name="controls_scene_cheats">作弊</string>
 
     <string name="controls_section_buttons_gestures">按键与手势</string>
     <string name="controls_show_button_names">显示按键名称</string>
