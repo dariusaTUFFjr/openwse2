@@ -547,6 +547,9 @@ void run_all() {
     put32(t1 + 0x128, 0x10 | (1 << 24));
     put32(t1 + 0x140 + 4 * 2, 17);
     put32(ag1 + 0x2C8, 68);
+    const float hp = 45.9f, hp_max = 61.0f;
+    std::memcpy(agents.data() + 1U * 0x9620U + 0x92E8U, &hp, 4);
+    std::memcpy(agents.data() + 1U * 0x9620U + 0x92E4U, &hp_max, 4);
     const std::vector<Case> newer = {
         {1537, {kReg | 6, 1, 6}, 1, reg6, 25, false},
         {1542, {kReg | 6, 1, 6}, 1, reg6, 9, false},
@@ -565,6 +568,8 @@ void run_all() {
         {1712, {2}, 0, 0, 0, false},
         {1718, {kReg | 6, 1}, 1, reg6, 68, false},
         {1570, {kReg | 6, 1}, 1, reg6, 5, false},
+        {1720, {kReg | 6, 1, 0}, 1, reg6, 75, false},
+        {1720, {kReg | 6, 1, 1}, 1, reg6, 45, false},
         {2172, {kReg | 6, 1, 2}, 1, reg6, 17, false},
         {2110, {kLocal | 7, 3}, 1, va(&locals[7]), 3, false},
         {2111, {kLocal | 7, 9}, 1, va(&locals[7]), 9, false},
@@ -582,6 +587,59 @@ void run_all() {
         }
         expect(fp.shadow_checked() - checked == newer.size() && fp.shadow_differed() == differed,
                "script fast: inventory, party stack, slot and agent operations give the expected answers");
+        // agent_is_ally: agent 1 against the player's agent 3 (teams 0 and 2).
+        put32(mis + 0xC0, 3);
+        put32(ag1 + 0xC, 1);
+        put32(ag3 + 0xC, 3);
+        put32(ag1 + 0x9F8, 0);
+        put32(ag3 + 0x9F8, 2);
+        const auto get32 = [](std::uint64_t p) {
+            std::uint32_t v = 0;
+            std::memcpy(&v, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)), 4);
+            return v;
+        };
+        const auto ally = [&](std::uint64_t want) {
+            const std::uint64_t d = fp.shadow_differed(), n = fp.shadow_checked();
+            g_orig = OrigStub{g_orig.calls, want, 0, 0, false};
+            exec(1706, {1});
+            return fp.shadow_checked() == n + 1 && fp.shadow_differed() == d;
+        };
+        const std::uint64_t team_cell = mis + 0x98DC + 4ULL * (2U * 16U + 0U);
+        const std::uint32_t cell_before = get32(team_cell);
+        put32(team_cell, 1);
+        const bool by_team = ally(1);
+        put32(team_cell, static_cast<std::uint32_t>(-1));
+        const bool by_team_enemy = ally(0);
+        const std::int32_t own_ids[1] = {1}, own_rel[1] = {1};
+        put32(ag3 + 0x170, 1);
+        put64(ag3 + 0x178, va(own_ids));
+        put64(ag3 + 0x180, va(own_ids + 1));
+        put64(ag3 + 0x190, va(own_rel));
+        const bool by_own_list = ally(1);
+        put32(ag3 + 0x170, 0);
+        put32(team_cell, 1);
+        put32(ag1 + 0x9F8, 8);
+        const bool no_team = ally(0);
+        put32(ag1 + 0x9F8, 0);
+        put32(ag1 + 0x28, 1);  // a horse without a rider is on no team
+        put32(ag1 + 0x114, static_cast<std::uint32_t>(-1));
+        const bool riderless = ally(0);
+        put32(ag1 + 0x114, 3);  // ridden by agent 3: team 2 against team 2
+        const std::uint32_t alive_before = get32(ag3 + 0x30);
+        put32(ag3 + 0x30, 1);
+        const std::uint64_t own_cell = mis + 0x98DC + 4ULL * (2U * 16U + 2U);
+        const std::uint32_t own_before = get32(own_cell);
+        put32(own_cell, 1);
+        const bool ridden = ally(1);
+        put32(own_cell, own_before);
+        put32(ag3 + 0x30, alive_before);
+        put32(ag1 + 0x28, 0);
+        put32(mis + 0xC0, static_cast<std::uint32_t>(-1));
+        const std::uint64_t checked_before = fp.shadow_checked();
+        const bool no_player = exec(1706, {1}).orig == 1 && fp.shadow_checked() == checked_before;
+        put32(team_cell, cell_before);
+        expect(by_team && by_team_enemy && by_own_list && no_team && riderless && ridden && no_player,
+               "script fast: agent_is_ally by team, own list and rider; no player agent goes to the game");
         fp.mode = sf::Mode::native;
         locals[7] = local7;
         g_orig = OrigStub{};

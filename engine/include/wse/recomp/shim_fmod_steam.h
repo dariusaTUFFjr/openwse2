@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <limits>
+#include <cstdio>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -103,6 +105,25 @@ public:
     };
     static LoadStats& load_stats() noexcept { static LoadStats st; return st; }
     static constexpr std::uint64_t kSlowReadLogNs = 5'000'000ULL;
+    // What the mixer put out since the report last asked, for its sound mix line: an overloaded mix
+    // or a cut-off sound distorts without any underrun.
+    struct MixStats {
+        float peak = 0.0F;                // loudest sample before the soft clipper (1.0 = full scale)
+        std::uint64_t frames = 0;         // stereo frames mixed
+        std::uint64_t squashed = 0;       // samples the soft clipper changed (above 0.8)
+        std::uint64_t over = 0;           // samples above full scale
+        std::uint64_t bad = 0;            // NaN or infinite samples
+        std::uint32_t max_playing = 0;    // channels playing at once
+        std::uint32_t max_audible = 0;    // of those, with a gain above zero
+        std::uint64_t replaced = 0;       // audible sounds cut off to play another
+        std::uint64_t refused = 0;        // sounds not played: every channel busy
+        std::string loudest;              // the sounds in the loudest block above 0.8
+        std::chrono::steady_clock::time_point loudest_at{};
+    };
+    static MixStats take_mix_stats() {
+        const std::lock_guard<std::mutex> lock(mix_stats_mutex());
+        return std::exchange(mix_stats(), MixStats{});
+    }
 
     using ReadFileFn = std::function<bool(const std::string& path, std::vector<std::uint8_t>& out)>;
     using SlowReadFn = std::function<void(const std::string& name, std::uint64_t read_ns, std::size_t bytes)>;
@@ -589,6 +610,7 @@ public:
                 }
                 const bool was_paused = c->paused;
                 c->paused = paused;
+                if (was_paused && !paused && c->playing) drop_superseded_loops_locked(*c);
                 if (was_paused && !paused && c->playing && !c->haptic_fired) {
                     pulse = maybe_trigger_haptic_locked(*c);
                     haptic_cb = on_haptic;
@@ -1323,6 +1345,10 @@ private:
                     slot = find_eviction_victim_locked(new_prio);
                 }
                 if (slot == nullptr) {
+                    {
+                        const std::lock_guard<std::mutex> stats_lock(mix_stats_mutex());
+                        ++mix_stats().refused;
+                    }
                     if (out_ch != 0) crt_detail::put<std::uint64_t>(out_ch, 0U);
                     win64_return(s, kFmodErrInvalidHandle);
                     return;
@@ -1330,6 +1356,10 @@ private:
             }
 
             if (slot->playing) {
+                if (audible(*slot)) {
+                    const std::lock_guard<std::mutex> stats_lock(mix_stats_mutex());
+                    ++mix_stats().replaced;
+                }
                 stop_channel_locked(*slot, true);
             }
 
@@ -1435,6 +1465,33 @@ private:
         c.stream_buf_cursor = 0.0;
         if (was_playing && fire_callback && cb_va != 0) {
             pending_end_callbacks_.push_back(PendingCallback{handle, cb_va});
+        }
+    }
+
+    // `mbMission::updateCamera` asks for the rain on every frame while its channel number is -1, but
+    // `mbSoundManager::update` starts what was asked for only every 0.5 s: 47 copies at 119 fps
+    // (issue 18). Reading the file for each put them some mixer blocks apart, and the sum rumbled.
+    // The game keeps only the last one's number (`user` points to it), so that one replaces the
+    // others. No end callback: it would set the number back to -1 and start the rain again.
+    void drop_superseded_loops_locked(const Channel& c) {
+        const auto looped_2d = [](const Channel& x) {
+            return (x.mode & kFmod3D) == 0U && (x.mode & (kFmodLoopNormal | kFmodLoopBidi)) != 0U;
+        };
+        if (c.user == 0U || !c.sound || !c.sound->is_stream || c.sound->name == "<memory>" || !looped_2d(c)) return;
+        for (auto& o : channels_) {
+            if (&o == &c || !o.playing || o.user != c.user || !o.sound || o.sound->name != c.sound->name ||
+                !looped_2d(o)) {
+                continue;
+            }
+            const std::shared_ptr<Sound> snd = o.sound;
+            stop_channel_locked(o, false);
+            // The game never releases these sounds: drop the file bytes until a next play, if any.
+            if (snd != c.sound && snd->stream_bytes && read_file) {
+                snd->stream_bytes.reset();
+                snd->lazy_file = true;
+                sound_bytes_live().fetch_sub(snd->counted_bytes, std::memory_order_relaxed);
+                snd->counted_bytes = 0;
+            }
         }
     }
 
@@ -1547,9 +1604,91 @@ private:
         }
 
         const std::size_t total_samples = frame_count * 2U;
+        note_mix_locked(out, total_samples);
         for (std::size_t i = 0; i < total_samples; ++i) {
             out[i] = wse::platform::soft_clip_sample(out[i]);
         }
+    }
+
+    static std::mutex& mix_stats_mutex() noexcept { static std::mutex m; return m; }
+    static MixStats& mix_stats() noexcept { static MixStats st; return st; }
+    static bool audible(const Channel& c) noexcept { return !c.paused && (c.gain_l > 1e-3F || c.gain_r > 1e-3F); }
+
+    // Only reads the mixed block: the sound itself is not changed.
+    void note_mix_locked(const float* out, std::size_t samples) {
+        float peak = 0.0F;
+        std::uint32_t squashed = 0;
+        std::uint32_t over = 0;
+        std::uint32_t bad = 0;
+        for (std::size_t i = 0; i < samples; ++i) {
+            const float a = std::fabs(out[i]);
+            if (!(a <= std::numeric_limits<float>::max())) {
+                ++bad;
+                continue;
+            }
+            peak = std::max(peak, a);
+            squashed += a > 0.8F ? 1U : 0U;
+            over += a > 1.0F ? 1U : 0U;
+        }
+        std::uint32_t playing = 0;
+        std::uint32_t heard = 0;
+        for (const auto& c : channels_) {
+            if (!c.playing || c.paused) continue;
+            ++playing;
+            heard += audible(c) ? 1U : 0U;
+        }
+        const std::lock_guard<std::mutex> lock(mix_stats_mutex());
+        MixStats& st = mix_stats();
+        st.frames += samples / 2U;
+        st.squashed += squashed;
+        st.over += over;
+        st.bad += bad;
+        st.max_playing = std::max(st.max_playing, playing);
+        st.max_audible = std::max(st.max_audible, heard);
+        if (peak > st.peak) {
+            // A list costs some string work, so only for a clearly louder block than the last listed.
+            if (peak > 0.8F && (st.loudest.empty() || peak > st.peak * 1.05F)) {
+                st.loudest = describe_channels_locked();
+                st.loudest_at = std::chrono::steady_clock::now();
+            }
+            st.peak = peak;
+        }
+    }
+
+    // "name xcopies vol=summed gain speed=percent" of the six loudest sounds, by their gain.
+    [[nodiscard]] std::string describe_channels_locked() const {
+        struct Group {
+            std::string name;
+            int copies = 0;
+            float gain = 0.0F;
+            float speed = 1.0F;  // the one furthest from normal
+        };
+        std::vector<Group> groups;
+        for (const auto& c : channels_) {
+            if (!c.playing || !c.sound || !audible(c)) continue;
+            const std::string& full = c.sound->name;
+            const std::size_t slash = full.find_last_of("/\\");
+            const std::string name = slash == std::string::npos ? full : full.substr(slash + 1U);
+            auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.name == name; });
+            if (g == groups.end()) {
+                groups.push_back(Group{name});
+                g = groups.end() - 1;
+            }
+            ++g->copies;
+            g->gain += std::max(c.gain_l, c.gain_r);
+            const float speed = c.frequency / std::max(1.0F, c.sound->default_frequency);
+            if (std::fabs(speed - 1.0F) > std::fabs(g->speed - 1.0F)) g->speed = speed;
+        }
+        std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) { return a.gain > b.gain; });
+        std::string text;
+        for (std::size_t i = 0; i < std::min<std::size_t>(groups.size(), 6U); ++i) {
+            char tail[64];
+            std::snprintf(tail, sizeof(tail), " x%d vol=%.2f speed=%d%%", groups[i].copies,
+                          static_cast<double>(groups[i].gain), static_cast<int>(std::lround(groups[i].speed * 100.0F)));
+            text += (i == 0U ? "" : ", ") + groups[i].name + tail;
+        }
+        if (groups.size() > 6U) text += ", +" + std::to_string(groups.size() - 6U) + " more";
+        return text;
     }
 
     // Resamples one sound into `out` (linear interpolation, the gain ramping from start to target

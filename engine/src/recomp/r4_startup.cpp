@@ -53,6 +53,7 @@
 #include "wse/recomp/game_build.h"
 #include "wse/recomp/game_native_misc.h"
 #include "wse/recomp/game_native_party.h"
+#include "wse/recomp/game_native_scene.h"
 #include "wse/recomp/game_native_transform.h"
 #include "wse/recomp/script_block.h"
 #include "wse/recomp/script_fast_path.h"
@@ -503,7 +504,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
              p.name == "?rglCheckQuadCapsuleIntersection@@YAXPEBVrglQuad@@PEBVrglCapsule@@HPEAUrglIntersectionPoint@@AEAH@Z" ||
              p.name == "?rglGetShortestSegmentBetweenLines@@YAXAEBVrglVector4@@000AEAV1@1@Z" ||
              p.name == "?aiCollectPossibleTargets@mbParty@@QEAAXPEAHAEAHH@Z" ||
-             p.name == "?getRawIndex@?$rglHashVector@VmbParty@@@@QEBA?BHH@Z" ||
+             p.name == "?getRawIndex@?$rglHashVector@VmbParty@@@@QEBA?BHH@Z" || game_native::opt::is_hook(p.name) ||
              // the text box focus hooks (`StartupOptions::on_text_focus`)
              p.name == "?obtainFocus@rglTextBoxWidget@@UEAAXXZ" || p.name == "?loseFocus@rglTextBoxWidget@@UEAAXXZ")) {
             hooked_vas.insert(pva);
@@ -1724,7 +1725,7 @@ int run_startup(StartupOptions& o) {
             {"?rglPerlinOctave@@YA?AVrglVector4@@MMH_NAEBV1@@Z", &game_native::rgl_perlin_octave_fn},
             {"?getQuadAtPosition@mbGame@@QEAAPEAVrglQuad@@AEBVrglVector2@@PEAV2@@Z", &game_native::get_quad_at_position_fn},
             {"?contains@rglQuad@@QEBA_NAEBVrglVector2@@@Z", &game_native::quad_contains_fn},
-            {"?hasTrigger@mbTriggerManager@@QEAA_NH@Z", &game_native::has_trigger_fn},
+            {"?hasTrigger@mbTriggerManager@@QEAA_NH@Z", &game_native::opt::has_trigger_fn_cached},
             {"?getKeyForTime@?$rglIpo@VrglQuaternion@@@@QEBAXAEAHAEAMM@Z", &game_native::ipo_get_key_for_time_fn},
             {"?cullBoundingBox@rglCameraFrustum@@QEAA_NAEBVrglBoundingBox@@AEBVrglTransform@@AEBVrglVector4@@@Z", &game_native::cull_bounding_box_fn},
             {"?transformToParent@rglTransform@@QEBA?AV1@AEBV1@@Z", &game_native::transform_to_parent_fn},
@@ -1745,6 +1746,11 @@ int run_startup(StartupOptions& o) {
             }
         }
         out("native game functions: %zu of %zu\n", game_on, std::size(game_fns));
+        const std::size_t opt_on = build == nullptr ? 0 : game_native::opt::install(rt, [](std::string_view name) {
+            const auto it = std::find_if(g_pdb_syms.begin(), g_pdb_syms.end(), [name](const PdbSym& sym) { return sym.name == name; });
+            return it != g_pdb_syms.end() ? it->va : std::uint64_t{0};
+        });
+        out("native drawing, physics, character and scene functions: %zu of %zu\n", opt_on, std::size(game_native::opt::kHooks));
         // The frame-cap wait's function, for the clock shim's rest (`Time::spin_rest`): from its
         // start to the next symbol.
         for (const PdbSym& sym : g_pdb_syms) {

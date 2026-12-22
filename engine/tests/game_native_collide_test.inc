@@ -467,3 +467,62 @@
         std::printf("SKIP  game_native collide: the exe comparison runs on x86-64 Linux only\n");
 #endif
     }
+
+    // The capsule/capsule early exit: wherever it skips, the full calculation finds no contact
+    // either; it is off for every other caller of the segment function.
+    {
+        namespace gc = wse::recomp::game_native;
+        const auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+        std::uint64_t rng = 0xCA95011DULL;
+        const auto uni = [&](float lo, float hi) {
+            rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+            return lo + (hi - lo) * static_cast<float>(static_cast<double>(rng >> 11) * 0x1.0p-53);
+        };
+        alignas(16) std::uint8_t cap[2][0xA0] = {};
+        alignas(16) std::uint8_t stack[0x400] = {};
+        alignas(16) float out[2][4] = {};
+        const std::uint64_t e = va(stack) + 0x308;
+        const std::uint64_t o1 = va(out[0]), o2 = va(out[1]);
+        std::memcpy(stack + 0x308 + 0x28, &o1, 8);
+        std::memcpy(stack + 0x308 + 0x30, &o2, 8);
+        const auto run = [&](std::uint64_t ret) {
+            std::memcpy(stack + 0x308, &ret, 8);
+            wse::recomp::CpuState st{};
+            st.gpr[4] = e;
+            st.gpr[1] = va(cap[0] + 0x58);
+            st.gpr[2] = va(cap[0] + 0x68);
+            st.gpr[8] = va(cap[1] + 0x58);
+            st.gpr[9] = va(cap[1] + 0x68);
+            gc::shortest_segment_fn(&st);
+            const float d[3] = {out[0][0] - out[1][0], out[0][1] - out[1][1], out[0][2] - out[1][2]};
+            return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        };
+        const std::uint64_t from_capsules = wse::recomp::game_build::current().ret_capsules_to_segment();
+        int skipped = 0, wrong = 0, near_same = 0, near_n = 0;
+        for (int i = 0; i < 200000; ++i) {
+            const float at = i % 5 == 0 ? 4000.0F : 0.0F;
+            float reach = 0.0F, u[3] = {};
+            for (int k = 0; k < 2; ++k) {
+                const float r = uni(0.05F, 0.6F), len = uni(0.0F, 1.0F) < 0.1F ? 0.0F : uni(0.0F, 2.5F);
+                reach += r;
+                std::memcpy(cap[k] + 0x98, &r, 4);
+                for (int c = 0; c < 3; ++c) {
+                    if (k == 0 || i % 3 != 0) u[c] = uni(-1.0F, 1.0F);  // every third pair is parallel
+                    const float p = at + uni(-1.8F, 1.8F), q = p + u[c] * len;
+                    std::memcpy(cap[k] + 0x58 + 4 * c, &p, 4);
+                    std::memcpy(cap[k] + 0x68 + 4 * c, &q, 4);
+                }
+            }
+            const float full = run(0x1234);
+            const float fast = run(from_capsules);
+            if (fast > 1e8F) {
+                ++skipped;
+                if (full <= reach) ++wrong;
+            } else {
+                ++near_n;
+                near_same += std::memcmp(&fast, &full, 4) == 0 ? 1 : 0;
+            }
+        }
+        expect(wrong == 0 && skipped > 40000 && near_n > 40000 && near_same == near_n,
+               "game_native collide: the capsule early exit skips only pairs without a contact");
+    }

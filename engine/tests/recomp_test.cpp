@@ -77,6 +77,7 @@
 #endif
 
 int wse_run_game_native_tests();  // game_native_test.cpp
+int wse_run_game_native_opt_tests();  // game_native_opt_test.cpp
 int wse_run_script_fast_tests();   // script_fast_test.cpp
 int wse_run_script_block_tests();  // script_block_test.cpp
 
@@ -7670,6 +7671,74 @@ void test_r6_fmod_audio_and_haptics() {
                 {c0, reinterpret_cast<std::uintptr_t>(&stale_playing)}) == kFmodErrInvalidHandle,
            "R6 FMOD C3: evicted channel handle returns FMOD_ERR_INVALID_HANDLE");
 
+    // Issue 18: the game starts a looping stream (the rain) again and again before it learns the
+    // first one's channel. Only the newest copy for the same game variable may keep playing.
+    {
+        const std::vector<std::uint8_t> rain = make_test_wav_pcm16(48000U, 9600U, 220.0F);
+        Runtime rrt;
+        FmodSteam rfmod(rrt);
+        rfmod.read_file = [&](const std::string&, std::vector<std::uint8_t>& out) -> bool {
+            out = rain;
+            return true;
+        };
+        wse::platform::CaptureAudioDevice rdev;
+        expect(rdev.open(wse::platform::AudioDeviceSpec{48000U, 2U}), "rain FMOD: open device");
+        rfmod.set_audio_device(&rdev, false);
+        rfmod.install();
+        GuestStack rstack(128 * 1024);
+        CpuState rs{};
+        rstack.prepare(rs);
+        rrt.attach(rs);
+        auto rcall = [&](const char* name, std::initializer_list<std::uint64_t> args) -> std::uint64_t {
+            return u32_test::call(rrt, rs, "fmodex64.dll", name, args);
+        };
+        std::uint64_t rsys = 0;
+        (void)rcall("FMOD_System_Create", {reinterpret_cast<std::uintptr_t>(&rsys)});
+        (void)rcall("?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z", {rsys, 16U, 0U, 0U});
+        std::int32_t rain_var = -1, other_var = -1;
+        auto start = [&](std::int32_t* var) {
+            std::uint64_t snd = 0, ch = 0;
+            (void)rcall("?createStream@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                        {rsys, reinterpret_cast<std::uintptr_t>("Sounds/rain_1.wav"), 0x080100C0U, 0U,
+                         reinterpret_cast<std::uintptr_t>(&snd)});
+            (void)rcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                        {rsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), snd, 1U,
+                         reinterpret_cast<std::uintptr_t>(&ch)});
+            (void)rcall("?setMode@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@I@Z", {ch, kFmodLoopNormal | kFmod2D});
+            (void)rcall("?setUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAX@Z",
+                        {ch, reinterpret_cast<std::uintptr_t>(var)});
+            (void)rcall("?setPaused@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", {ch, 0U});
+            return ch;
+        };
+        auto playing_now = [&] {
+            std::int32_t n = 0;
+            (void)rcall("?getChannelsPlaying@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z",
+                        {rsys, reinterpret_cast<std::uintptr_t>(&n)});
+            return n;
+        };
+        const std::int64_t live0 = FmodSteam::sound_bytes_live().load(std::memory_order_relaxed);
+        std::uint64_t last = 0;
+        for (int i = 0; i < 40; ++i) last = start(&rain_var);
+        std::uint8_t newest_playing = 0;
+        (void)rcall("?isPlaying@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z",
+                    {last, reinterpret_cast<std::uintptr_t>(&newest_playing)});
+        expect(playing_now() == 1 && newest_playing == 1U, "rain FMOD: 40 starts leave only the newest copy playing");
+        expect(FmodSteam::sound_bytes_live().load(std::memory_order_relaxed) - live0 ==
+                   static_cast<std::int64_t>(rain.size()),
+               "rain FMOD: the replaced copies hold no file bytes");
+        (void)start(&other_var);
+        expect(playing_now() == 2, "rain FMOD: the same file for another game variable plays on");
+        // The report's sound mix line: two copies in step add up past full scale.
+        (void)FmodSteam::take_mix_stats();
+        (void)rfmod.pump_once(1024U, 512U);
+        const FmodSteam::MixStats mix = FmodSteam::take_mix_stats();
+        expect(mix.frames == 1024U && mix.peak > 1.2F && mix.peak < 1.4F && mix.over > 0U && mix.squashed > mix.over &&
+                   mix.bad == 0U && mix.max_playing == 2U && mix.max_audible == 2U && mix.refused == 0U,
+               "FMOD mix stats: an overloaded mix is measured before the soft clipper");
+        expect(mix.loudest == "rain_1.wav x2 vol=2.00 speed=100%", "FMOD mix stats: the loudest moment names its sounds");
+        expect(FmodSteam::take_mix_stats().frames == 0U, "FMOD mix stats: taking them starts a new count");
+    }
+
     // Lazy file-backed sound loading: unplayed file-backed WAV/stream sounds hold zero RAM after
     // createSound/createStream while reporting exact lengths, and produce bit-identical PCM mix
     // output compared to FMOD_OPENMEMORY eager loading.
@@ -9900,6 +9969,7 @@ int run_recomp_suite(const char* fixture_path) {
     }
     // game_native: the native game function tests (game_native_test.cpp, their own file).
     g_failures += wse_run_game_native_tests();
+    g_failures += wse_run_game_native_opt_tests();
     // script_fast_path: the host script operations against a synthetic game (heap memory laid out
     // like v1.1.5.6's: globals, g_basicGame, a mission with agents, a game with a party table).
     // The equivalence with the real handlers is the phone's shadow mode; this checks the reading
@@ -10064,7 +10134,7 @@ int run_recomp_suite(const char* fixture_path) {
         const bool got_slot = o.orig == 0 && o.rax == 1 && get64(fp.layout.registers() + 8 * 6) == 444;
         o = exec(1770, {kLocal | 5, 3});
         const bool got_team = o.orig == 0 && locals[5] == 7;
-        expect(got_slot && got_team && exec(525, {kReg | 6, 3, 0x100000}).orig == 1 && exec(525, {kGlobal | 1, 3, 7}).orig == 1 &&
+        expect(got_slot && got_team && exec(525, {kReg | 6, 3, 0x100000}).orig == 1 && exec(525, {kGlobal | 3, 3, 7}).orig == 1 &&
                    exec(1770, {kReg | 6, 5}).orig == 1,
                "script fast path: agent_get_slot/agent_get_team write registers and locals; bad slots, globals, free agents go to the game");
 
@@ -10104,7 +10174,7 @@ int run_recomp_suite(const char* fixture_path) {
             expect(troop_slot && party_slot && fac && rel && dist,
                    "script fast path: troop/party_get_slot, store_faction_of_party, store_relation, party distance");
             expect(exec(520, {kReg | 6, 2, 2}).orig == 1 && exec(520, {kReg | 6, 1, 0x100000}).orig == 1 &&
-                       exec(521, {kReg | 6, 6, 3}).orig == 1 && exec(2204, {kGlobal | 1, 5}).orig == 1 &&
+                       exec(521, {kReg | 6, 6, 3}).orig == 1 && exec(2204, {kGlobal | 3, 5}).orig == 1 &&
                        exec(2190, {kReg | 6, 3, 1}).orig == 1 && exec(2190, {kReg | 6, 1, 2}).orig == 1 &&
                        exec(2281, {kReg | 6, 5, 6}).orig == 1,
                    "script fast path: bad troops, slots, parties, factions, short relation vectors go to the game");

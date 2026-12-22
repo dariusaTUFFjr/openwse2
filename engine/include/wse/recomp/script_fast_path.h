@@ -24,10 +24,10 @@
 // addresses (PDB) and the jump-table entries of these opcodes before anything is turned on, and
 // picks that build's addresses.
 //
-// Trial operations (`kFirstTrial` on) are read from v1.1.5.6's disassembly like the others, but
-// v1.1.5.8's code was not at hand, only its place for them. In native mode the game still runs each
-// of them, and its result stands, until this code has given the same telling answer `kTrialMatches`
-// times for that kind of access; one difference switches the operation off for the rest of the run.
+// Trial operations (`kFirstTrial` on) were compared with both builds' own code only under an
+// emulator (2026-12-22), not yet on phones. In native mode the game still runs each of them, and its
+// result stands, until this code has given the same telling answer `kTrialMatches` times for that
+// kind of access; one difference switches the operation off for the rest of the run.
 
 #pragma once
 
@@ -82,7 +82,7 @@ struct Handled {
     std::uint64_t handler_va_1158;  // v1.1.5.8: the same code (compared instruction by instruction)
     const char* name;
 };
-inline constexpr std::array<Handled, 103> kHandled{{
+inline constexpr std::array<Handled, 105> kHandled{{
     {30, 0x1401C6585ULL, 0x1401CCB05ULL, "ge"},
     {31, 0x1401C6592ULL, 0x1401CCB12ULL, "eq"},
     {525, 0x1401C9EB2ULL, 0x1401D0432ULL, "agent_get_slot"},
@@ -180,9 +180,11 @@ inline constexpr std::array<Handled, 103> kHandled{{
     {1653, 0x1401D286CULL, 0x1401D8DECULL, "party_stack_get_size"},
     {1654, 0x1401D28D8ULL, 0x1401D8E58ULL, "party_stack_get_num_wounded"},
     {1694, 0x1401D3622ULL, 0x1401D9BA2ULL, "party_get_attached_to"},
+    {1706, 0x1401D39DDULL, 0x1401D9F5DULL, "agent_is_ally"},
     {1707, 0x1401D3A36ULL, 0x1401D9FB6ULL, "agent_is_non_player"},
     {1712, 0x1401D3D37ULL, 0x1401DA2B7ULL, "agent_is_active"},
     {1718, 0x1401D3ED9ULL, 0x1401DA459ULL, "agent_get_troop_id"},
+    {1720, 0x1401D3F67ULL, 0x1401DA4E7ULL, "store_agent_hit_points"},
     {1726, 0x1401D4333ULL, 0x1401DA8B3ULL, "agent_get_wielded_item"},
     {1765, 0x1401D5439ULL, 0x1401DB9B9ULL, "agent_get_group"},
     {2071, 0x1401DC69AULL, 0x1401E2C1AULL, "store_trigger_param_1"},
@@ -514,6 +516,39 @@ private:
         const auto chunk = detail::rd<std::uint64_t>(detail::rd<std::uint64_t>(m + 0x28) + 8ULL * static_cast<std::uint32_t>(id >> 4));
         const std::uint64_t a = chunk + static_cast<std::uint64_t>(id & 0xF) * layout.agent_size;
         return detail::rd<std::int32_t>(a + 8) != 0 ? a : 0;
+    }
+
+    // `mbMission::getAgentRelation` (0x14013C080): a horse counts as its living rider (without one,
+    // as itself on no team); the first agent's own list of relations, then the teams' table. False
+    // (left to the game) when an agent's number (a rider's too) is not its slot.
+    bool agent_relation(std::uint64_t a, std::uint64_t b, std::int32_t& out) const {
+        const auto stand_in = [this](std::uint64_t& ag, std::uint32_t& team) {
+            team = detail::rd<std::uint32_t>(ag + 0x9F8);
+            if (detail::rd<std::int32_t>(ag + 0x28) != 1) return;
+            const std::uint64_t rider = agent(detail::rd<std::int32_t>(ag + 0x114));
+            const bool ridden = rider != 0 && detail::rd<std::int32_t>(rider + 0x30) == 1;
+            if (ridden) ag = rider;
+            team = ridden ? detail::rd<std::uint32_t>(rider + 0x9F8) : ~0U;
+        };
+        if (agent(detail::rd<std::int32_t>(a + 0xC)) != a || agent(detail::rd<std::int32_t>(b + 0xC)) != b) return false;
+        std::uint32_t team_a = 0, team_b = 0;
+        stand_in(a, team_a);
+        stand_in(b, team_b);
+        if (agent(detail::rd<std::int32_t>(b + 0xC)) != b) return false;
+        if (detail::rd<std::uint8_t>(a + 0x170) != 0) {
+            const auto other = detail::rd<std::int32_t>(b + 0xC);
+            const auto first = detail::rd<std::uint64_t>(a + 0x178);
+            const std::uint64_t n = (detail::rd<std::uint64_t>(a + 0x180) - first) / 4U;
+            for (std::uint64_t i = 0; i < n; ++i) {
+                if (detail::rd<std::int32_t>(first + 4U * i) != other) continue;
+                out = detail::rd<std::int32_t>(detail::rd<std::uint64_t>(a + 0x190) + 4U * i);
+                return true;
+            }
+        }
+        out = team_a > 7U || team_b > 7U
+                  ? 0
+                  : detail::rd<std::int32_t>(detail::rd<std::uint64_t>(layout.mission) + 0x98DC + 4ULL * (team_a * 16U + team_b));
+        return true;
     }
 
     // `rglHashVector<mbParty>::getRawIndex` (0x140085710): the direct slot, then linear probing
@@ -1060,6 +1095,15 @@ private:
                 const std::uint64_t it = item_kind(a0);
                 return it != 0 && slot_ge(it + 0x120, a1, v[2], e);
             }
+            case 1706: {  // agent_is_ally (0x1401D39DD -> mbAgent::isAlliedWith 0x14002E0F0): the player's agent
+                const std::uint64_t ag = agent(a0);
+                if (ag == 0) return false;
+                const std::uint64_t player = agent(detail::rd<std::int32_t>(detail::rd<std::uint64_t>(layout.mission) + 0xC0));
+                std::int32_t relation = 0;
+                if (player == 0 || !agent_relation(player, ag, relation)) return false;
+                e.cond = relation == 1;
+                return true;
+            }
             case 1707: {  // agent_is_non_player (0x1401D3A36 -> mbAgent::isBot 0x14002B980)
                 const std::uint64_t ag = agent(a0);
                 if (ag == 0) return false;
@@ -1073,6 +1117,12 @@ private:
             case 1718: {  // agent_get_troop_id (0x1401D3ED9): dest, agent
                 const std::uint64_t ag = agent(a1);
                 return ag != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(ag + 0x2C8));
+            }
+            case 1720: {  // store_agent_hit_points (0x1401D3F67): dest, agent, 1 = absolute, else percent
+                const std::uint64_t ag = agent(a1);
+                if (ag == 0) return false;
+                const float hp = detail::rd<float>(ag + 0x92E8);
+                return store(stmt, locals, e, detail::cvttss2si64(v[2] == 1 ? hp : hp * 100.0f / detail::rd<float>(ag + 0x92E4)));
             }
             case 1765: {  // agent_get_group (0x1401D5439): dest, agent
                 const std::uint64_t ag = agent(a1);

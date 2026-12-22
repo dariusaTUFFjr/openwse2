@@ -520,6 +520,7 @@ if((WSE_BUILD_TESTS AND BUILD_TESTING) OR WSE_BUILD_ANDROID_APP)
         engine/tests/ui_test.cpp
         engine/tests/recomp_test.cpp
         engine/tests/game_native_test.cpp
+        engine/tests/game_native_opt_test.cpp
         engine/tests/script_fast_test.cpp
         engine/tests/script_block_test.cpp
     )

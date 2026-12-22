@@ -83,6 +83,8 @@ struct Build {
     // Return addresses the inner calls of the collision functions push (x86 frames reproduced):
     // the call sites are at the same offsets in both builds.
     std::uint64_t ret_quad_capsule_to_segment() const { return quad_capsule + 0x38D; }
+    // rglCheckCapsuleCapsuleIntersection (0x1402604C0; 0x140274AC0) starts 0x1B20 after it.
+    std::uint64_t ret_capsules_to_segment() const { return shortest_segment + 0x1B20 + 0x55; }
     std::uint64_t ret_segment_to_orthonormalize() const { return shortest_segment + 0x21C; }
     std::uint64_t ret_orthonormalize_to_normalize1() const { return orthonormalize + 0x20; }
     std::uint64_t ret_orthonormalize_to_normalize2() const { return orthonormalize + 0x97; }

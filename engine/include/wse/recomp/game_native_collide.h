@@ -8,6 +8,7 @@
 // where later code can read them the same way. So the host versions write every byte the x86 code
 // writes, frames, register saves and return addresses included, and read the leftovers at the same
 // addresses: the memory after a call is the memory after the x86 call, byte for byte.
+// One exception: `capsules_far_apart` leaves the frame of a skipped calculation unwritten.
 // Volatile registers (rax, rcx, rdx, r8-r11, xmm0-5) are not reproduced: both functions return
 // void and a Win64 caller never reads them after the call.
 //
@@ -320,8 +321,44 @@ inline void shortest_segment(std::uint64_t e, std::uint64_t rbp_v, std::uint64_t
     cp4(o1 + 0xC, r + 0x3C);
 }
 
+// rglCheckCapsuleCapsuleIntersection passes its capsules' own end points (+0x58, +0x68; radius +0x98)
+// and records no contact when the closest points are farther apart than the radii together. True
+// when the capsules' boxes alone show that. The margin covers what the function's rounding and its
+// "parallel" case can take off the distance: up to sqrt(1e-6 + 4e-7 |u|^2 |v|^2) / |u|, less than
+// 0.04 for |u| >= 0.05 and |v| < 18. A NaN or a far-off coordinate goes to the full calculation.
+// Idea: FastCapsuleCollision in github.com/favorPotato/wse2-cpu-opt-poc (MIT).
+inline bool capsules_far_apart(std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d) noexcept {
+    using namespace collide_detail;
+    float gap2 = 0.0F, len_u = 0.0F;
+    for (unsigned i = 0; i < 12; i += 4) {
+        const float pa = ldf(a + i), pb = ldf(b + i), pc = ldf(c + i), pd = ldf(d + i);
+        const float lo1 = pa < pb ? pa : pb, hi1 = pa < pb ? pb : pa;
+        const float lo2 = pc < pd ? pc : pd, hi2 = pc < pd ? pd : pc;
+        if (!(lo1 >= -8192.0F && hi1 <= 8192.0F && lo2 >= -8192.0F && hi2 <= 8192.0F && hi2 - lo2 <= 10.0F)) return false;
+        const float g1 = lo1 - hi2, g2 = lo2 - hi1;
+        const float g = g1 > g2 ? g1 : g2;
+        if (g > 0.0F) gap2 += g * g;
+        if (hi1 - lo1 > len_u) len_u = hi1 - lo1;
+    }
+    const float reach = ldf(a + 0x40) + ldf(c + 0x40);
+    return len_u >= 0.05F && reach >= 0.0F && gap2 > (reach + 0.05F) * (reach + 0.05F);
+}
+
 // GuestFn for rglGetShortestSegmentBetweenLines.
 inline void shortest_segment_fn(CpuState* s) {
+    using namespace collide_detail;
+    const std::uint64_t e = s->gpr[4];
+    if (ld<std::uint64_t>(e) == game_build::current().ret_capsules_to_segment() &&
+        capsules_far_apart(s->gpr[1], s->gpr[2], s->gpr[8], s->gpr[9])) {
+        // Any two points out of reach give the caller's "no contact"; it reads x, y and z only.
+        const std::uint64_t o1 = ld<std::uint64_t>(e + 0x28), o2 = ld<std::uint64_t>(e + 0x30);
+        for (unsigned i = 0; i < 12; i += 4) {
+            stf(o1 + i, 0.0F);
+            stf(o2 + i, 1e9F);
+        }
+        win64_return(*s, s->gpr[0]);
+        return;
+    }
     shortest_segment(s->gpr[4], s->gpr[5], s->gpr[3], &s->xmm[6], s->gpr[1], s->gpr[2], s->gpr[8], s->gpr[9]);
     win64_return(*s, s->gpr[0]);
 }
