@@ -423,6 +423,16 @@ struct PerformanceSettings {
 
 namespace perf_detail {
 
+// Whether a game start writes the launcher's language over the game's `language.txt`: only when the
+// launcher's choice changed since the last start (`last_synced`, empty on the first), so a language
+// picked in the game's own options stays. Default English never replaces an existing choice.
+[[nodiscard]] inline bool should_write_game_language(
+    std::string_view chosen, std::string_view last_synced, bool have_file) noexcept {
+    if (chosen.empty()) return false;
+    if (!have_file || last_synced.empty()) return chosen != "en";
+    return chosen != last_synced;
+}
+
 [[nodiscard]] inline bool is_valid_language_tag(std::string_view lang) noexcept {
     if (lang.empty() || lang.size() > 16U) {
         return false;

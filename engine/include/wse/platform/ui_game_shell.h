@@ -250,6 +250,19 @@ private:
     return languages;
 }
 
+// True when `languages/<lang>/` holds no translation besides WSE2's own `wse2.csv`: picking that
+// language leaves the game's text in English. English needs no folder.
+[[nodiscard]] inline bool is_partial_warband_language(
+    Vfs& vfs, std::string_view warband_root, std::string_view lang) {
+    if (ascii_lower(lang) == "en") return false;
+    std::vector<VfsEntry> entries;
+    if (!vfs.list_dir(warband_root_path(warband_root, "languages/" + std::string(lang)), entries)) return true;
+    return std::none_of(entries.begin(), entries.end(), [](const VfsEntry& e) {
+        const std::string name = ascii_lower(e.name);
+        return !e.is_directory && name.size() > 4U && name.ends_with(".csv") && name != "wse2.csv";
+    });
+}
+
 // One readable message for `find_missing_warband_files`' result.
 [[nodiscard]] inline std::string format_missing_warband_files(const std::vector<std::string>& missing) {
     std::string msg = "These Warband files were not found:\n";

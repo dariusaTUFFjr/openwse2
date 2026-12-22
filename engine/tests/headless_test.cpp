@@ -445,6 +445,23 @@ void test_list_warband_languages() {
     expect(wse::platform::list_warband_languages(vfs, "Game") ==
                std::vector<std::string>({"en", "fr"}),
            "a root prefix is honoured");
+
+    expect(vfs.write_text("languages/ru/wse2.csv", "x"), "seed a WSE2-only language folder");
+    expect(wse::platform::is_partial_warband_language(vfs, "", "ru") &&
+               !wse::platform::is_partial_warband_language(vfs, "", "de") &&
+               !wse::platform::is_partial_warband_language(vfs, "", "en"),
+           "a language folder with only wse2.csv is partial; a translated one and English are not");
+    expect(vfs.write_text("languages/ru/UI.CSV", "x") &&
+               !wse::platform::is_partial_warband_language(vfs, "", "ru"),
+           "copying a translation in completes the language");
+
+    using wse::platform::perf_detail::should_write_game_language;
+    expect(should_write_game_language("ru", "", false) && should_write_game_language("ru", "", true) &&
+               should_write_game_language("en", "ru", true) && should_write_game_language("de", "ru", true),
+           "a language newly picked in the launcher is written");
+    expect(!should_write_game_language("en", "", true) && !should_write_game_language("en", "en", true) &&
+               !should_write_game_language("ru", "ru", true) && !should_write_game_language("en", "", false),
+           "an unchanged launcher language never overwrites the game's own choice");
 }
 
 // P10.5: a VFS whose reads block until the test opens the gate, standing in for a slow SAF

@@ -42,6 +42,7 @@
     <string name="settings_ui_text_scale">UI-Textgröße</string>
     <string name="settings_game_language">Spielsprache</string>
     <string name="settings_game_language_supporting">Wird aus dem Ordner languages/ der Installation erkannt</string>
+    <string name="settings_game_language_partial">Die Spieltexte bleiben englisch: languages/%1$s enthält keine Übersetzungsdateien. Kopiere eine vollständige Übersetzung in den Warband-Ordner und scanne neu</string>
 
     <string name="settings_adv_presentation_title">Erweiterte Ausgabe &amp; Temperatur</string>
     <string name="settings_adv_presentation_subtitle">Ausgabemodus, Temperatur-Drosselung &amp; LOD-Skalierung</string>

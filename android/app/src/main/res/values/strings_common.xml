@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">System default</string>
     <string name="settings_app_language_title">App language</string>
-    <string name="settings_app_language_supporting">Language used for the launcher and in-game menus</string>
+    <string name="settings_app_language_supporting">Only this app\'s screens and buttons. The game\'s own text uses Game language below</string>
 
     <string name="common_ok">OK</string>
     <string name="common_cancel">Cancel</string>

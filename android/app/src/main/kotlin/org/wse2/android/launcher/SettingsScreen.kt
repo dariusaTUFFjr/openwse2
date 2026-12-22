@@ -386,7 +386,11 @@ private fun PerformanceSettingsSection(
             onSelected = { idx ->
                 onLanguageChange(langOptions[idx])
             },
-            supporting = stringResource(R.string.settings_game_language_supporting)
+            supporting = if (perf.language in state.partialLanguages) {
+                stringResource(R.string.settings_game_language_partial, perf.language)
+            } else {
+                stringResource(R.string.settings_game_language_supporting)
+            }
         )
     }
 

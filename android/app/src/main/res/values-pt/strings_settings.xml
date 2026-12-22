@@ -42,6 +42,7 @@
     <string name="settings_ui_text_scale">Escala do texto da UI</string>
     <string name="settings_game_language">Idioma do jogo</string>
     <string name="settings_game_language_supporting">Detetado na pasta languages/ da instalação</string>
+    <string name="settings_game_language_partial">Os textos do jogo ficarão em inglês: languages/%1$s não tem ficheiros de tradução. Copie uma tradução completa para a pasta do Warband e volte a analisar</string>
 
     <string name="settings_adv_presentation_title">Apresentação avançada e controlo térmico</string>
     <string name="settings_adv_presentation_subtitle">Modo de apresentação, controlo térmico e escala de LOD</string>

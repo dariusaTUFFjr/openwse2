@@ -42,6 +42,7 @@
     <string name="settings_ui_text_scale">界面文字缩放</string>
     <string name="settings_game_language">游戏语言</string>
     <string name="settings_game_language_supporting">从安装目录的 languages/ 文件夹中检测</string>
+    <string name="settings_game_language_partial">游戏文本将保持英文：languages/%1$s 中没有翻译文件。请将完整的翻译复制到 Warband 文件夹，然后重新扫描</string>
 
     <string name="settings_adv_presentation_title">高级显示与温控</string>
     <string name="settings_adv_presentation_subtitle">呈现模式、温控降频与 LOD 缩放</string>

@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">Padrão do sistema</string>
     <string name="settings_app_language_title">Idioma do app</string>
-    <string name="settings_app_language_supporting">Idioma usado no inicializador e nos menus do jogo</string>
+    <string name="settings_app_language_supporting">Apenas as telas e botões deste app. Os textos do jogo usam “Idioma do jogo”, abaixo</string>
 
     <string name="common_ok">OK</string>
     <string name="common_cancel">Cancelar</string>

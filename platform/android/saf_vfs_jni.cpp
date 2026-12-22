@@ -562,6 +562,16 @@ Java_org_wse2_android_WseSafBridge_nativeScanTree(JNIEnv* env, jobject thiz, jst
         json.append(wse::platform::json_escape(languages[i]));
         json.push_back('"');
     }
+    json.append("],\"partial_languages\":[");
+    bool first_partial = true;
+    for (const std::string& lang : languages) {
+        if (!wse::platform::is_partial_warband_language(*cache.vfs, "", lang)) continue;
+        if (!first_partial) json.push_back(',');
+        first_partial = false;
+        json.push_back('"');
+        json.append(wse::platform::json_escape(lang));
+        json.push_back('"');
+    }
     json.append("]}");
     return utf8_to_jstring(env, json);
 }

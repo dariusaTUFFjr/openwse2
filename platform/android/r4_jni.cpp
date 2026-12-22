@@ -1315,9 +1315,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
 
     // Sync the launcher's chosen game language (`filesDir/config/performance.json`) into the
     // writable install overlay (`install/language.txt`), which WSE2 1.1.5.8 reads at startup.
-    // Only write when a non-default language is selected or an overlay already exists, so an
-    // existing `language.txt` in the PC install folder (e.g. `cns` or `ru`) is never overwritten
-    // by default `en`.
+    // Only written when the launcher's choice changed since the last start, so a language picked in
+    // the game's own options, or a `language.txt` from the PC install, is not overwritten.
     {
         wse::platform::HostVfs config_vfs(files_root.empty() ? user_root : files_root);
         wse::platform::PerformanceSettings perf{};
@@ -1327,16 +1326,27 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             if (config_vfs.is_file(wse::platform::performance_settings_vfs_path())) {
                 report("language: failed to read config/performance.json (" + perf_err + ")\n");
             }
-        } else if (!perf.language.empty() &&
-                   (perf.language != "en" || user.is_file("install/language.txt"))) {
-            (void)wse::platform::make_parent_dirs(user, "install/language.txt");
-            const std::span<const std::uint8_t> lang_bytes(
-                reinterpret_cast<const std::uint8_t*>(perf.language.data()),
-                perf.language.size());
-            if (user.write_file("install/language.txt", lang_bytes)) {
-                report("language: synced '" + perf.language + "' to install/language.txt\n");
-            } else {
-                report("language: failed to write install/language.txt\n");
+        } else {
+            constexpr std::string_view kSyncedPath = "config/game_language_synced.txt";
+            std::string last_synced;
+            (void)config_vfs.read_text(kSyncedPath, last_synced);
+            bool synced = true;
+            if (wse::platform::perf_detail::should_write_game_language(
+                    perf.language, last_synced, user.is_file("install/language.txt"))) {
+                (void)wse::platform::make_parent_dirs(user, "install/language.txt");
+                const std::span<const std::uint8_t> lang_bytes(
+                    reinterpret_cast<const std::uint8_t*>(perf.language.data()),
+                    perf.language.size());
+                if (user.write_file("install/language.txt", lang_bytes)) {
+                    report("language: synced '" + perf.language + "' to install/language.txt\n");
+                } else {
+                    synced = false;
+                    report("language: failed to write install/language.txt\n");
+                }
+            }
+            if (synced && last_synced != perf.language) {
+                (void)wse::platform::make_parent_dirs(config_vfs, kSyncedPath);
+                (void)config_vfs.write_text(kSyncedPath, perf.language);
             }
         }
         // Set the Win32 ANSI code page (CP_ACP / GetACP) from the effective language.txt so

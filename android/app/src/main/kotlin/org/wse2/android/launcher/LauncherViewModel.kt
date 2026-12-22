@@ -63,6 +63,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val selectedModuleIndex: Int,
         val installStates: Map<String, ModuleInstallStatus>,
         val languages: List<String>,
+        val partialLanguages: Set<String>,
         val indexStatsText: String
     )
 
@@ -377,6 +378,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 displayName = snapshot.folderDisplayName
             )
             _scannedLanguages.value = snapshot.languages
+            _settingsState.value = _settingsState.value.copy(partialLanguages = snapshot.partialLanguages)
             val emptyMsg = if (snapshot.treeUri == null) {
                 AppLanguage.getString(app, R.string.modules_empty_default)
             } else {
@@ -1735,6 +1737,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 selectedModuleIndex = prevModules.selectedIndex,
                 installStates = HashMap(prevModules.installStatuses),
                 languages = _scannedLanguages.value,
+                partialLanguages = _settingsState.value.partialLanguages,
                 indexStatsText = _scanState.value.indexStatsText
             )
         }
@@ -1801,7 +1804,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val jb = JSONObject(b.trim())
         jb.optBoolean("ok", false) &&
             (ja.optJSONArray("modules")?.toString() != jb.optJSONArray("modules")?.toString() ||
-                ja.optJSONArray("languages")?.toString() != jb.optJSONArray("languages")?.toString())
+                ja.optJSONArray("languages")?.toString() != jb.optJSONArray("languages")?.toString() ||
+                ja.optJSONArray("partial_languages")?.toString() != jb.optJSONArray("partial_languages")?.toString())
     } catch (_: Exception) {
         false
     }
@@ -1863,6 +1867,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
         _scannedLanguages.value = if (parsedLanguages.isNotEmpty()) parsedLanguages else listOf("en")
+        val partialArr = obj.optJSONArray("partial_languages")
+        _settingsState.value = _settingsState.value.copy(
+            partialLanguages = (0 until (partialArr?.length() ?: 0)).map { partialArr!!.optString(it, "") }.toSet()
+        )
         refreshLanguageOptions()
 
         val parsedModules = ArrayList<ModuleChoice>()
@@ -1934,6 +1942,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             indexStatsText = "SafVfs index: error"
         )
         _scannedLanguages.value = listOf("en")
+        _settingsState.value = _settingsState.value.copy(partialLanguages = emptySet())
         refreshLanguageOptions()
         _modulesState.value = ModulesUiState(
             modules = emptyList(),

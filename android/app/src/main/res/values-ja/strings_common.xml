@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">システムのデフォルト</string>
     <string name="settings_app_language_title">アプリの言語</string>
-    <string name="settings_app_language_supporting">ランチャーとゲーム内メニューで使用する言語</string>
+    <string name="settings_app_language_supporting">このアプリの画面とボタンのみ。ゲーム内のテキストは下の「ゲーム言語」で設定します</string>
 
     <string name="common_ok">OK</string>
     <string name="common_cancel">キャンセル</string>

@@ -284,6 +284,8 @@ data class SettingsUiState(
     val performance: PerformanceUiState? = null,
     val isLoaded: Boolean = false,
     val languageOptions: List<String> = listOf("en"),
+    // Languages whose folder has no game translation (only WSE2's own wse2.csv).
+    val partialLanguages: Set<String> = emptySet(),
     val frameRateValues: List<Int> = LauncherDefaults.ALL_FRAME_RATE_VALUES,
     val frameRateLabels: List<String> = LauncherDefaults.ALL_FRAME_RATE_VALUES.map {
         LauncherDefaults.frameRateLabel(it)

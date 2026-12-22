@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">Язык системы</string>
     <string name="settings_app_language_title">Язык приложения</string>
-    <string name="settings_app_language_supporting">Язык лаунчера и внутриигровых меню</string>
+    <string name="settings_app_language_supporting">Только экраны и кнопки этого приложения. Язык текста самой игры задаётся ниже, в «Язык игры»</string>
 
     <string name="common_ok">ОК</string>
     <string name="common_cancel">Отмена</string>

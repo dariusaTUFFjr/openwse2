@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">跟随系统</string>
     <string name="settings_app_language_title">应用语言</string>
-    <string name="settings_app_language_supporting">启动器和游戏内菜单使用的语言</string>
+    <string name="settings_app_language_supporting">仅用于本应用的界面和按钮。游戏文本请使用下方的“游戏语言”</string>
 
     <string name="common_ok">确定</string>
     <string name="common_cancel">取消</string>

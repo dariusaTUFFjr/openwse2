@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">لغة النظام</string>
     <string name="settings_app_language_title">لغة التطبيق</string>
-    <string name="settings_app_language_supporting">اللغة المستخدمة للمشغل وقوائم اللعبة</string>
+    <string name="settings_app_language_supporting">شاشات هذا التطبيق وأزراره فقط. نصوص اللعبة نفسها تتبع إعداد Game language أدناه</string>
 
     <string name="common_ok">موافق</string>
     <string name="common_cancel">إلغاء</string>

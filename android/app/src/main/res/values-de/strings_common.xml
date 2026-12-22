@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language_system">Systemstandard</string>
     <string name="settings_app_language_title">App-Sprache</string>
-    <string name="settings_app_language_supporting">Sprache für den Launcher und die In-Game-Menüs</string>
+    <string name="settings_app_language_supporting">Nur Bildschirme und Tasten dieser App. Für die Spieltexte gilt unten „Spielsprache“</string>
 
     <string name="common_ok">OK</string>
     <string name="common_cancel">Abbrechen</string>
