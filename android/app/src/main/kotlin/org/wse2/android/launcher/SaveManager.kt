@@ -358,6 +358,14 @@ object SaveManager {
         return seen.values.sortedByDescending { it.lastModifiedMs }
     }
 
+    /** Where an imported save goes: an unused slot, else one whose save was deleted, else sg00. */
+    internal fun importSlot(saves: List<SaveSlotEntry>): String {
+        val slots = (0..8).map { "sg0$it.sav" }
+        val listed = saves.map { it.fileName.lowercase() }.toSet()
+        val live = saves.filterNot { it.deleted }.map { it.fileName.lowercase() }.toSet()
+        return slots.firstOrNull { it !in listed } ?: slots.firstOrNull { it !in live } ?: slots.first()
+    }
+
     /**
      * Deletes a save the way the game's own saves are replaced: the current file becomes `.bak1`
      * (older backups move down, the oldest drops off), so a mistaken delete can be restored.

@@ -26,6 +26,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -63,6 +64,7 @@ import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
 import org.wse2.android.launcher.ModuleProfileStore
 import org.wse2.android.launcher.R4Native
+import org.wse2.android.launcher.RunDiagnostics
 import org.wse2.android.launcher.detectConnectedInputDevices
 import org.wse2.android.launcher.theme.Wse2Theme
 import java.io.File
@@ -147,6 +149,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             sampleBatteryTelemetry()
             telemetryHandler.postDelayed(this, 30_000L)
         }
+    }
+
+    // The phone slowing itself down for heat: noted in the report when it changes.
+    private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
+        noteInReport("heat: ${RunDiagnostics.thermalName(status)}")
+    }
+
+    private fun noteInReport(line: String) {
+        if (started.get() && R4Native.loadError == null) R4Native.nativeAppendReportLine(line)
     }
 
     // 20 Hz custom external PNG icon position refresh (active ONLY when custom icons exist).
@@ -485,6 +496,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         releaseMousePointerCapture(releaseButtons = true)
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
+        noteInReport("app: left the screen")
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeSetPaused(true)
         }
@@ -493,6 +505,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        noteInReport("app: back on the screen")
         applyImmersiveFullscreen()
         registerGyroIfEnabled()
         if (customIconsView != null) {
@@ -620,6 +633,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        noteInReport("memory warning from Android: level $level")
         if (level >= TRIM_MEMORY_RUNNING_MODERATE && R4Native.loadError == null) {
             R4Native.nativeTrimMemory()
         }
@@ -719,6 +733,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onDestroy() {
         super.onDestroy()
         telemetryHandler.removeCallbacksAndMessages(null)
+        (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.removeThermalStatusListener(thermalListener)
         inputManager?.unregisterInputDeviceListener(this)
         unregisterGyro()
         if (R4Native.loadError == null) {
@@ -1824,6 +1839,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             telemetryHandler.postDelayed(customIconsRefresher, 100L)
         }
         telemetryHandler.postDelayed(batterySampler, 5_000L)
+        // Kept by the engine until it opens the report.
+        R4Native.nativeAppendReportLine(RunDiagnostics.header(this, module))
+        (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.addThermalStatusListener(mainExecutor, thermalListener)
 
         val hudListener = object : R4Native.HudListener {
             override fun onHudUpdate(text: String) {

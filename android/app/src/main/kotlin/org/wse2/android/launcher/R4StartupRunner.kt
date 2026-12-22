@@ -278,6 +278,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         onProgress: (String) -> Unit,
         onDone: (PreparedZipImportResult) -> Unit
     ) {
+        if (!state.running) stopRequested = false  // a game test stopped earlier must not cancel this import
         Thread({
             r4Dir.mkdirs()
             val soDir = File(r4Dir, "so").apply { mkdirs() }
@@ -816,6 +817,7 @@ class R4StartupRunner private constructor(private val app: Application) {
 
     // The headline (the given error, or a plain-language diagnostic from the report) and the report.
     private fun reportText(error: String?): String {
+        RunDiagnostics.appendExitReason(app, File(r4Dir, "report.txt"))
         val text = try {
             File(r4Dir, "report.txt").readText()
         } catch (_: Throwable) {

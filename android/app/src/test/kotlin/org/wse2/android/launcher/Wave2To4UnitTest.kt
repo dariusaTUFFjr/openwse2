@@ -244,6 +244,31 @@ class Wave2To4UnitTest {
     }
 
     @Test
+    fun moduleProfileDir_keepsNonLatinModuleNamesApart() {
+        val filesDir = tmp.newFolder("nonlatin_profiles")
+        // Both were "__" up to v0.1.18; what was saved there stays with each of them.
+        val shared = File(UserStorage.profilesRoot(filesDir), "__")
+        shared.mkdirs()
+        File(shared, "touch_layout.json").writeText("old")
+        assertEquals("old", ModuleProfileStore.loadTouchLayoutJson(filesDir, "\u5979\u57CE"))
+        assertEquals("old", ModuleProfileStore.loadTouchLayoutJson(filesDir, "\u4E09\u56FD"))
+        assertTrue(ModuleProfileStore.saveTouchLayoutJson(filesDir, "\u5979\u57CE", "new"))
+        assertEquals("new", ModuleProfileStore.loadTouchLayoutJson(filesDir, "\u5979\u57CE"))
+        assertEquals("old", ModuleProfileStore.loadTouchLayoutJson(filesDir, "\u4E09\u56FD"))
+        assertEquals("Prophesy_of_Pendor", UserStorage.moduleProfileDir(filesDir, "Prophesy of Pendor").name)
+    }
+
+    @Test
+    fun importSlot_neverReplacesASaveWhileAnotherSlotIsFree() {
+        fun slot(i: Int, deleted: Boolean = false) = SaveSlotEntry(
+            "Native", File("sg0$i.sav"), "sg0$i.sav", 1L, 1L, SaveHeaderInfo(valid = true), emptyList(), deleted
+        )
+        assertEquals("sg01.sav", SaveManager.importSlot(listOf(slot(0), slot(2, deleted = true))))
+        assertEquals("sg05.sav", SaveManager.importSlot((0..8).map { slot(it, deleted = it == 5) }))
+        assertEquals("sg00.sav", SaveManager.importSlot((0..8).map { slot(it) }))
+    }
+
+    @Test
     fun userStorage_pgoAndCrashReportPathsStayInsideUserDir() {
         val filesDir = tmp.newFolder("diag_files")
         val pgo = UserStorage.pgoProfileFile(filesDir)

@@ -556,6 +556,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         // The game's log (and a recorded speed profile) go to the Warband folder from here: a game
         // quit from its own menu ends its process before the game screen can copy anything.
         Thread({
+            RunDiagnostics.appendExitReason(app, reportFile)
             val notes = StringBuilder()
             if (tree != null) {
                 notes.append("game log: ").append(GameLog.copyToFolder(app, tree)).append('\n')
@@ -609,27 +610,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         prefs().edit().putBoolean(KEY_RECORD_PGO_PROFILE, enabled).apply()
     }
 
+    // Reads the speed profile and the crash report off the main thread (this runs at every start).
     fun refreshDiagnostics() {
-        val app = getApplication<Application>()
-        val pgoFile = UserStorage.pgoProfileFile(app.filesDir)
-        _hasPgoProfile.value = pgoFile.isFile
-        _pgoProfileSummary.value = if (pgoFile.isFile) {
-            val lines = runCatching { pgoFile.readLines() }.getOrDefault(emptyList())
-            val fns = lines.count { it.isNotBlank() && !it.startsWith("#") }
-            AppLanguage.getString(app, R.string.vm_pgo_summary_active, fns, pgoFile.length() / 1024)
-        } else {
-            AppLanguage.getString(app, R.string.common_none)
+        settingsExecutor.execute {
+            val pgoFile = UserStorage.pgoProfileFile(app.filesDir)
+            _hasPgoProfile.value = pgoFile.isFile
+            _pgoProfileSummary.value = if (pgoFile.isFile) {
+                val fns = runCatching {
+                    pgoFile.useLines { lines -> lines.count { it.isNotBlank() && !it.startsWith("#") } }
+                }.getOrDefault(0)
+                AppLanguage.getString(app, R.string.vm_pgo_summary_active, fns, pgoFile.length() / 1024)
+            } else {
+                AppLanguage.getString(app, R.string.common_none)
+            }
+            val crashFile = UserStorage.crashReportFile(app.filesDir)
+            val crashText = if (crashFile.isFile) {
+                runCatching { crashFile.readText().take(8192) }.getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            _crashReportText.value = crashText
+            val crashStamp = if (crashFile.isFile) crashFile.lastModified() else 0L
+            _safeModeOffer.value = crashStamp != 0L && !_strictTso.value &&
+                crashText?.contains("host signal") == true &&
+                prefs().getLong(KEY_SAFE_MODE_OFFERED_FOR, 0L) != crashStamp
         }
-        val crashFile = UserStorage.crashReportFile(app.filesDir)
-        _crashReportText.value = if (crashFile.isFile) {
-            runCatching { crashFile.readText().take(8192) }.getOrNull()?.takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val crashStamp = if (crashFile.isFile) crashFile.lastModified() else 0L
-        _safeModeOffer.value = crashStamp != 0L && !_strictTso.value &&
-            _crashReportText.value?.contains("host signal") == true &&
-            prefs().getLong(KEY_SAFE_MODE_OFFERED_FOR, 0L) != crashStamp
     }
 
     fun acceptSafeMode() {
@@ -750,8 +755,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun onImportSavePicked(uri: Uri) {
         val mod = _saveManagerState.value.moduleName.ifBlank { "Native" }
         executor.execute {
-            val existing = SaveManager.listSaves(app.filesDir, mod).map { it.fileName.lowercase() }.toSet()
-            val slotName = (0..8).map { "sg0$it.sav" }.firstOrNull { it !in existing } ?: "sg00.sav"
+            val slotName = SaveManager.importSlot(SaveManager.listSaves(app.filesDir, mod))
             val (_, msg) = SaveManager.importSaveFromUri(app, uri, app.filesDir, mod, slotName)
             r4Runner.refreshAllStorageSizes()
             refreshSaveManager(statusMessage = msg)
@@ -966,6 +970,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     // Phase 5 R5a/R8: launch the translated game on screen with Vulkan using the selected GPU driver.
     fun launchRecompVulkan(fromAdvanced: Boolean = true) {
         if (_r4State.value.running || _r0State.value.running || _preparedZipStatus.value != null) return
+        if (_scanState.value.inProgress) return  // the module to start is not known yet
         val treeUri = _installFolder.value.treeUri
         if (treeUri == null) {
             _events.trySend(
@@ -1001,8 +1006,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _gameLaunch.value = GameLaunchState.STARTING
         showReportOnCleanExit = fromAdvanced
         // P14.6: check for an unconfirmed PC-prepared zip before launching so the player confirms
-        // and verifies its SHA-256 manifest explicitly.
-        executor.execute {
+        // and verifies its SHA-256 manifest explicitly. On its own thread:
+        // on `executor`, Play waited for the folder scan, every module's check and its art.
+        Thread({
             val pending = r4Runner.findPendingPreparedZip(treeUri)
             mainHandler.post {
                 if (isCleared.get()) return@post
@@ -1013,7 +1019,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     launchRecompVulkanInternal(treeUri)
                 }
             }
-        }
+        }, "wse-zip-check").start()
     }
 
     private fun launchRecompVulkanInternal(treeUri: Uri) {
@@ -1039,7 +1045,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         // Serialize module rgl_config.ini activation on settingsExecutor so any in-flight
         // Settings save finishes before we copy the module's config to WSE2's active slot.
         settingsExecutor.execute {
-            RglConfigStore.activateModuleConfig(app.filesDir, moduleName)
+            RglConfigStore.activateModuleConfig(app.filesDir, moduleName, defaultTaskThreads())
             mainHandler.post {
                 if (isCleared.get()) return@post
                 val accepted = r4Runner.prepareForLiveVulkan(treeUri) { copyDir, workDir, jobs ->
@@ -1593,6 +1599,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun defaultTaskThreads(): Int? = try {
+        if (R4Native.loadError == null) R4Native.defaultTaskThreads() else null
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun restoreRglConfig(moduleName: String = activeModuleFolderName()) {
         val filesDir = app.filesDir
         val path = RglConfigStore.moduleConfigFile(filesDir, moduleName).absolutePath
@@ -1794,6 +1806,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (!scanListsDiffer(savedJson, fresh)) return@execute
             mainHandler.post {
                 if (isCleared.get() || gen != scanGeneration.get() || _scanState.value.inProgress) return@post
+                if (_gameLaunch.value != GameLaunchState.IDLE) return@post  // the game uses the same config file
                 completeScan(gen, uri, displayName, fresh)
             }
         }

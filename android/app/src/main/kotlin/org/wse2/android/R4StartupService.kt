@@ -12,6 +12,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
 import org.wse2.android.launcher.R4Native
+import org.wse2.android.launcher.RunDiagnostics
 
 // Runs the Phase 5 R4 startup run (docs/RECOMP_PLAN.md "R4 design", "Phone run") in its own
 // process (`android:process=":recomp"` in the manifest). The run maps the translated game at
@@ -69,6 +70,9 @@ class R4StartupService : Service() {
             null
         }
         return try {
+            R4Native.nativeAppendReportLine(
+                RunDiagnostics.header(applicationContext, args.getString(KEY_MODULE, "Native"))
+            )
             R4Native.nativeRun(
                 bridge,
                 copyDir,

@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -52,6 +53,7 @@
 #include "smaps_summary.h"
 #include "driver_loader.h"
 #include "perf_hint.h"
+#include "report_file.h"
 #include "saf_jni_util.h"
 #include "wse/recomp/cpu_topology.h"
 #include "wse/recomp/wait_stats.h"
@@ -436,8 +438,10 @@ private:
     jmethodID mid_ui_action_ = nullptr;
 };
 
-std::mutex g_report_m;
-std::FILE* g_report = nullptr;
+wse::platform::ReportFile g_report;
+// For the report's time line: the screen the player is on and the soldiers in the scene.
+std::atomic<int> g_log_scene{-1};
+std::atomic<std::int32_t> g_log_agents{0};
 std::string g_progress_path;
 std::atomic<std::uint64_t> g_va_game_screen{0U};
 std::atomic<std::uint64_t> g_va_cheat_mode{0U};
@@ -524,6 +528,7 @@ void poll_guest_scene_and_cheats() noexcept {
     set_pgo_sampling(scene == wse::recomp::shim::TouchScene::battle ||
                      scene == wse::recomp::shim::TouchScene::campaign_map);
     hub.set_inferred_scene(scene);
+    g_log_scene.store(static_cast<int>(scene), std::memory_order_relaxed);
 
     if (scene == wse::recomp::shim::TouchScene::battle) {
         using Ctx = wse::recomp::shim::BattleContextFlags;
@@ -575,6 +580,7 @@ void poll_guest_scene_and_cheats() noexcept {
                 std::uint64_t chunks_end = 0U;
                 std::int32_t player_no = -1;
                 std::memcpy(&agent_size, hdr + 0x0cU, sizeof(agent_size));
+                g_log_agents.store(agent_size, std::memory_order_relaxed);
                 std::memcpy(&chunks_ptr, hdr + 0x28U, sizeof(chunks_ptr));
                 std::memcpy(&chunks_end, hdr + 0x30U, sizeof(chunks_end));
                 std::memcpy(&player_no, hdr + 0xc0U, sizeof(player_no));
@@ -648,11 +654,7 @@ void poll_guest_scene_and_cheats() noexcept {
 }
 
 void report(const std::string& text) {
-    const std::lock_guard<std::mutex> lock(g_report_m);
-    if (g_report != nullptr) {
-        std::fputs(text.c_str(), g_report);
-        std::fflush(g_report);
-    }
+    g_report.write(text);
     __android_log_write(ANDROID_LOG_INFO, kTag, text.c_str());
 }
 
@@ -1102,9 +1104,51 @@ void log_memory_line() {
                " read_ms=" + std::to_string(pread_ms) + " read_max_ms=" + std::to_string(pread_max_ms) +
                " first_play_decodes=" + std::to_string(pdec) + " decode_ms=" + std::to_string(pdec_ms) +
                " decode_max_ms=" + std::to_string(pdec_max_ms) + " (last 30 s)\n");
+        // How loud the mix was and what was playing: distortion with no underrun shows here.
+        const auto mix = wse::recomp::shim::FmodSteam::take_mix_stats();
+        char mix_line[320];
+        const double pct = mix.frames == 0U ? 0.0 : 50.0 / static_cast<double>(mix.frames);  // two samples a frame
+        std::snprintf(mix_line, sizeof(mix_line),
+                      "sound mix: peak=%.2f squashed=%.2f%% over_full=%.2f%% bad_samples=%llu playing_max=%u "
+                      "audible_max=%u cut_off=%llu refused=%llu (last 30 s)",
+                      static_cast<double>(mix.peak), static_cast<double>(mix.squashed) * pct,
+                      static_cast<double>(mix.over) * pct, static_cast<unsigned long long>(mix.bad), mix.max_playing,
+                      mix.max_audible, static_cast<unsigned long long>(mix.replaced),
+                      static_cast<unsigned long long>(mix.refused));
+        std::string mix_text = mix_line;
+        if (!mix.loudest.empty()) {
+            const auto ago = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - mix.loudest_at);
+            mix_text += " | loudest " + std::to_string(ago.count()) + " s ago: " + mix.loudest;
+        }
+        report(mix_text + "\n");
     }
     log_threads_line();
     log_d3d_top_line();
+}
+
+// The clock time and what was on screen, to match the lines around it with a player's recording.
+void log_time_line() {
+    static constexpr const char* kScenes[] = {"menu",  "battle or scene", "orders", "map",
+                                              "party", "trade",           "dialog", "other screen"};
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    (void)localtime_r(&now, &local);
+    char line[96];
+    std::strftime(line, sizeof(line), "time: %H:%M:%S", &local);
+    std::string text = line;
+    const int scene = g_log_scene.load(std::memory_order_relaxed);
+    if (scene >= 0 && scene < static_cast<int>(std::size(kScenes))) text += std::string(" screen=") + kScenes[scene];
+    if (scene == static_cast<int>(wse::recomp::shim::TouchScene::battle)) {
+        text += " agents=" + std::to_string(g_log_agents.load(std::memory_order_relaxed));
+    }
+    long available_kib = 0;
+    if (std::FILE* f = std::fopen("/proc/meminfo", "r")) {
+        char row[128];
+        while (std::fgets(row, sizeof(row), f) != nullptr && std::sscanf(row, "MemAvailable: %ld", &available_kib) != 1) {
+        }
+        std::fclose(f);
+    }
+    report(text + " phone_memory_free=" + std::to_string(available_kib / 1024) + " MiB\n");
 }
 
 std::atomic<bool> g_memory_logger_started{false};
@@ -1113,7 +1157,9 @@ void start_memory_logger() {
     std::thread([] {
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(5));
+            log_time_line();
             log_memory_line();
+            g_report.trim();
         }
     }).detach();
 }
@@ -1515,10 +1561,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     const fs::path work = fs::path(jstring_to_utf8(env, jwork_dir)) / "r4";
     std::error_code ec;
     fs::create_directories(work, ec);
-    {
-        const std::lock_guard<std::mutex> lock(g_report_m);
-        g_report = std::fopen((work / "report.txt").c_str(), "w");
-    }
+    g_report.open((work / "report.txt").string());
     g_progress_path = (work / "progress.txt").string();
     wse::recomp::shim::D3d9::created_hook() = nullptr;
     g_d3d9_shim.store(nullptr, std::memory_order_release);
@@ -1545,10 +1588,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     const fs::path work = fs::path(jstring_to_utf8(env, jwork_dir)) / "r4";
     std::error_code ec;
     fs::create_directories(work, ec);
-    {
-        const std::lock_guard<std::mutex> lock(g_report_m);
-        g_report = std::fopen((work / "report.txt").c_str(), "w");
-    }
+    g_report.open((work / "report.txt").string());
     start_memory_logger();
     g_progress_path = (work / "progress.txt").string();
     g_reported_driver_summary.store(false);
@@ -2440,6 +2480,10 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     } else {
         report("RESULT stopped-r5a 0 frames\n");
     }
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_defaultTaskThreads(JNIEnv*, jclass) {
+    return static_cast<jint>(wse::recomp::cpu::topology().game_processors) - 1;
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_org_wse2_android_launcher_R4Native_installCacheBytes(

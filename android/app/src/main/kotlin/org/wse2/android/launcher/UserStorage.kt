@@ -1,6 +1,7 @@
 package org.wse2.android.launcher
 
 import java.io.File
+import java.util.UUID
 
 /**
  * Permanent app-private user storage layout (`docs/PLATFORM_PLAN.md` "P14.3").
@@ -22,10 +23,25 @@ object UserStorage {
 
     fun crashReportFile(filesDir: File): File = File(userDir(filesDir), "crash_report.txt")
 
+    // A name with non-Latin letters gets a hash of the name as well: with only "_" for each such
+    // letter, two Chinese or Russian module names of the same length shared one profile. Such a
+    // shared profile (up to v0.1.18) is copied, so every module keeps the settings it showed.
+    @Synchronized
     fun moduleProfileDir(filesDir: File, moduleName: String): File {
-        val safe = moduleName.trim().ifEmpty { "Native" }
-            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
-        return File(profilesRoot(filesDir), safe)
+        val name = moduleName.trim().ifEmpty { "Native" }
+        val root = profilesRoot(filesDir)
+        val shared = File(root, name.replace(Regex("""[^A-Za-z0-9._-]"""), "_"))
+        if (name.all { it.code < 128 }) return shared
+        val dir = File(root, "${shared.name}_${UUID.nameUUIDFromBytes(name.toByteArray())}")
+        if (!dir.exists() && shared.isDirectory) {
+            val tmp = File(root, "${dir.name}.tmp")
+            try {
+                if (!shared.copyRecursively(tmp, overwrite = true) || !tmp.renameTo(dir)) return shared
+            } catch (_: Throwable) {
+                return shared  // not enough space, say: keep using the old one and try again later
+            }
+        }
+        return dir
     }
 
     /**

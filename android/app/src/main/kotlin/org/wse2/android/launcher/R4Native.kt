@@ -84,6 +84,11 @@ object R4Native {
     @JvmStatic
     external fun nativeFinishReport()
 
+    // The `[Threads] iNumTaskThreads` WSE2 picks on its first run on this phone: the processors the
+    // game is told it has (`wse/recomp/cpu_topology.h`), less one.
+    @JvmStatic
+    external fun defaultTaskThreads(): Int
+
     // Size in bytes of the copied game files under `<workDir>/r4/install-cache`.
     @JvmStatic
     external fun installCacheBytes(workDir: String): Long

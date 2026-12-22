@@ -254,6 +254,25 @@ class RglConfigTest {
     }
 
     @Test
+    fun activationLowersTooManyTaskThreadsOnly() {
+        val dir = tempFilesDir()
+        val file = RglConfigStore.moduleConfigFile(dir, "Native")
+        file.parentFile!!.mkdirs()
+        fun activated(threads: String, max: Int?): String {
+            file.writeText("[Graphics]\r\niRenderBackend=1\r\n[Threads]\r\niNumTaskThreads=$threads\r\niOther=12\r\n")
+            RglConfigStore.configFile(dir).delete()
+            assertTrue(RglConfigStore.activateModuleConfig(dir, "Native", max))
+            return RglConfigStore.configFile(dir).readText()
+        }
+        fun expected(threads: String) =
+            "[Graphics]\r\niRenderBackend=0\r\n[Threads]\r\niNumTaskThreads=$threads\r\niOther=12\r\n"
+        assertEquals(expected("3"), activated("12", 3))
+        assertEquals(expected("2"), activated("2", 3))
+        assertEquals(expected("12"), activated("12", null))
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun supportsWse2_1158KeysDefaultsAndClamping() {
         val defaults = RglConfigState()
         assertEquals(RglConfigOptions.RENDER_BACKEND_VULKAN, defaults.renderBackend)
@@ -414,5 +433,21 @@ class RglConfigTest {
             "bFrameRateIndependentCamera=false"
         ).joinToString("\r\n", postfix = "\r\n")
         assertEquals(camExpected, RglConfigCodec.serialize(parsed.copy(frameRateIndependentCamera = false)))
+    }
+
+    @Test
+    fun reportSettingsLineListsOnlyKnownSettings() {
+        val line = RunDiagnostics.settingsLine(RglIni.parse(wse2Ini + "[Threads]\r\niNumTaskThreads=5\r\n"))
+        assertTrue(line.contains("Battle.fBattleSize=0.250000"))
+        assertTrue(line.contains("Sound.fMusicVolume=0.400000"))
+        assertTrue(line.contains("Threads.iNumTaskThreads=5"))
+        assertFalse(line.contains("sCoreResources"))
+        assertFalse(line.contains("\r"))
+    }
+
+    @Test
+    fun reportStartTimeIsReadBack() {
+        assertEquals(1700000000123L, RunDiagnostics.startedMs("app version: 1\nrun: now, module Native, started_ms=1700000000123\nx\n"))
+        assertNull(RunDiagnostics.startedMs("app version: 1\n"))
     }
 }

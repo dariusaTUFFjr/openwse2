@@ -593,8 +593,9 @@ internal object RglConfigStore {
      * Prepares WSE2's active `rgl_config.ini` to match [moduleName] before launch or after module switch.
      * If the module has its own config, copies it into WSE2's active path; otherwise removes any
      * other module's stale active file so WSE2 initializes fresh defaults for [moduleName].
+     * [maxTaskThreads], when known, caps `[Threads] iNumTaskThreads` ([fitToPhone]).
      */
-    fun activateModuleConfig(filesDir: File, moduleName: String): Boolean {
+    fun activateModuleConfig(filesDir: File, moduleName: String, maxTaskThreads: Int? = null): Boolean {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
         // The game writes in-game Options changes to the active file. If the launcher never saw the
         // game return (both processes were killed), they were not copied back yet: do it now.
@@ -607,7 +608,7 @@ internal object RglConfigStore {
             activeFile.exists() && !anyModuleConfigExists(filesDir) -> copyAtomic(activeFile, modFile)
             else -> !activeFile.exists() || activeFile.delete()
         }
-        if (ok && activeFile.isFile && !enforceRenderBackendZero(activeFile)) return false
+        if (ok && activeFile.isFile && !fitToPhone(activeFile, maxTaskThreads)) return false
         if (ok) setActiveOwner(filesDir, moduleName)
         return ok
     }
@@ -616,15 +617,24 @@ internal object RglConfigStore {
     // (e.g. a Windows copy with 1/2/3), leaving every other byte and line ending untouched.
     // When there is no file or no `iRenderBackend` key, leave it alone: WSE2 falls back to the
     // built-in d3d9.dll when the DXVK dll does not load.
-    private fun enforceRenderBackendZero(file: File): Boolean {
+    // `[Threads] iNumTaskThreads` above [maxTaskThreads] is lowered to it: WSE2 picks the number on
+    // its first run only and never limits it, so a file from a PC (12, say) would keep more workers
+    // than WSE2 itself picks here, and the main thread waits for the slowest one every frame.
+    private fun fitToPhone(file: File, maxTaskThreads: Int?): Boolean {
         return try {
             if (!file.isFile) return true
             val text = file.readText(Charsets.UTF_8)
-            val ini = RglIni.parse(text)
-            val raw = ini.get("Graphics", "iRenderBackend") ?: return true
+            val before = RglIni.parse(text)
+            var ini = before
             val zero = RglConfigOptions.RENDER_BACKEND_VULKAN.toString()
-            if (raw.trim() == zero) return true
-            val updated = ini.with("Graphics", "iRenderBackend", zero).serialize()
+            val backend = ini.get("Graphics", "iRenderBackend")
+            if (backend != null && backend.trim() != zero) ini = ini.with("Graphics", "iRenderBackend", zero)
+            val threads = ini.get("Threads", "iNumTaskThreads")?.trim()?.toIntOrNull()
+            if (threads != null && maxTaskThreads != null && threads > maxTaskThreads) {
+                ini = ini.with("Threads", "iNumTaskThreads", maxTaskThreads.toString())
+            }
+            if (ini == before) return true
+            val updated = ini.serialize()
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(updated, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
