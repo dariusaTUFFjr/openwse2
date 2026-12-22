@@ -162,6 +162,15 @@ inline BuildRef build_ref(int build) {
 }
 inline constexpr int kBuilds = 2;
 
+// sizeof(mbAgent) in the build whose `g_mission` is at `mission_va`; 0 for a build not known here.
+inline std::uint64_t agent_size_for_mission_va(std::uint64_t mission_va) {
+    for (int b = 0; b < kBuilds; ++b) {
+        const Layout l = build_ref(b).layout;
+        if (l.mission == mission_va) return l.agent_size;
+    }
+    return 0;
+}
+
 namespace detail {
 
 template <typename T>

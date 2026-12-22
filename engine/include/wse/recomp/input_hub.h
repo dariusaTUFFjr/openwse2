@@ -2468,11 +2468,12 @@ private:
         }
         if (scene_ == TouchScene::battle) {
             // Interact / Mount / Dismount: hidden unless the input is actually available in Warband.
+            // Shown while riding is unknown, so a failed read never leaves the player stuck on a horse.
             if (b.id == "use") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kInteract, true) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kMount, false) ||
                        battle_ctx_.test_or_default(BattleContextFlags::kDismount, false) ||
-                       battle_ctx_.test_or_default(BattleContextFlags::kRiding, false);
+                       battle_ctx_.test_or_default(BattleContextFlags::kRiding, true);
             }
             // Kick & Crouch are unavailable while mounted on horseback.
             if (b.id == "kick") {

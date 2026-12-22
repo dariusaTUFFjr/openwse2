@@ -67,6 +67,7 @@
 #include "wse/recomp/pdb_reader.h"
 #include "wse/recomp/pe_image.h"
 #include "wse/recomp/screen.h"
+#include "wse/recomp/script_fast_path.h"
 #include "wse/recomp/shim_d3d9.h"
 #include "wse/recomp/shim_fmod_steam.h"
 #include "wse/recomp/shim_files.h"
@@ -443,6 +444,8 @@ std::atomic<std::uint64_t> g_va_cheat_mode{0U};
 std::atomic<std::uint64_t> g_va_mission{0U};
 // `mbTacticalWindow`'s use state (type, number, in range), found in the game's code at startup.
 std::atomic<std::uint32_t> g_use_state_off{0x3f0U};
+// sizeof(mbAgent) in the running build (it differs between WSE2 builds); 0 = unknown, agents not read.
+std::atomic<std::uint64_t> g_agent_size{0U};
 std::atomic<bool> g_crouch_mod_supported{false};
 
 // Battle and world map PGO recording (2026-11-29, map added 2026-12-12). `run_startup` arms a 1 kHz
@@ -552,7 +555,7 @@ void poll_guest_scene_and_cheats() noexcept {
             }
         }
 
-        // `g_mission` (`mbMission*`): +0x0c m_agents.m_size, +0x28 m_agents.m_chunks (begin/end, 16/chunk, stride 0x9620),
+        // `g_mission` (`mbMission*`): +0x0c m_agents.m_size, +0x28 m_agents.m_chunks (begin/end, 16/chunk, stride g_agent_size),
         // +0xc0 m_playerAgentNo, +0xa001 m_isMultiplayer.
         const std::uint64_t mission_va = g_va_mission.load(std::memory_order_acquire);
         if (mission_va >= 0x10000000ULL) {
@@ -578,10 +581,11 @@ void poll_guest_scene_and_cheats() noexcept {
 
                 const std::uint64_t chunks_ptr_u = chunks_ptr & 0x00FFFFFFFFFFFFFFULL;
                 const std::uint64_t chunks_end_u = chunks_end & 0x00FFFFFFFFFFFFFFULL;
-                // Guest address of agent `no` (16 per chunk, stride 0x9620), or 0. Only the chunk-table
+                // Guest address of agent `no` (16 per chunk, stride g_agent_size), or 0. Only the chunk-table
                 // entry is read here; callers read agent fields through read_guest.
+                const std::uint64_t agent_size_bytes = g_agent_size.load(std::memory_order_relaxed);
                 auto agent_addr = [&](std::int32_t no) noexcept -> std::uint64_t {
-                    if (no < 0 || no >= agent_size || agent_size > 16384 || !looks_like_guest_ptr(chunks_ptr) ||
+                    if (agent_size_bytes == 0U || no < 0 || no >= agent_size || agent_size > 16384 || !looks_like_guest_ptr(chunks_ptr) ||
                         chunks_end_u <= chunks_ptr_u) {
                         return 0U;
                     }
@@ -593,7 +597,7 @@ void poll_guest_scene_and_cheats() noexcept {
                     if (!read_guest(chunks_ptr + cidx * 8U, &chunk, sizeof(chunk)) || !looks_like_guest_ptr(chunk)) {
                         return 0U;
                     }
-                    return chunk + static_cast<std::uint64_t>(no & 0xf) * 0x9620U;
+                    return chunk + static_cast<std::uint64_t>(no & 0xf) * agent_size_bytes;
                 };
 
                 // Player fields +0x110 (horse no) .. +0xa9b (alt usages end) in one read.
@@ -1340,7 +1344,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         {
             std::vector<std::uint8_t> eff_lang_bytes;
             const bool have_eff = user.read_file("install/language.txt", eff_lang_bytes) ||
-                                  install.read_file("language.txt", eff_lang_bytes);
+                                  install->read_file("language.txt", eff_lang_bytes);
             std::string eff_lang;
             if (have_eff) {
                 eff_lang.assign(eff_lang_bytes.begin(), eff_lang_bytes.end());
@@ -1435,6 +1439,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             }
             if (auto va = wse::recomp::pdb_public_va(publics, "?g_mission@@3PEAVmbMission@@EA",
                                                      pe.sections, pe.image_base)) {
+                g_agent_size.store(wse::recomp::script_fast::agent_size_for_mission_va(*va), std::memory_order_relaxed);
                 g_va_mission.store(*va, std::memory_order_release);
             }
             if (auto va = wse::recomp::pdb_public_va(publics, "?updateUse@mbTacticalWindow@@QEAAXXZ",

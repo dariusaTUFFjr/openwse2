@@ -134,6 +134,9 @@ void test_builds() {
     }
     expect(sf::build_ref(0).layout.agent_size == 0x9620U && sf::build_ref(1).layout.agent_size == 0x9640U,
            "script fast: mbAgent is 0x9620 bytes in 1.1.5.6, 0x9640 in 1.1.5.8");
+    expect(sf::agent_size_for_mission_va(0x140620078ULL) == 0x9620U &&
+               sf::agent_size_for_mission_va(0x1406381A8ULL) == 0x9640U && sf::agent_size_for_mission_va(0x140000000ULL) == 0U,
+           "script fast: g_mission's address gives the build's mbAgent size, 0 when unknown (issue 17)");
 
     for (const char* env : {"WSE_WARBAND_ROOT", "WSE_WARBAND_ROOT_1158"}) {
         const char* root = std::getenv(env);
