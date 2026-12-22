@@ -7443,6 +7443,38 @@ void test_d3d9_backend_and_preshader() {
                                    d3d.buffer_refills() == 1 && d3d.buffer_refill_failures() == 0;
             (void)com(s, svb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
             const bool dropped_ok = vb_after + 64U <= vb_before;
+            // 6. A static write-only vertex buffer keeps no copy: a partial write Lock holds only its
+            //    own bytes until Unlock, the rest stays as it was, and a READONLY Lock reads all back.
+            std::uint64_t wvb = 0;
+            (void)com(s, dev, comi::kIDirect3DDevice9, "CreateVertexBuffer", {4096, 0x8, 0, 0, va(&wvb), 0});
+            const std::uint64_t wo_before = d3d.cpu_memory_bytes().buffers;
+            const int wo_reads = dm.read_calls;
+            auto wo_write = [&](std::uint64_t off, std::uint64_t n, int v) {
+                p = 0;
+                (void)com(s, wvb, comi::kIDirect3DVertexBuffer9, "Lock", {off, n, va(&p), 0});
+                if (p != 0) std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p)), v, n);
+                const bool small = p != 0 && d3d.cpu_memory_bytes().buffers < wo_before + 1024U;
+                (void)com(s, wvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+                return small && d3d.cpu_memory_bytes().buffers == wo_before;
+            };
+            bool range_ok = wo_write(0, 64, 0x31);
+            range_ok = wo_write(4032, 64, 0x32) && range_ok;
+            range_ok = range_ok && dm.read_calls == wo_reads && dm.bufs[wvb][0] == 0x31 && dm.bufs[wvb][63] == 0x31 &&
+                       dm.bufs[wvb][64] == 0 && dm.bufs[wvb][4031] == 0 && dm.bufs[wvb][4032] == 0x32 &&
+                       dm.bufs[wvb][4095] == 0x32;
+            p = 0;
+            (void)com(s, wvb, comi::kIDirect3DVertexBuffer9, "Lock", {0, 0, va(&p), 0x10});
+            const auto* all = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p));
+            range_ok = range_ok && p != 0 && dm.read_calls == wo_reads + 1 && all[63] == 0x31 && all[64] == 0 && all[4095] == 0x32;
+            (void)com(s, wvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            // With a full copy present again, a partial Lock goes through it and keeps it right.
+            p = 0;
+            (void)com(s, wvb, comi::kIDirect3DVertexBuffer9, "Lock", {64, 64, va(&p), 0});
+            range_ok = range_ok && p == static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(all)) + 64U;
+            if (p != 0) std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(p)), 0x33, 64);
+            (void)com(s, wvb, comi::kIDirect3DVertexBuffer9, "Unlock", {});
+            range_ok = range_ok && dm.bufs[wvb][64] == 0x33 && dm.bufs[wvb][63] == 0x31 && all[64] == 0x33;
+            expect(range_ok, "shim::D3d9: a static write-only vertex buffer Lock holds only the locked bytes");
             d3d.backend = &live_mock;
             expect(dropped_ok && refill_ok, "shim::D3d9: frees cold static buffer copies and reads them back on Lock");
             expect(direct_ok && fallback_ok && cap_ok,

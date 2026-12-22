@@ -239,12 +239,11 @@ public:
             }
             std::free(raw);
         }
-        auto* raw = static_cast<std::uint8_t*>(std::malloc(static_cast<std::size_t>(size + kHeader)));
+        // calloc: a big zeroed block straight from the OS takes no memory until the game writes to it.
+        const auto total = static_cast<std::size_t>(size + kHeader);
+        auto* raw = static_cast<std::uint8_t*>(zero ? std::calloc(1U, total) : std::malloc(total));
         if (raw == nullptr) {
             return 0;
-        }
-        if (zero) {
-            std::memset(raw + kHeader, 0, static_cast<std::size_t>(size));
         }
         Header h{size, heap ^ kMagic};
         std::memcpy(raw, &h, sizeof(h));

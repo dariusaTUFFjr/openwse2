@@ -132,6 +132,7 @@ public:
             (void)addr;
             std::uint64_t n = 0;
             for (const std::vector<std::uint8_t>& v : o->memory) n += v.capacity();
+            n += o->lock_range.capacity();
             if (o->kind == Kind::vbuffer || o->kind == Kind::ibuffer) mb.buffers += n;
             else if (o->kind == Kind::texture || o->kind == Kind::cube || o->kind == Kind::volume || o->kind == Kind::surface) mb.textures += n;
             else mb.other += n;
@@ -467,6 +468,7 @@ private:
         bool cpu_stale = false;        // direct-mapped writes went to the GPU copy, not `memory`
         bool cpu_dropped = false;      // a static buffer's `memory` was freed (`drop_cold_buffer_copies`)
         std::uint64_t unlock_frame = 0;  // a static buffer: the frame of its last Unlock
+        std::vector<std::uint8_t> lock_range;  // only the locked bytes (`locks_range_only`), until Unlock
         DeviceState* dev_state = nullptr;  // direct pointer to owning DeviceState (avoids map lookup on hot COM calls)
         std::shared_ptr<EffectState> fx;  // an effect read from a compiled fx_2_0 file
     };
@@ -1019,6 +1021,16 @@ private:
             std::vector<std::uint8_t>().swap(o.memory[0]);
             o.cpu_dropped = true;
         }
+    }
+    // A write Lock of part of a static write-only vertex buffer gets just those bytes: with a copy
+    // of the whole buffer, the 12 MB mesh pools WSE2 keeps adding to held 144-164 MB through a
+    // battle. Its only such writer (rglVertexBuffer::write, 1.1.5.6 and 1.1.5.8) fills the whole
+    // range with one memmove and never reads it. (Its index and instancing buffers are
+    // dynamic: mapped directly, no copy either.)
+    [[nodiscard]] bool locks_range_only(const Obj& o, std::uint32_t off, std::uint32_t size, std::uint32_t flags) const {
+        return backend != nullptr && !on_call && backend->can_read_buffers() && o.kind == Kind::vbuffer &&
+               (o.desc.usage & 0x208U) == 0x8U && (flags & 0x10U) == 0U && size != 0U && off < o.desc.size &&
+               size <= o.desc.size - off && !o.memory.empty() && o.memory[0].empty();
     }
     // A Lock of a buffer whose copy was dropped: its bytes back from the backend (zeros if it
     // cannot, counted, so the report shows it).
@@ -2641,6 +2653,11 @@ inline void D3d9::build_vtables() {
                 if ((o.lock_flags & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
                 if ((o.lock_flags & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
             }
+        } else if (!o.lock_range.empty()) {
+            if (backend != nullptr) backend->update_buffer(self, o.lock_offset, o.lock_range, o.lock_flags);
+            unlock_bytes_.fetch_add(o.lock_range.size(), std::memory_order_relaxed);
+            const std::lock_guard<std::mutex> lock(m_);  // `cpu_memory_bytes` reads its size
+            std::vector<std::uint8_t>().swap(o.lock_range);
         } else if (backend != nullptr && !readonly) {
             o.unlock_frame = frames_;
             if (std::vector<std::uint8_t>* mem = bytes(o, 0); mem != nullptr && !mem->empty()) {
@@ -2676,6 +2693,8 @@ inline void D3d9::build_vtables() {
                  // sent once on the last Unlock; a direct map is finished first, then locked anew.
                  std::uint32_t outer_depth = 0U;
                  if (o.locked) {
+                     // Never seen in WSE2; the first Lock's pointer must stay valid.
+                     if (!o.lock_range.empty()) return ret(s, kD3dErrInvalidCall);
                      if (!o.lock_direct) {
                          std::vector<std::uint8_t>* cur = bytes(o, 0);
                          if (cur == nullptr || (off >= cur->size() && !cur->empty())) return ret(s, kD3dErrInvalidCall);
@@ -2712,6 +2731,22 @@ inline void D3d9::build_vtables() {
                                                         static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mapped)));
                          return ret(s, 0);
                      }
+                 }
+                 if (locks_range_only(o, off, sz, fl)) {
+                     {
+                         const std::lock_guard<std::mutex> lock(m_);
+                         o.lock_range.assign(sz, 0U);
+                         o.cpu_dropped = true;  // a later Lock that needs all the bytes reads them back
+                     }
+                     o.lock_offset = off;
+                     o.lock_size = sz;
+                     o.lock_flags = fl;
+                     o.locked = true;
+                     o.lock_direct = false;
+                     o.lock_depth = outer_depth + 1U;
+                     crt_detail::put<std::uint64_t>(win64_arg(s, 3),
+                                                    static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(o.lock_range.data())));
+                     return ret(s, 0);
                  }
                  {
                      // Marked used under the lock first: `drop_cold_buffer_copies` (presenting
