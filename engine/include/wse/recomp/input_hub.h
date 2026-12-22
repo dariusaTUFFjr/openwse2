@@ -213,6 +213,13 @@ inline TouchScene scene_for_open_window(std::int32_t slot) noexcept {
     }
 }
 
+// The inventory's window slot in `mbGameScreen::m_windows` (pointers from +0), and where
+// `mbInventoryWindow` keeps whether an item is picked up (int32, the same in 1.1.5.6 and 1.1.5.8:
+// read by its `frameMove`, set by its `updateItemAction`). A picked up item is drawn at the cursor,
+// and the window does not close while there is one.
+inline constexpr std::size_t kGameScreenInventoryWindow = 7U * 8U;
+inline constexpr std::size_t kInventoryItemHeld = 0xEA0U;
+
 enum class ActiveInputMode : std::uint8_t {
     touch = 0,
     gamepad = 1,
@@ -1400,6 +1407,15 @@ public:
         return cfg_.cheats_enabled;
     }
 
+    // Whether the inventory has an item picked up. The cursor then stays where the finger left it,
+    // as the item is drawn there; it leaves the window once the item is put down.
+    void set_item_held(bool held) {
+        const std::lock_guard<std::mutex> lock(m_);
+        if (item_held_ == held) return;
+        item_held_ = held;
+        if (!held && parks_cursor_locked() && cursor_x_ >= 0) park_frames_ = kParkCursorFrames;
+    }
+
     // ---- Scene & Cursor State ----
     void on_show_cursor(bool visible) {
         UiActionFn ui_sink;
@@ -1977,13 +1993,16 @@ public:
 
             // A finger is not a mouse: after a menu tap, move the cursor out of the window so the
             // item under the finger does not stay highlighted (Warband highlights what the cursor
-            // is over). Waits until the click is released and a few frames more.
+            // is over). Waits until the click is released and a few frames more. Below the bottom
+            // left corner: in a conversation the whole left side above the middle, the area past
+            // the top edge included, counts as the character's face, which shows the relation box
+            // and opens the notes on a click (`mbConversationWindow::frameMove`, `0x140087600`).
             if (park_frames_ > 0) {
                 if (tap_phase_ != TapPhase::idle || count_cursor_touches_locked() != 0U || !parks_cursor_locked()) {
                     if (tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 0U) park_frames_ = 0;
                 } else if (--park_frames_ == 0) {
                     cursor_x_ = -1;
-                    cursor_y_ = -1;
+                    cursor_y_ = screen_h_;
                     queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
                 }
             }
@@ -2967,6 +2986,8 @@ private:
                 return;
             }
             if (t.is_cursor) {
+                // However the touch ends (fast taps that overlap count as two fingers).
+                park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
                 clear_map_pan_keys_locked();
                 if (two_finger_rmb_ && count_cursor_touches_locked() < 2U) {
                     set_mouse_button_locked(1, false);
@@ -2975,6 +2996,21 @@ private:
                 if (two_finger_gesture_active_) {
                     if (count_cursor_touches_locked() == 0U) {
                         two_finger_gesture_active_ = false;
+                    }
+                    // Fast taps in a conversation can overlap. A short touch that did not move is
+                    // still a tap there, not half of a pinch.
+                    const float mx = x_px - t.start_x;
+                    const float my = y_px - t.start_y;
+                    const float still = std::max(28.0F, static_cast<float>(std::min(screen_w_, screen_h_)) * 0.032F);
+                    if (scene_ == TouchScene::dialog && !canceled && tap_phase_ == TapPhase::idle &&
+                        (now_ms_locked() - t.down_ms) <= 300U && mx * mx + my * my <= still * still) {
+                        map_screen_to_game_locked(t.start_x, t.start_y, cursor_x_, cursor_y_);
+                        out_move_cx = cursor_x_;
+                        out_move_cy = cursor_y_;
+                        tap_rmb_ = false;
+                        tap_ctrl_ = false;
+                        tap_phase_ = TapPhase::hover_then_down;
+                        tap_release_queued_ = true;
                     }
                     return;
                 }
@@ -2993,10 +3029,7 @@ private:
                     }
                     return;
                 }
-                if (t.long_press_fired) {
-                    park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
-                    return;
-                }
+                if (t.long_press_fired) return;
                 // Record clean single taps for double-tap RMB detection on World Map.
                 if (!t.dragged && !t.is_double_tap) {
                     if (scene_ == TouchScene::campaign_map) {
@@ -3015,7 +3048,6 @@ private:
                 map_screen_to_game_locked(final_x, final_y, cursor_x_, cursor_y_);
                 out_move_cx = cursor_x_;
                 out_move_cy = cursor_y_;
-                park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
                 if (t.defer_tap) {
                     // Only click if the user tapped cleanly without scrolling/dragging.
                     if (!t.dragged) {
@@ -3282,6 +3314,8 @@ private:
                     t.press_at_start = false;
                 }
             }
+            // The tap that opened this window (on the map, say) left the cursor where it was.
+            if (parks_cursor_locked() && cursor_x_ >= 0) park_frames_ = kParkCursorFrames;
         }
         if (input_mode_ == ActiveInputMode::gamepad) {
             release_gamepad_state_locked();
@@ -4351,11 +4385,13 @@ private:
     TapPhase tap_phase_ = TapPhase::idle;
     // Frames left before the cursor leaves the window after a menu tap (0: not pending).
     int park_frames_ = 0;
+    bool item_held_ = false;
     static constexpr int kParkCursorFrames = 3;
     // Screens where the cursor only points at menu items (not battle, orders or the world map).
     [[nodiscard]] bool parks_cursor_locked() const noexcept {
         return input_mode_ == ActiveInputMode::touch && cursor_visible_ &&
-               (scene_ == TouchScene::main_menu || scene_ == TouchScene::party || scene_ == TouchScene::trade ||
+               (scene_ == TouchScene::main_menu || scene_ == TouchScene::party ||
+                (scene_ == TouchScene::trade && !item_held_) ||
                 scene_ == TouchScene::dialog || scene_ == TouchScene::screens);
     }
     bool tap_release_queued_ = false;

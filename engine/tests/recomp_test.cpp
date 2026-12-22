@@ -8210,8 +8210,118 @@ void test_r6_input_shims_and_adaptive_touch() {
         mhub.tick_frame();
         mhub.tick_frame();
         mhub.get_cursor_pos(cx, cy);
-        expect(still_over && cx == -1 && cy == -1,
+        expect(still_over && cx == -1 && cy == 1080,
                "Menu tap: the cursor leaves the window a few frames after the click (no lingering highlight)");
+
+        // Conversations: the relation box over the character stays up while the cursor is on the
+        // left above the middle (`mbConversationWindow::frameMove`: x < 0.289, y > 0.39, with y
+        // up from the bottom and 0.75 at the top). No way of tapping may leave the cursor there.
+        {
+            RecompInputHub chub;
+            chub.set_screen_size(1920, 1080);
+            const auto cursor = [&chub] {
+                int x = 0, y = 0;
+                chub.get_cursor_pos(x, y);
+                return std::pair<int, int>{x, y};
+            };
+            const auto on_face = [&cursor] {
+                const auto [x, y] = cursor();
+                return static_cast<float>(x) / 1920.0F < 0.289F &&
+                       (1.0F - static_cast<float>(y) / 1080.0F) * 0.75F > 0.39F;
+            };
+            const auto pressed = [&chub] {
+                std::uint8_t st[20]{};
+                chub.fill_dinput_mouse_state(st, sizeof(st));
+                return st[12] == 0x80U;
+            };
+            const auto frames = [&](int n) {
+                int clicks = 0;
+                bool was = pressed();
+                for (int i = 0; i < n; ++i) {
+                    chub.tick_frame();
+                    const bool is = pressed();
+                    if (is && !was) ++clicks;
+                    was = is;
+                }
+                return clicks;
+            };
+            // A tap on the map's left side opened the conversation.
+            chub.on_show_cursor(true);
+            chub.set_inferred_scene(TouchScene::campaign_map);
+            chub.on_touch_event(1, 0, 300.0F, 200.0F);
+            chub.on_touch_event(1, 1, 300.0F, 200.0F);
+            (void)frames(6);
+            const bool left_there = on_face();
+            chub.set_inferred_scene(TouchScene::dialog);
+            (void)frames(6);
+            expect(left_there && !on_face(), "Conversation: a map tap does not leave the relation box open");
+            // One tap on the face, then the finger is gone.
+            chub.on_touch_event(1, 0, 300.0F, 200.0F);
+            const bool over = on_face();
+            chub.on_touch_event(1, 1, 300.0F, 200.0F);
+            const int one = frames(8);
+            expect(over && one == 1 && !on_face(), "Conversation: the relation box closes after a tap on the character");
+            // Two fast taps that overlap: at least one click arrives, and the cursor leaves.
+            chub.on_touch_event(1, 0, 300.0F, 200.0F);
+            chub.on_touch_event(2, 0, 1500.0F, 1000.0F);
+            chub.on_touch_event(1, 1, 300.0F, 200.0F);
+            const int first = frames(8);
+            chub.on_touch_event(2, 1, 1500.0F, 1000.0F);
+            const int second = frames(8);
+            expect(first == 1 && second == 1 && !on_face() && !pressed(),
+                   "Conversation: overlapping fast taps still click and close the relation box");
+            // A cancelled touch clicks nothing and takes the cursor away; a real pinch clicks nothing.
+            chub.on_touch_event(1, 0, 300.0F, 200.0F);
+            const bool over_again = on_face();
+            chub.on_touch_event(1, 3, 300.0F, 200.0F);
+            expect(over_again && frames(8) == 0 && !on_face(),
+                   "Conversation: a cancelled touch clicks nothing and closes the relation box");
+            chub.on_touch_event(1, 0, 300.0F, 200.0F);
+            chub.on_touch_event(2, 0, 500.0F, 400.0F);
+            chub.on_touch_event(1, 2, 200.0F, 100.0F);
+            chub.on_touch_event(2, 2, 600.0F, 500.0F);
+            chub.on_touch_event(1, 1, 200.0F, 100.0F);
+            chub.on_touch_event(2, 1, 600.0F, 500.0F);
+            expect(frames(8) == 0 && !on_face(), "Conversation: a pinch clicks nothing and closes the relation box");
+
+            // Inventory: a picked up item is drawn at the cursor, so the cursor stays on screen
+            // until the item is put down.
+            RecompInputHub ihub;
+            ihub.set_screen_size(1920, 1080);
+            ihub.on_show_cursor(true);
+            ihub.set_inferred_scene(TouchScene::trade);
+            const auto at = [&ihub](int wx, int wy) {
+                int x = 0, y = 0;
+                ihub.get_cursor_pos(x, y);
+                return std::abs(x - wx) <= 1 && std::abs(y - wy) <= 1;  // rounding
+            };
+            const auto tap = [&ihub](float x, float y, bool held_after) {
+                ihub.on_touch_event(1, 0, x, y);
+                ihub.on_touch_event(1, 1, x, y);
+                ihub.tick_frame();
+                ihub.set_item_held(held_after);  // the game acts on the press
+                for (int i = 0; i < 10; ++i) ihub.tick_frame();
+            };
+            tap(700.0F, 500.0F, true);
+            const bool shown = at(700, 500);
+            tap(900.0F, 600.0F, true);  // that slot did not take it
+            const bool still_shown = at(900, 600);
+            tap(1200.0F, 640.0F, false);
+            expect(shown && still_shown && at(-1, 1080),
+                   "Inventory: the cursor stays with a picked up item and leaves once it is put down");
+            ihub.on_touch_event(1, 0, 700.0F, 500.0F);
+            ihub.tick_frame();
+            ihub.set_item_held(true);
+            ihub.on_touch_event(1, 2, 1000.0F, 640.0F);
+            for (int i = 0; i < 10; ++i) ihub.tick_frame();
+            const bool follows = at(1000, 640);
+            ihub.on_touch_event(1, 1, 1000.0F, 640.0F);
+            for (int i = 0; i < 10; ++i) ihub.tick_frame();
+            const bool waits = at(1000, 640);
+            ihub.set_item_held(false);
+            for (int i = 0; i < 10; ++i) ihub.tick_frame();
+            expect(follows && waits && at(-1, 1080), "Inventory: a dragged item follows the finger and stays where it lifts");
+        }
 
         // An up/down drag in a list scrolls by the finger's distance as it moves (120 per 36 px),
         // not in whole 120 notches, and clicks nothing.

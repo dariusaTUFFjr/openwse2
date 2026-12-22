@@ -637,7 +637,7 @@ private:
         return slot < 10 ? t + 0x9B8 + 8ULL * static_cast<std::uint32_t>(slot)
                          : t + 0x1A0 + 8ULL * static_cast<std::uint32_t>(slot - 10);
     }
-    // `mbItem::initializeFlags` (0x14010D470) gives horses, shields and type 19 their hit points;
+    // `mbItem::initializeFlags` gives horses, shields and type 19 their hit points;
     // for the other kinds it leaves the amount at 0 when it is 0.
     bool plain_item(std::int32_t kind) const {
         if (kind == -1) return true;
@@ -976,7 +976,7 @@ private:
                     const std::uint64_t it = item_kind(kind);
                     if (it == 0) return false;
                     most = detail::rd<std::int32_t>(it + 0x704);
-                    // "Large bag" adds an eighth or so (0x14010D6F4): left to the game.
+                    // "Large bag" adds an eighth or so (`mbItem::getMaxHitPoints`): left to the game.
                     if (most != 0 && detail::rd<std::uint8_t>(item + 7) == 0x2A) return false;
                 }
                 return store(stmt, locals, e, most - static_cast<std::int32_t>(detail::rd<std::uint8_t>(item + 4)));

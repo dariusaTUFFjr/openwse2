@@ -530,6 +530,17 @@ void poll_guest_scene_and_cheats() noexcept {
     hub.set_inferred_scene(scene);
     g_log_scene.store(static_cast<int>(scene), std::memory_order_relaxed);
 
+    std::int32_t item_held = 0;
+    if (scene == wse::recomp::shim::TouchScene::trade) {
+        std::uint64_t inventory = 0U;
+        std::memcpy(&inventory, gs_bytes + wse::recomp::shim::kGameScreenInventoryWindow, sizeof(inventory));
+        if (!looks_like_guest_ptr(inventory) ||
+            !read_guest(inventory + wse::recomp::shim::kInventoryItemHeld, &item_held, sizeof(item_held))) {
+            item_held = 0;
+        }
+    }
+    hub.set_item_held(item_held != 0);
+
     if (scene == wse::recomp::shim::TouchScene::battle) {
         using Ctx = wse::recomp::shim::BattleContextFlags;
         Ctx ctx{};
