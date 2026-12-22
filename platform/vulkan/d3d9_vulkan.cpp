@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -50,6 +51,7 @@
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/surface_control.h>
+#include <sys/system_properties.h>
 #endif
 
 namespace wse::platform {
@@ -1060,6 +1062,7 @@ struct PipelineKey {
     std::uint16_t vs_bool_mask = 0;
     std::uint16_t ps_bool_mask = 0;
     std::uint16_t ps_cmp_spec = 0;
+    std::uint8_t all_bones = 0;  // test: unused bones read too (perf mode 8)
     bool operator==(const PipelineKey& o) const noexcept = default;
 };
 
@@ -1114,7 +1117,8 @@ struct PipelineKeyHash {
         hash_mix(h, packed);
         hash_mix(h, (static_cast<std::uint64_t>(k.bgra_swz_mask) << 32) | k.s16_2_fix_mask);
         hash_mix(h, (static_cast<std::uint64_t>(k.u8_fix_mask) << 32) | k.s16_fix_mask);
-        hash_mix(h, (static_cast<std::uint64_t>(k.vs_bool_mask) << 32) | (static_cast<std::uint64_t>(k.ps_bool_mask) << 16) |
+        hash_mix(h, (static_cast<std::uint64_t>(k.all_bones) << 48) | (static_cast<std::uint64_t>(k.vs_bool_mask) << 32) |
+                        (static_cast<std::uint64_t>(k.ps_bool_mask) << 16) |
                         k.ps_cmp_spec);
         return static_cast<std::size_t>(h);
     }
@@ -1287,7 +1291,8 @@ struct VulkanD3d9Backend::Impl {
     bool census_precise = false;
 
     // Perf modes (`VulkanD3d9Config::perf_mode_file`, read every 60 frames): bit 1 shadow-map reads
-    // skipped (a test), bit 2 depth pre-pass, bit 4 blending off where it is ONE, ZERO, ADD.
+    // skipped (a test), bit 2 depth pre-pass, bit 4 blending off where it is ONE, ZERO, ADD, bit 8
+    // unused bones read too (`skip_unused_bones` off).
     std::uint32_t perf_mode = 0U;
     std::uint32_t perf_poll = 0U;
     std::uint64_t pre_draw_count = 0U;  // depth pre-pass draws since the last pass summary
@@ -6292,6 +6297,12 @@ void main() {
             perf_poll = 0U;
             std::uint32_t m = 0U;
             if (std::ifstream f(config.perf_mode_file); f) f >> m;
+#if defined(__ANDROID__)
+            // A release build's files are out of adb's reach: `adb shell setprop debug.wse2.perfmode N`.
+            if (char prop[PROP_VALUE_MAX]{}; __system_property_get("debug.wse2.perfmode", prop) > 0) {
+                m = static_cast<std::uint32_t>(std::strtoul(prop, nullptr, 10));
+            }
+#endif
             if (m != perf_mode) {
                 perf_mode = m;
                 ++draw_cache_gen;
@@ -7688,6 +7699,7 @@ void main() {
             if (loc >= 0 && loc < 32) ps_reads |= 1U << loc;
         }
         if (key.ps_fog != 0U) ps_reads |= 1U << d3d9sh::link_location(d3d9sh::kFog, 0);
+        if (key.all_bones != 0U) ps_reads |= 0x80000000U;  // see `skip_unused_bones`
         const std::array<std::uint32_t, 6> vs_spec_vals{
             key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask, key.vs_bool_mask, ps_reads};
         const std::array<VkSpecializationMapEntry, 6> vs_spec_entries{{
@@ -7929,6 +7941,7 @@ void main() {
         }
         if (cs.no_shadow) strip_shadow_reads(cs.info.glsl, cs.shadow_samplers);
         if (cs.is_pixel) (void)d3d9sh::skip_empty_character_shadow(cs.info.glsl);
+        if (!cs.is_pixel) (void)d3d9sh::skip_unused_bones(cs.info.glsl);
         if (cs.is_pixel) {
             const std::string& g = cs.info.glsl;
             cs.kills = g.find("0.0) discard;") != std::string::npos ||
@@ -8266,6 +8279,7 @@ void main() {
             pkey.s16_fix_mask = s16_fix_mask;
             pkey.s16_2_fix_mask = s16_2_fix_mask;
             pkey.vs_bool_mask = vs_bool_mask;
+            pkey.all_bones = (perf_mode & 8U) != 0U ? 1U : 0U;
             pkey.ps_bool_mask = ps_bool_mask;
             pkey.ps_cmp_spec = ps_cmp_spec;
             // D3D9 fog: D3DRS_FOGENABLE with a ps_1_x/2_x pixel shader and a vertex shader that writes

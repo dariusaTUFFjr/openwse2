@@ -1,12 +1,17 @@
-// Same-picture shortcuts for known translated pixel shaders (GLSL text from d3d9_shader.h).
+// Same-picture shortcuts for known translated shaders (GLSL text from d3d9_shader.h).
 //
 // Each patch matches its shader's translated text exactly and leaves any other text unchanged, so a
 // different shader or a changed translator simply runs unpatched. The SPIR-V cache is keyed by the
 // text, so a patched shader gets its own entry.
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wse::recomp::d3d9sh {
 
@@ -345,6 +350,199 @@ inline bool hoist_alpha_test_before_shadow(std::string& g) {
     }
 
     return false;
+}
+
+namespace bone_detail {
+
+// `rN.xyz = ` or `rN.xyzw = ` at the top level of main(): the register's name, or empty.
+inline std::string_view assigned_reg(std::string_view line, std::string_view& comps) {
+    if (line.size() < 12U || line.substr(0, 5) != "    r" || line[5] < '0' || line[5] > '9') return {};
+    std::size_t e = 6U;
+    while (e < line.size() && line[e] >= '0' && line[e] <= '9') ++e;
+    if (e >= line.size() || line[e] != '.') return {};
+    const std::size_t eq = line.find(" = ", e);
+    if (eq == std::string_view::npos) return {};
+    comps = line.substr(e + 1U, eq - e - 1U);
+    return line.substr(4, e - 4U);
+}
+
+// The a0 component of the line's bone matrix read (`u.c[clamp(a0.y + 1, 0, 255)]`), or 0.
+inline char bone_index(std::string_view line) {
+    constexpr std::string_view kRead = "u.c[clamp(a0.";
+    const std::size_t p = line.find(kRead);
+    return p == std::string_view::npos || p + kRead.size() >= line.size() ? '\0' : line[p + kRead.size()];
+}
+
+// Whether no line after `at` (at the top level) reads `reg`'s components `live` before they are
+// written again. A write in an `if` or a loop counts up to that block's end only: it may not run.
+inline bool unused_after(const std::vector<std::string_view>& lines, std::size_t at, std::string_view reg,
+                         std::string live) {
+    constexpr std::string_view kComps = "xyzw";
+    const std::string use = "(" + std::string(reg) + ")";
+    std::vector<std::string> outer;  // `live` at the start of each open block
+    for (std::size_t i = at + 1U; i < lines.size() && (!live.empty() || !outer.empty()); ++i) {
+        const std::string_view l = lines[i];
+        const std::size_t text = std::min(l.find_first_not_of(' '), l.size());
+        if (l.substr(text).starts_with('}')) {
+            if (outer.empty()) return true;  // the end of main()
+            live = outer.back();
+            outer.pop_back();
+        }
+        // A read takes the components the line writes (through its swizzle), except in a dot product
+        // or a texture read, or in a line that is not a plain `dst.comps = (...).comps;`: all four.
+        std::string_view whole = kComps;
+        const std::size_t eq = l.find(" = ");
+        const std::size_t dot = eq == std::string_view::npos ? eq : l.rfind('.', eq);
+        if (dot != std::string_view::npos && l.find("dot(") == std::string_view::npos &&
+            l.find("texture") == std::string_view::npos) {
+            const std::string_view c = l.substr(dot + 1U, eq - dot - 1U);
+            const std::string tail = ")." + std::string(c) + ";";
+            if (!c.empty() && c.find_first_not_of(kComps) == std::string_view::npos && l.ends_with(tail)) whole = c;
+        }
+        for (std::size_t p = l.find(use); p != std::string_view::npos; p = l.find(use, p + 1U)) {
+            const std::size_t c = p + use.size();
+            std::string read(whole);
+            if (c < l.size() && l[c] == '.') {
+                const std::size_t e = std::min(l.find_first_not_of(kComps, c + 1U), l.size());
+                const std::string_view swz = l.substr(c + 1U, e - c - 1U);
+                read = swz;
+                if (swz.size() == 4U && e < l.size() && l[e] != '.') {  // only what reaches the written components
+                    read.clear();
+                    for (const char w : whole) read += swz[kComps.find(w)];
+                }
+            }
+            if (live.find_first_of(read) != std::string::npos) return false;
+        }
+        std::string_view comps;
+        if (text >= 4U && assigned_reg(l.substr(text - 4U), comps) == reg) {
+            std::erase_if(live, [&](char c) { return comps.find(c) != std::string_view::npos; });
+        }
+        if (l.ends_with('{')) outer.push_back(live);
+    }
+    return true;
+}
+
+}  // namespace bone_detail
+
+// WSE2's skinned vertex shaders read four bone matrices per vertex and weight the results, also for
+// the bones with weight 0. Reading them is most of what these shaders cost on Mali (21 of the
+// position stage's 21 load/store cycles, Mali Offline Compiler), and in World of Vasnar's armours
+// and horses a vertex has 1.7-1.9 bones on average.
+//
+// The translated text has, per bone and attribute, three or four lines that build `rN` from the
+// matrix `u.c[a0.k + 0..3]`, then one line that multiplies it by the weight (`vinW.k`) and may add
+// another register. All of a bone's lines move into one `if (weight != 0)` before its first use
+// and the multiply lines stay as they are, so a bone in use is computed as before and an unused one
+// adds 0 * 0 in place of 0 * M. The first weight (.x) is always computed.
+//
+// `wse_out_mask` bit 31 (no output has it) turns the test off, for comparing.
+inline bool skip_unused_bones(std::string& g) {
+    using namespace bone_detail;
+    if (g.find("wse_bone") != std::string::npos || g.find("wse_out_mask") == std::string::npos) return false;
+    std::vector<std::string_view> lines;
+    for (std::size_t p = 0; p < g.size();) {
+        const std::size_t e = std::min(g.find('\n', p), g.size());
+        lines.push_back(std::string_view(g).substr(p, e - p));
+        p = e + 1U;
+    }
+
+    struct Block {
+        std::size_t first = 0, last = 0;  // `last`: the multiply line
+        std::string reg, comps, weight;
+        char bone = 0;
+        std::uint32_t a0_gen = 0;  // how often a0.<bone> was written before the block
+    };
+    std::vector<Block> blocks;
+    std::array<std::uint32_t, 4> a0_gen{};
+    constexpr std::string_view kComps = "xyzw";
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::size_t a0 = lines[i].find("a0.");
+        if (a0 != std::string_view::npos && lines[i].find_first_not_of(' ') == a0) {
+            for (std::size_t c = a0 + 3U; c < lines[i].size() && kComps.find(lines[i][c]) != std::string_view::npos; ++c) {
+                ++a0_gen[kComps.find(lines[i][c])];
+            }
+            continue;
+        }
+        std::string_view comps;
+        const std::string_view reg = assigned_reg(lines[i], comps);
+        const char bone = bone_index(lines[i]);
+        const std::size_t bone_slot = kComps.find(bone);
+        // The first line multiplies row 1 and reads no register: the block starts `rN` anew.
+        if (reg.empty() || (comps != "xyz" && comps != "xyzw") || bone_slot == std::string_view::npos ||
+            lines[i].find(" + 1, 0, 255)]") == std::string_view::npos || lines[i].find("(r") != std::string_view::npos) {
+            continue;
+        }
+        std::size_t j = i + 1U;
+        for (std::string_view c2; j < lines.size() && bone_index(lines[j]) == bone &&
+                                  assigned_reg(lines[j], c2) == reg && c2 == comps;) {
+            ++j;
+        }
+        if (j - i != comps.size() || j >= lines.size()) continue;
+        // Only `rN` itself, inputs and constants: the block may then run earlier.
+        const std::string self = "(" + std::string(reg) + ")";
+        bool own = true;
+        for (std::size_t n = i; n < j; ++n) {
+            for (std::size_t p = lines[n].find("(r"); p != std::string_view::npos; p = lines[n].find("(r", p + 1U)) {
+                own = own && lines[n].substr(p, self.size()) == self;
+            }
+        }
+        if (!own) continue;
+        // `rD.xyz = ((rN) * (vinW).yyyy).xyz;` or `rD.xyz = ((rN) * (vinW).yyyy + (rA)).xyz;`
+        std::string_view dst_comps;
+        const std::string_view dst = assigned_reg(lines[j], dst_comps);
+        const std::string head = " = ((" + std::string(reg) + ") * (vin";
+        const std::size_t h = lines[j].find(head);
+        if (dst.empty() || dst_comps != comps || h == std::string_view::npos) continue;
+        const std::size_t vin = h + head.size() - 3U;
+        const std::size_t close = lines[j].find(").", vin);
+        if (close == std::string_view::npos || close + 6U > lines[j].size()) continue;
+        const char w = lines[j][close + 2U];
+        if ((w != 'y' && w != 'z' && w != 'w') || lines[j].substr(close + 2U, 4) != std::string(4, w)) continue;
+        // What is left of an unused bone must not matter: `rN` is this line's result or not read again.
+        if (lines[j].find(self, close) != std::string_view::npos ||
+            (dst != reg && !unused_after(lines, j, reg, std::string(comps)))) {
+            return false;
+        }
+        blocks.push_back({i, j, std::string(reg), std::string(comps),
+                          std::string(lines[j].substr(vin, close - vin)) + "." + w, bone, a0_gen[bone_slot]});
+        i = j;
+    }
+    if (blocks.empty()) return false;
+
+    std::string out;
+    out.reserve(g.size() + 1024U);
+    std::vector<bool> placed(blocks.size(), false);
+    std::size_t line = 0;
+    for (std::size_t b = 0; b < blocks.size(); ++b) {
+        for (; line < blocks[b].first; ++line) out.append(lines[line]).append("\n");
+        if (!placed[b]) {
+            std::string decl, body;
+            for (std::size_t k = b; k < blocks.size(); ++k) {
+                const Block& bk = blocks[k];
+                if (bk.bone != blocks[b].bone || bk.a0_gen != blocks[b].a0_gen || bk.weight != blocks[b].weight) continue;
+                placed[k] = true;
+                const std::string name = "wse_bone" + std::to_string(k);
+                decl += "    vec4 " + name + " = vec4(0.0);\n";
+                for (std::size_t n = bk.first; n < bk.last; ++n) {
+                    std::string l(lines[n]);
+                    l.replace(4U, bk.reg.size(), name);
+                    const std::string use = "(" + bk.reg + ")";
+                    for (std::size_t p = l.find(use); p != std::string::npos; p = l.find(use, p + name.size())) {
+                        l.replace(p + 1U, bk.reg.size(), name);
+                    }
+                    body += "    " + l + "\n";
+                }
+            }
+            out += decl + "    if ((wse_out_mask & 0x80000000u) != 0u || " + blocks[b].weight + " != 0.0) {\n" + body +
+                   "    }\n";
+        }
+        out += "    " + blocks[b].reg + "." + blocks[b].comps + " = wse_bone" + std::to_string(b) + "." +
+               blocks[b].comps + ";\n";
+        line = blocks[b].last;
+    }
+    for (; line < lines.size(); ++line) out.append(lines[line]).append("\n");
+    g = std::move(out);
+    return true;
 }
 
 }  // namespace wse::recomp::d3d9sh

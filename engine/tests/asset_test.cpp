@@ -2221,6 +2221,75 @@ void test_p5_lowering_review_regressions() {
                "raw lowering keeps #if blocks in place and renames macro bodies");
     }
 
+    // Unused bones (d3d9_shader_patch.h `skip_unused_bones`): a two-bone skinned vertex shader in the
+    // translator's text form, position and normal, with the second bone's weight in vin2.y.
+    {
+        const std::string skinned = R"WSEGLSL(#version 450
+layout(std140, set = 0, binding = 0) uniform Constants { vec4 posfix; vec4 c[256]; ivec4 i[16]; ivec4 b[16]; } u;
+layout(constant_id = 5) const uint wse_out_mask = 0xFFFFFFFFu;
+layout(location = 0) in vec4 vin0;
+layout(location = 1) in vec4 vin1;
+layout(location = 2) in vec4 vin2;
+layout(location = 3) in vec4 vin3;
+layout(location = 0) out vec4 out_oT0;
+void main() {
+    ivec4 a0 = ivec4(0);
+    vec4 oT0 = vec4(0.0);
+    vec4 r0 = vec4(0.0);
+    vec4 r1 = vec4(0.0);
+    vec4 r2 = vec4(0.0);
+    a0.xy = ivec4(floor((vin3) + 0.5)).xy;
+    r0.xyzw = ((vin0).yyyy * (u.c[clamp(a0.x + 1, 0, 255)])).xyzw;
+    r0.xyzw = ((u.c[clamp(a0.x + 0, 0, 255)]) * (vin0).xxxx + (r0)).xyzw;
+    r0.xyzw = ((u.c[clamp(a0.x + 2, 0, 255)]) * (vin0).zzzz + (r0)).xyzw;
+    r0.xyzw = ((u.c[clamp(a0.x + 3, 0, 255)]) * (vin0).wwww + (r0)).xyzw;
+    r1.xyzw = ((vin0).yyyy * (u.c[clamp(a0.y + 1, 0, 255)])).xyzw;
+    r1.xyzw = ((u.c[clamp(a0.y + 0, 0, 255)]) * (vin0).xxxx + (r1)).xyzw;
+    r1.xyzw = ((u.c[clamp(a0.y + 2, 0, 255)]) * (vin0).zzzz + (r1)).xyzw;
+    r1.xyzw = ((u.c[clamp(a0.y + 3, 0, 255)]) * (vin0).wwww + (r1)).xyzw;
+    r1.xyzw = ((r1) * (vin2).yyyy).xyzw;
+    r0.xyzw = ((r0) * (vin2).xxxx + (r1)).xyzw;
+    r2.xyz = ((vin1).yyyy * (u.c[clamp(a0.y + 1, 0, 255)])).xyz;
+    r2.xyz = ((u.c[clamp(a0.y + 0, 0, 255)]) * (vin1).xxxx + (r2)).xyz;
+    r2.xyz = ((u.c[clamp(a0.y + 2, 0, 255)]) * (vin1).zzzz + (r2)).xyz;
+    r1.xyz = ((r2) * (vin2).yyyy + (vin1)).xyz;
+    for (int lp1 = 0; lp1 < u.i[0].x; ++lp1) {
+        r2.xyz = (u.c[clamp(lp1 + 128, 0, 255)]).xyz;
+        r1.xyz = ((r1) + (r2)).xyz;
+    }
+    oT0.xyz = ((r1)).xyz;
+    gl_Position = r0;
+    if ((wse_out_mask & 1u) != 0u) out_oT0 = oT0;
+}
+)WSEGLSL";
+        const auto compiles = [&](const std::string& glsl) {
+            std::vector<std::uint32_t> spv;
+            std::string log;
+            return compiler->compile_vulkan_glsl_to_spirv(glsl, SpirvStage::Vertex, "main", spv, nullptr, &log);
+        };
+        std::string g = skinned;
+        const bool ok = wse::recomp::d3d9sh::skip_unused_bones(g);
+        const std::string test = "    if ((wse_out_mask & 0x80000000u) != 0u || vin2.y != 0.0) {\n";
+        const std::size_t at = g.find(test);
+        const std::size_t end = g.find("    }\n", at);
+        const std::string body = at == std::string::npos ? std::string() : g.substr(at, end - at);
+        expect(ok && at != std::string::npos && g.find(test, at + 1U) == std::string::npos &&
+                   body.find("wse_bone0.xyzw = ((u.c[clamp(a0.y + 3, 0, 255)])") != std::string::npos &&
+                   body.find("wse_bone1.xyz = ((u.c[clamp(a0.y + 2, 0, 255)])") != std::string::npos &&
+                   g.find("    r1.xyzw = wse_bone0.xyzw;\n    r1.xyzw = ((r1) * (vin2).yyyy).xyzw;\n") != std::string::npos &&
+                   compiles(skinned) && compiles(g),
+               "unused bones: one test covers all of a bone's reads, and the shader compiles");
+        std::string again = g;
+        expect(!wse::recomp::d3d9sh::skip_unused_bones(again) && again == g, "unused bones: not patched twice");
+        // The bone's own result is read after it was weighted: the shader stays as it was.
+        std::string kept = skinned;
+        const std::string use = "    oT0.xyz = ((r1)).xyz;\n";
+        kept.replace(kept.find(use), use.size(), "    oT0.xyz = ((r1) + (r2)).xyz;\n");
+        const std::string kept_before = kept;
+        expect(!wse::recomp::d3d9sh::skip_unused_bones(kept) && kept == kept_before,
+               "unused bones: left alone when a loop that may not run is the only write before a read");
+    }
+
     // The character-shadow shortcut (d3d9_shader_patch.h) on the real translation of WSE2's
     // character_shadow_SHDWNVIDIA pixel shader: patched, it still compiles; other text is left alone.
     {
