@@ -69,7 +69,8 @@ constexpr VkDeviceSize kInitialUboRingBytes = 2ULL * 1024ULL * 1024ULL;    // 2 
 constexpr VkDeviceSize kInitialDynGeomBytes = 256ULL * 1024ULL;            // unused by draws since the 2026-11-22 pass
 // Frames the CPU may record ahead of the GPU (2026-11-22 performance pass): the game prepares
 // frame N+1 while the GPU draws frame N. Each slot owns its command buffers, fence and host rings.
-constexpr std::size_t kFramesInFlight = 2U;
+// The third is used only in perf mode 32 (`three_frames`).
+constexpr std::size_t kFramesInFlight = 3U;
 // GPU time per render pass (the report's "gpu passes:" line): two timestamps per pass (before
 // begin and after end, outside the pass), in queries 2.., after frame start (0) and end (1).
 // Passes past `kMaxPassTimestamps` go uncounted.
@@ -1292,10 +1293,17 @@ struct VulkanD3d9Backend::Impl {
 
     // Perf modes (`VulkanD3d9Config::perf_mode_file`, read every 60 frames): bit 1 shadow-map reads
     // skipped (a test), bit 2 depth pre-pass, bit 4 blending off where it is ONE, ZERO, ADD, bit 8
-    // unused bones read too (`skip_unused_bones` off).
+    // unused bones read too (`skip_unused_bones` off), bit 16 half of each skinned mesh (a test),
+    // bit 32 three frames in flight and five swapchain images (`three_frames`).
     std::uint32_t perf_mode = 0U;
     std::uint32_t perf_poll = 0U;
     std::uint64_t pre_draw_count = 0U;  // depth pre-pass draws since the last pass summary
+    // Time in each swapchain call since the last pass summary: which one waits.
+    double wsi_acquire_ms = 0.0, wsi_submit_ms = 0.0, wsi_present_ms = 0.0;
+    std::uint32_t wsi_frames = 0U, wsi_images = 0U;
+    [[nodiscard]] static double ms_since(std::chrono::steady_clock::time_point t) noexcept {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+    }
     // Depth pre-pass: a render pass with depth records into two secondary command buffers.
     // `pre_cmd` gets a depth-only copy of every draw that qualifies (depth test LESS_EQUAL with
     // writes, no blending, alpha test or discard) and runs first; the main one (`frame_cmd` while
@@ -1838,6 +1846,10 @@ struct VulkanD3d9Backend::Impl {
     void flush_pending_draw() noexcept {
         if (!pending_draw.active) return;
         pending_draw.active = false;
+        // Test: half of each skinned mesh, to see what fewer triangles would bring. It looks broken.
+        if ((perf_mode & 16U) != 0U && pending_draw.skinned) {
+            pending_draw.index_count = std::max(pending_draw.index_count / 6U, 1U) * 3U;
+        }
         if (bound_ib != pending_draw.ib || bound_ib_off != pending_draw.ib_off || bound_ib_type != pending_draw.ib_type) {
             vk.cmd_bind_index_buffer(frame_cmd, pending_draw.ib, pending_draw.ib_off, pending_draw.ib_type);
             bound_ib = pending_draw.ib;
@@ -2305,7 +2317,7 @@ struct VulkanD3d9Backend::Impl {
         }
         if (extent.width == 0U || extent.height == 0U) return false;
 
-        std::uint32_t img_count = std::max<std::uint32_t>(caps.minImageCount, 3U);
+        std::uint32_t img_count = std::max<std::uint32_t>(caps.minImageCount, (perf_mode & 32U) != 0U ? 5U : 3U);
         if (caps.maxImageCount > 0U && img_count > caps.maxImageCount) {
             img_count = caps.maxImageCount;
         }
@@ -2647,6 +2659,7 @@ struct VulkanD3d9Backend::Impl {
             std::uint32_t img_idx = 0U;
             // Acquire semaphores go per frame slot, render-done ones per swapchain image.
             const VkSemaphore acquire_sem = slots[cur_slot].sc_acquire;
+            const auto acquire_t0 = std::chrono::steady_clock::now();
             VkResult ar = vk.acquire_next_image(h.device, swapchain, 1'000'000'000ULL,
                                                 acquire_sem, VK_NULL_HANDLE, &img_idx);
             if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -2665,6 +2678,9 @@ struct VulkanD3d9Backend::Impl {
                 return true;
             }
             if (ar == VK_SUBOPTIMAL_KHR) sc_check = true;
+            wsi_acquire_ms += ms_since(acquire_t0);
+            ++wsi_frames;
+            wsi_images = static_cast<std::uint32_t>(sc_images.size());
             const VkSemaphore done_sem = sc_done_img[img_idx];  // same size as sc_images
 
             if (!ensure_frame_recording()) return false;
@@ -2709,9 +2725,11 @@ struct VulkanD3d9Backend::Impl {
 
             if (direct.wrote) {
                 // Swapchain image is already in PRESENT_SRC_KHR via `post_present_rp`.
+                const auto submit_t0 = std::chrono::steady_clock::now();
                 if (!submit_frame_locked(acquire_sem, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, done_sem, false)) {
                     return false;
                 }
+                wsi_submit_ms += ms_since(submit_t0);
             } else {
                 std::array<VkImageMemoryBarrier, 2> pre_bars{};
                 pre_bars[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -2830,7 +2848,9 @@ struct VulkanD3d9Backend::Impl {
             pi.swapchainCount = 1U;
             pi.pSwapchains = &swapchain;
             pi.pImageIndices = &img_idx;
+            const auto present_t0 = std::chrono::steady_clock::now();
             const VkResult pr = vk.queue_present(h.graphics_queue, &pi);
+            wsi_present_ms += ms_since(present_t0);
             if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
                 sc_dirty = true;
             } else if (pr == VK_SUBOPTIMAL_KHR) {
@@ -3560,7 +3580,8 @@ struct VulkanD3d9Backend::Impl {
                 return;
             }
             frame_in_flight = false;
-            completed_frame = std::max(completed_frame, fence_frame);
+            // After a mid-frame flush the current frame still has a later submit to come.
+            completed_frame = std::max(completed_frame, std::min(fence_frame, frame_index - 1U));
             completed_serial = std::max(completed_serial, fence_serial);
         }
         free_retired();
@@ -3637,14 +3658,23 @@ struct VulkanD3d9Backend::Impl {
         if (wait) wait_current_slot();
         return true;
     }
-    // After a present: park this slot, take the next one and wait for its previous frame (the
-    // frame before this one), so at most `kFramesInFlight` frames are queued.
+    // Perf mode 32, a test: may a third queued frame and two more swapchain images let the GPU run
+    // this frame's vertex work beside the previous frame's pixel work more often?
+    [[nodiscard]] bool three_frames() const noexcept {
+#ifdef __ANDROID__
+        return (perf_mode & 32U) != 0U && android_path == AndroidPresentPath::swapchain;
+#else
+        return (perf_mode & 32U) != 0U;
+#endif
+    }
+    // After a present: park this slot, take the next one and wait for the frame before this one
+    // (`three_frames`: the one before that), so at most two (three) frames are queued.
     void advance_frame_slot() {
         // A present that returned early (no swapchain image) leaves commands recorded: submit them,
         // since recording state is not parked with the slot.
         if (frame_recording || up_recording) (void)submit_frame_locked(VK_NULL_HANDLE, 0U, VK_NULL_HANDLE, false);
         stash_slot();
-        cur_slot = (cur_slot + 1U) % kFramesInFlight;
+        cur_slot = (cur_slot + 1U) % (three_frames() ? kFramesInFlight : 2U);
         load_slot();
         // The frame this waits for: when it went to the GPU, and whether it is still running. If
         // the wait blocks, the GPU took from max(the previous frame's end, this submit) to now.
@@ -6304,6 +6334,9 @@ void main() {
             }
 #endif
             if (m != perf_mode) {
+#ifdef __ANDROID__
+                if (((m ^ perf_mode) & 32U) != 0U) sc_dirty = true;  // another number of images
+#endif
                 perf_mode = m;
                 ++draw_cache_gen;
             }
@@ -10000,6 +10033,8 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
     std::uint32_t frames = 0U;
     std::uint32_t perf_mode = 0U;
     std::uint64_t pre_draws = 0U;
+    double acquire_ms = 0.0, submit_ms = 0.0, present_ms = 0.0;
+    std::uint32_t wsi_frames = 0U, wsi_images = 0U, frame_slots = 2U;
     {
         const std::lock_guard<std::mutex> lock(impl_->api_mutex);
         rows.assign(impl_->pass_gpu_sum.begin(), impl_->pass_gpu_sum.end());
@@ -10009,6 +10044,12 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
         perf_mode = impl_->perf_mode;
         pre_draws = impl_->pre_draw_count;
         impl_->pre_draw_count = 0U;
+        acquire_ms = std::exchange(impl_->wsi_acquire_ms, 0.0);
+        submit_ms = std::exchange(impl_->wsi_submit_ms, 0.0);
+        present_ms = std::exchange(impl_->wsi_present_ms, 0.0);
+        wsi_frames = std::exchange(impl_->wsi_frames, 0U);
+        wsi_images = impl_->wsi_images;
+        if (impl_->three_frames()) frame_slots = 3U;
     }
     if (frames == 0U) return {};
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
@@ -10023,6 +10064,12 @@ std::string VulkanD3d9Backend::take_gpu_pass_summary() {
     if (perf_mode != 0U) {
         line += " mode=" + std::to_string(perf_mode) + " pre_draws_pf=" +
                 fixed(static_cast<double>(pre_draws) / static_cast<double>(frames), 1);
+    }
+    if (wsi_frames != 0U) {
+        const double n = static_cast<double>(wsi_frames);
+        line += " images=" + std::to_string(wsi_images) + " slots=" + std::to_string(frame_slots) +
+                " acquire=" + fixed(acquire_ms / n, 1) + "ms submit=" + fixed(submit_ms / n, 1) +
+                "ms queue_present=" + fixed(present_ms / n, 1) + "ms";
     }
     for (std::size_t i = 0; i < rows.size() && i < 12U; ++i) {
         const std::uint32_t key = rows[i].first;

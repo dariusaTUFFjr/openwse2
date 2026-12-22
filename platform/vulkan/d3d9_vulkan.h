@@ -70,8 +70,9 @@ struct VulkanD3d9Config {
     bool draw_census = false;
     // Diagnostics: a file read every 60 frames that holds a number, bits: 1 = shadow-map reads
     // skipped (a test: no shadows), 2 = depth pre-pass, 4 = blending off where it is ONE, ZERO, ADD,
-    // 8 = a skinned vertex's unused bones read too. On Android the property
-    // `debug.wse2.perfmode` overrides it (adb shell setprop).
+    // 8 = a skinned vertex's unused bones read too, 16 = half of each skinned mesh,
+    // 32 = three frames in flight. On Android the property `debug.wse2.perfmode` overrides it
+    // (adb shell setprop).
     std::string perf_mode_file;
     // R6 full-resolution touch overlay pass (drawn after FSR/RCAS/FXAA so icons stay razor-sharp).
     std::function<bool(GeometryFrame& out_frame, std::uint32_t width, std::uint32_t height)>
