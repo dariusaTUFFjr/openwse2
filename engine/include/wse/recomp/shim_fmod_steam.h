@@ -149,6 +149,8 @@ public:
     ReadFileFn read_file;
     SlowReadFn on_slow_read;
     HapticFn on_haptic;
+    // See `drop_superseded_loops_locked`.
+    std::chrono::steady_clock::duration superseded_within = std::chrono::seconds(2);
     // Reopens the output after a route change (headphones, Bluetooth). Runs on the mixer thread
     // WITHOUT the mixer lock, so game-thread FMOD calls never wait for a reopen; only the few
     // calls that reach the device itself wait (`dev_m_`). Change it later with
@@ -900,6 +902,7 @@ private:
         bool paused = false;
         bool has_3d_pos = false;
         bool haptic_fired = false;
+        std::chrono::steady_clock::time_point started_at{};
         wse::core::WseVec4 position{};
         wse::core::WseVec4 velocity{};
         double cursor_frame = 0.0;
@@ -1370,6 +1373,7 @@ private:
             slot->handle = make_channel_handle(static_cast<std::size_t>(saved_index), slot->generation);
             slot->handle_valid = true;
             slot->sound_handle = sound_handle;
+            slot->started_at = std::chrono::steady_clock::now();
             slot->sound = snd;
             slot->mode = snd ? snd->mode : (kFmod2D | kFmodLoopOff);
             slot->volume = snd ? snd->default_volume : 1.0F;
@@ -1473,6 +1477,8 @@ private:
     // (issue 18). Reading the file for each put them some mixer blocks apart, and the sum rumbled.
     // The game keeps only the last one's number (`user` points to it), so that one replaces the
     // others. No end callback: it would set the number back to -1 and start the rain again.
+    // Only copies started just before: `play_sound` in module scripts uses one variable for every
+    // sound, and a script can keep an older copy's number (`store_last_sound_channel`).
     void drop_superseded_loops_locked(const Channel& c) {
         const auto looped_2d = [](const Channel& x) {
             return (x.mode & kFmod3D) == 0U && (x.mode & (kFmodLoopNormal | kFmodLoopBidi)) != 0U;
@@ -1480,7 +1486,7 @@ private:
         if (c.user == 0U || !c.sound || !c.sound->is_stream || c.sound->name == "<memory>" || !looped_2d(c)) return;
         for (auto& o : channels_) {
             if (&o == &c || !o.playing || o.user != c.user || !o.sound || o.sound->name != c.sound->name ||
-                !looped_2d(o)) {
+                !looped_2d(o) || c.started_at - o.started_at > superseded_within) {
                 continue;
             }
             const std::shared_ptr<Sound> snd = o.sound;

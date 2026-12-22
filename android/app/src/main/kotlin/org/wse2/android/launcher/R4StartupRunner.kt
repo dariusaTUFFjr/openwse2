@@ -404,6 +404,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         r4Dir.mkdirs()
         val previous = File(r4Dir, "report.txt")
         if (previous.isFile && previous.length() > 0) {
+            RunDiagnostics.appendExitReason(app, previous)
             val kept = File(r4Dir, PREVIOUS_REPORT)
             kept.delete()
             if (!previous.renameTo(kept)) previous.delete()
@@ -558,6 +559,7 @@ class R4StartupRunner private constructor(private val app: Application) {
         // an app update or a kill starts a new report before the player could save the old one.
         val previous = File(r4Dir, "report.txt")
         if (previous.isFile && previous.length() > 0) {
+            RunDiagnostics.appendExitReason(app, previous)
             val kept = File(r4Dir, PREVIOUS_REPORT)
             kept.delete()
             if (!previous.renameTo(kept)) previous.delete()

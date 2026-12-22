@@ -244,7 +244,9 @@ inline bool run_batches(CpuState& s, std::uint64_t scene, float dt, bool systems
 }
 
 // Whether stepping this object could run a module script: a scene prop with a deforming mesh and a
-// trigger for the end of an animation, -76 or -108 (see rglMetaMesh::frameMove).
+// trigger for the end of an animation, -76 or -108 (see rglMetaMesh::frameMove). Without such a
+// trigger the game still sets two trigger parameters for the prop: here the last batch to do so wins,
+// not the last prop. Only a script that reads a parameter its own trigger does not have could tell.
 inline bool runs_script(std::uint64_t ent) noexcept {
     const auto no = ld<std::int32_t>(ent + 0xC);
     if (ld<std::int32_t>(ent + 0x10) != 12 || no < 0) return false;

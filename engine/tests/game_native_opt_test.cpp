@@ -981,7 +981,11 @@ int wse_run_game_native_opt_tests() {
 #ifdef WSE_OPT_NATIVE
     const char* root = std::getenv("WSE_WARBAND_ROOT");
     test_build(std::string(root != nullptr ? root : "/mnt/c/GOG Games/Mount and Blade - Warband") + "/mb_warband_wse2_x64.exe");
-    if (const char* p = std::getenv("WSE_WARBAND_EXE_1158"); p != nullptr) test_build(p);
+    if (const char* p = std::getenv("WSE_WARBAND_EXE_1158"); p != nullptr) {
+        test_build(p);
+    } else {
+        std::printf("SKIP  game_native_opt: 1.1.5.8 (WSE_WARBAND_EXE_1158 is not set)\n");
+    }
 #else
     std::printf("SKIP  game_native_opt: the exe comparison runs on x86-64 only\n");
 #endif

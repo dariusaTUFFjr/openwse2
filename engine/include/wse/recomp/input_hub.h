@@ -2998,11 +2998,11 @@ private:
                         two_finger_gesture_active_ = false;
                     }
                     // Fast taps in a conversation can overlap. A short touch that did not move is
-                    // still a tap there, not half of a pinch.
+                    // still a tap there, unless the two fingers pinched or panned.
                     const float mx = x_px - t.start_x;
                     const float my = y_px - t.start_y;
-                    const float still = std::max(28.0F, static_cast<float>(std::min(screen_w_, screen_h_)) * 0.032F);
-                    if (scene_ == TouchScene::dialog && !canceled && tap_phase_ == TapPhase::idle &&
+                    const float still = tap_slop_locked();
+                    if (scene_ == TouchScene::dialog && !canceled && !two_finger_moved_ && tap_phase_ == TapPhase::idle &&
                         (now_ms_locked() - t.down_ms) <= 300U && mx * mx + my * my <= still * still) {
                         map_screen_to_game_locked(t.start_x, t.start_y, cursor_x_, cursor_y_);
                         out_move_cx = cursor_x_;
@@ -3442,6 +3442,13 @@ private:
         pinch_prev_mid_y_ = 0.5F * (p0->last_y + p1->last_y);
         pinch_start_mid_x_ = pinch_prev_mid_x_;
         pinch_start_mid_y_ = pinch_prev_mid_y_;
+        pinch_start_dist_ = pinch_prev_dist_;
+        two_finger_moved_ = false;
+    }
+
+    // How far a finger may move and still tap.
+    float tap_slop_locked() const {
+        return std::max(28.0F, static_cast<float>(std::min(screen_w_, screen_h_)) * 0.032F);
     }
 
     void update_two_finger_gesture_locked() {
@@ -3464,6 +3471,12 @@ private:
         const float delta_dist = dist - pinch_prev_dist_;
         const float delta_mx = mid_x - pinch_prev_mid_x_;
         const float delta_my = mid_y - pinch_prev_mid_y_;
+        const float moved_x = mid_x - pinch_start_mid_x_;
+        const float moved_y = mid_y - pinch_start_mid_y_;
+        const float still = tap_slop_locked();
+        if (std::fabs(dist - pinch_start_dist_) > still || moved_x * moved_x + moved_y * moved_y > still * still) {
+            two_finger_moved_ = true;
+        }
 
         if (scene_ == TouchScene::campaign_map) {
             // Campaign Map: two-finger pinch -> zoom (wheel); engage RMB camera rotate only once
@@ -4400,6 +4413,7 @@ private:
     bool tap_ctrl_ = false;
     bool two_finger_rmb_ = false;
     bool two_finger_gesture_active_ = false;
+    bool two_finger_moved_ = false;  // since the second finger landed
     bool map_last_tap_valid_ = false;
     std::uint32_t map_last_tap_ms_ = 0U;
     float map_last_tap_x_ = 0.0F;
@@ -4446,6 +4460,7 @@ private:
     float pinch_prev_mid_y_ = 0.0F;
     float pinch_start_mid_x_ = 0.0F;
     float pinch_start_mid_y_ = 0.0F;
+    float pinch_start_dist_ = 0.0F;
     std::uint32_t last_tick_ms_ = 0U;
     std::string last_layout_json_;
     bool edit_mode_ = false;

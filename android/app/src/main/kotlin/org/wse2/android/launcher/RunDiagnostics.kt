@@ -10,6 +10,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * What a player's report needs besides the engine's own lines: the app and phone, the settings in
@@ -22,7 +23,8 @@ object RunDiagnostics {
     /** The first lines of a report. */
     fun header(context: Context, module: String): String {
         val now = System.currentTimeMillis()
-        val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date(now))
+        val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'UTC'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(now))
         val memory = ActivityManager.MemoryInfo()
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memory)
         val freeMiB = context.filesDir.usableSpace / 1048576L
@@ -73,7 +75,7 @@ object RunDiagnostics {
 
     fun reasonName(reason: Int): String = when (reason) {
         ApplicationExitInfo.REASON_EXIT_SELF -> "the game closed itself"
-        ApplicationExitInfo.REASON_SIGNALED -> "killed by a signal"
+        ApplicationExitInfo.REASON_SIGNALED -> "process killed (also after a normal exit)"
         ApplicationExitInfo.REASON_LOW_MEMORY -> "closed for low memory"
         ApplicationExitInfo.REASON_CRASH -> "app crash"
         ApplicationExitInfo.REASON_CRASH_NATIVE -> "engine crash"

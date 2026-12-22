@@ -23,7 +23,9 @@ public:
         const std::lock_guard<std::mutex> lock(m_);
         if (file_ != nullptr) std::fclose(file_);
         path_ = path;
-        file_ = std::fopen(path.c_str(), "w");
+        // Append mode: the launcher adds its own lines, also while the game process still writes.
+        (void)::unlink(path.c_str());
+        file_ = std::fopen(path.c_str(), "a");
         if (file_ == nullptr) return;
         std::fputs(pending_.c_str(), file_);
         std::fflush(file_);
@@ -49,14 +51,15 @@ public:
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (file_ == nullptr) return;
-            size = std::ftell(file_);
+            size = end_of(file_);
             path = path_;
         }
         if (size <= max_bytes || size <= keep_head + keep_tail) return;
         std::FILE* in = std::fopen(path.c_str(), "r");
         if (in == nullptr) return;
         const std::string temp = path + ".tmp";
-        std::FILE* cut = std::fopen(temp.c_str(), "w");
+        (void)::unlink(temp.c_str());
+        std::FILE* cut = std::fopen(temp.c_str(), "a");
         bool ok = cut != nullptr;
         if (ok) {
             const std::string head = read(in, 0, keep_head);
@@ -74,7 +77,7 @@ public:
         if (ok) {
             const std::lock_guard<std::mutex> lock(m_);
             // The lines written meanwhile.
-            put(cut, read(in, size, std::ftell(file_) - size));
+            put(cut, read(in, size, end_of(file_) - size));
             ok = path_ == path && std::fflush(cut) == 0 && std::ferror(cut) == 0 &&
                  std::rename(temp.c_str(), path.c_str()) == 0;
             if (ok) {
@@ -90,6 +93,7 @@ public:
     }
 
 private:
+    static long end_of(std::FILE* f) { return std::fseek(f, 0, SEEK_END) == 0 ? std::ftell(f) : 0; }
     static std::string read(std::FILE* f, long at, long count) {
         std::string text(count > 0 ? static_cast<std::size_t>(count) : 0U, '\0');
         if (std::fseek(f, at, SEEK_SET) != 0) return {};

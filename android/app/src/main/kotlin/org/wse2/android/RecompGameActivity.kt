@@ -733,11 +733,16 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onDestroy() {
         super.onDestroy()
         telemetryHandler.removeCallbacksAndMessages(null)
-        (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.removeThermalStatusListener(thermalListener)
+        try {
+            (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.removeThermalStatusListener(thermalListener)
+        } catch (_: IllegalArgumentException) {
+            // Not added: the game never got as far as starting.
+        }
         inputManager?.unregisterInputDeviceListener(this)
         unregisterGyro()
         if (R4Native.loadError == null) {
             try {
+                noteInReport("app: closing the game")
                 R4Native.nativeFinishReport()
             } catch (_: Throwable) {
             }

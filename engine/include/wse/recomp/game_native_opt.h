@@ -104,7 +104,8 @@ inline Originals orig{};
 
 // btAxisSweep3Internal<unsigned short>::setAabb(rcx this, rdx proxy, r8 min, r9 max): it also keeps a
 // tree for ray casts (+0xA0; the body's proxy there is at +0x50). The same box again changes nothing
-// in the sweep, and nothing in the tree while the leaf still holds it.
+// in the sweep, and nothing in the tree's boxes while the leaf still holds it. The game would also
+// move the proxy to the front of its stage list, which can only change the order of the pairs.
 inline bool same_box(std::uint64_t proxy, std::uint64_t mn, std::uint64_t mx) noexcept {
     if (std::memcmp(reinterpret_cast<const void*>(proxy + 0x20), reinterpret_cast<const void*>(mn), 12) != 0 ||
         std::memcmp(reinterpret_cast<const void*>(proxy + 0x30), reinterpret_cast<const void*>(mx), 12) != 0) {

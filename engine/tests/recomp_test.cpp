@@ -7728,6 +7728,11 @@ void test_r6_fmod_audio_and_haptics() {
                "rain FMOD: the replaced copies hold no file bytes");
         (void)start(&other_var);
         expect(playing_now() == 2, "rain FMOD: the same file for another game variable plays on");
+        // `play_sound` in scripts: an older copy, whose number a script may have kept, plays on.
+        rfmod.superseded_within = std::chrono::milliseconds(-1);
+        const std::uint64_t later = start(&rain_var);
+        expect(playing_now() == 3, "rain FMOD: a copy started long before plays on");
+        (void)rcall("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {later});
         // The report's sound mix line: two copies in step add up past full scale.
         (void)FmodSteam::take_mix_stats();
         (void)rfmod.pump_once(1024U, 512U);
@@ -8283,6 +8288,20 @@ void test_r6_input_shims_and_adaptive_touch() {
             chub.on_touch_event(1, 1, 200.0F, 100.0F);
             chub.on_touch_event(2, 1, 600.0F, 500.0F);
             expect(frames(8) == 0 && !on_face(), "Conversation: a pinch clicks nothing and closes the relation box");
+            // The thumb rests while the other finger pinches; then both fingers move a little.
+            chub.on_touch_event(1, 0, 400.0F, 800.0F);
+            chub.on_touch_event(2, 0, 700.0F, 500.0F);
+            chub.on_touch_event(2, 2, 870.0F, 330.0F);
+            chub.on_touch_event(2, 1, 870.0F, 330.0F);
+            chub.on_touch_event(1, 1, 400.0F, 800.0F);
+            const int thumb = frames(8);
+            chub.on_touch_event(1, 0, 400.0F, 800.0F);
+            chub.on_touch_event(2, 0, 700.0F, 500.0F);
+            chub.on_touch_event(1, 2, 376.0F, 824.0F);
+            chub.on_touch_event(2, 2, 724.0F, 476.0F);
+            chub.on_touch_event(1, 1, 376.0F, 824.0F);
+            chub.on_touch_event(2, 1, 724.0F, 476.0F);
+            expect(thumb == 0 && frames(8) == 0, "Conversation: a short pinch clicks nothing");
 
             // Inventory: a picked up item is drawn at the cursor, so the cursor stays on screen
             // until the item is put down.
@@ -10373,6 +10392,24 @@ int run_recomp_suite(const char* fixture_path) {
         fp.orig = saved_orig;
         expect(alias_out.rax == 1 && s_seen_in_orig == 3 && get64(reg6_va) == 444 && fp.shadow_differed() == 1,
                "script fast path: shadow mode does not poison an aliased input operand before calling orig");
+        // position_set_x keeps the rest of the position, so the game must see it as it was.
+        put32(fp.layout.basic_game + 0x1F8, 100);
+        s_alias_reg_va = pos(1);
+        for (unsigned i = 0; i < 8; ++i) put64(pos(1) + 8 * i, 0x3F8000003F800000ULL + i);
+        std::uint8_t pos_before[64];
+        std::memcpy(pos_before, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pos(1))), 64);
+        const float new_x = 2.5F;
+        std::memcpy(pos_before + 48, &new_x, 4);
+        fp.orig = [](CpuState* st) {
+            const float x = 2.5F;
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s_alias_reg_va + 48)), &x, 4);
+            win64_return(*st, 1U);
+        };
+        (void)exec(729, {1, 250});
+        fp.orig = saved_orig;
+        expect(std::memcmp(pos_before, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pos(1))), 64) == 0 &&
+                   fp.shadow_differed() == 1,
+               "script fast path: shadow mode leaves a position the game only changes in part");
     }
     // script_fast_path's world-map operations (script_fast_test.cpp, their own file).
     g_failures += wse_run_script_fast_tests();

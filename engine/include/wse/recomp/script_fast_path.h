@@ -278,7 +278,9 @@ struct Effects {
     // written directly (faction_set_slot).
     int dest_kind = 0;
     std::uint64_t dest_va = 0;
-    bool reads_dest = false;  // val_add: the destination is also an input, never poisoned in shadow
+    // The destination (value or position) is also an input or keeps a part (val_add,
+    // position_set_x): never poisoned in shadow.
+    bool reads_dest = false;
     std::int64_t value = 0;
     int pos_index = -1;  // agent_get_position: the position register written
     std::uint8_t pos[64];  // set with pos_index (not cleared for every statement)
@@ -370,7 +372,8 @@ public:
             std::uint8_t saved_pos[64]{};
             std::uint8_t poison_pos[64]{};
             if (e.dest_kind != 0 && !alias_dest) detail::wr<std::int64_t>(e.dest_va, ~e.value);
-            if (e.pos_index >= 0) {
+            const bool poison = e.pos_index >= 0 && !e.reads_dest;
+            if (poison) {
                 std::memcpy(saved_pos, pos_ptr(e.pos_index), sizeof(saved_pos));
                 for (std::size_t i = 0; i < sizeof(poison_pos); ++i) {
                     poison_pos[i] = static_cast<std::uint8_t>(~e.pos[i]);
@@ -382,7 +385,7 @@ public:
                 if (e.dest_kind != 0 && !alias_dest && detail::rd<std::int64_t>(e.dest_va) == ~e.value) {
                     detail::wr<std::int64_t>(e.dest_va, saved_dest);
                 }
-                if (e.pos_index >= 0 && std::memcmp(pos_ptr(e.pos_index), poison_pos, sizeof(poison_pos)) == 0) {
+                if (poison && std::memcmp(pos_ptr(e.pos_index), poison_pos, sizeof(poison_pos)) == 0) {
                     std::memcpy(pos_ptr(e.pos_index), saved_pos, sizeof(saved_pos));
                 }
             }
@@ -667,6 +670,7 @@ private:
         if (!position_ok(p) || !position_ok(from)) return false;
         std::memcpy(e.pos, pos_ptr(from), sizeof(e.pos));
         e.pos_index = p;
+        e.reads_dest = p == from;
         return true;
     }
 
@@ -997,6 +1001,7 @@ private:
                 if (!plain_item(static_cast<std::int32_t>(old)) || ((old >> 32) & 0xFFU) != 0U) return false;
                 e.dest_kind = kSlotWrite;
                 e.dest_va = item;
+                e.reads_dest = true;
                 e.value = static_cast<std::int64_t>((old & 0x00FFFFFFFFFFFFFFULL) | (static_cast<std::uint64_t>(a2) << 56));
                 return true;
             }
@@ -1122,6 +1127,7 @@ private:
                 const std::uint64_t ag = agent(a1);
                 if (ag == 0) return false;
                 const float hp = detail::rd<float>(ag + 0x92E8);
+                e.access = v[2] == 1 ? 1 : 0;
                 return store(stmt, locals, e, detail::cvttss2si64(v[2] == 1 ? hp : hp * 100.0f / detail::rd<float>(ag + 0x92E4)));
             }
             case 1765: {  // agent_get_group (0x1401D5439): dest, agent
@@ -1131,6 +1137,7 @@ private:
             case 1726: {  // agent_get_wielded_item (0x1401D4333 -> 0x14002D1A0): dest, agent, hand (0 right, 1 left)
                 const std::uint64_t ag = agent(a1);
                 if (ag == 0 || a2 < 0 || a2 >= 2) return false;
+                e.access = a2;
                 const auto slot = detail::rd<std::int32_t>(ag + 0xA78 + 4ULL * static_cast<std::uint32_t>(a2));
                 if (slot > 3) return false;  // m_itemAlternativeUsages has 4
                 if (slot < 0 || (a2 != 0 && detail::rd<std::uint8_t>(ag + 0xA88) != 0)) return store(stmt, locals, e, -1);
@@ -1141,6 +1148,7 @@ private:
                 // The other use of an item with "next item as melee" is the next item kind.
                 const bool other = detail::rd<std::int32_t>(ag + 0xA8C + 4ULL * static_cast<std::uint32_t>(slot)) != 0 &&
                                    ((detail::rd<std::uint32_t>(it + 0x6C0) >> 29) & 1U) != 0U;
+                if (other) e.access = 2;
                 return store(stmt, locals, e, kind + (other ? 1 : 0));
             }
             case 1570: {  // item_get_type (0x1401D15DC): dest, item kind
@@ -1160,6 +1168,7 @@ private:
             case 2110: return arith(stmt, locals, e, true, a0 <= a1 ? a0 : a1);
             case 2111: return arith(stmt, locals, e, true, a0 >= a1 ? a0 : a1);
             case 2112:  // low <= x < high (0x1400A6320)
+                e.access = a0 < a1 ? 0 : a0 >= a2 ? 1 : 2;
                 return a2 != std::numeric_limits<std::int32_t>::min() &&
                        arith(stmt, locals, e, true, a0 < a1 ? a1 : a0 >= a2 ? a2 - 1 : a0);
             case 700: return load_pos(a0, a1, e);  // copy_position (0x1401CAA95): position, source
@@ -1174,7 +1183,9 @@ private:
             }
             case 720:  // position_move_x, _y, _z (0x1401CB46D on): position, centimetres, 0 its own axis, else the world's
             case 721:
-            case 722: return load_pos(a0, a0, e) && (move_pos(e.pos, op - 720U, v[1], v[2] != 0), true);
+            case 722:
+                e.access = v[2] != 0 ? 1 : 0;
+                return load_pos(a0, a0, e) && (move_pos(e.pos, op - 720U, v[1], v[2] != 0), true);
             case 726:  // position_get_x, _y, _z (0x1401CB6C9 on -> rglRound64 0x1402A1B80): dest, position
             case 727:
             case 728: {
