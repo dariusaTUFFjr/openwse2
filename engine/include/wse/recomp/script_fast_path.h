@@ -10,8 +10,8 @@
 // operations below 68%; map, eq + party_slot_eq about 40%.
 //
 // Each operation does exactly what the retail handler does (read from its disassembly, cited at
-// each). Any case the handler would report as a script error, write through a global variable,
-// or otherwise leave the common path for goes to the translated `execute` instead, before this
+// each). Any case the handler would report as a script error, or otherwise leave the common path
+// for, goes to the translated `execute` instead, before this
 // code has changed anything. A statement the WSE2 opcode-override table claims (Lua), and every
 // statement while `g_skipStatement` is set, also go there.
 //
@@ -23,6 +23,11 @@
 // Only for the builds it knows (v1.1.5.6 and v1.1.5.8): `matches_build` checks the global
 // addresses (PDB) and the jump-table entries of these opcodes before anything is turned on, and
 // picks that build's addresses.
+//
+// Trial operations (`kFirstTrial` on) are read from v1.1.5.6's disassembly like the others, but
+// v1.1.5.8's code was not at hand, only its place for them. In native mode the game still runs each
+// of them, and its result stands, until this code has given the same telling answer `kTrialMatches`
+// times for that kind of access; one difference switches the operation off for the rest of the run.
 
 #pragma once
 
@@ -77,7 +82,7 @@ struct Handled {
     std::uint64_t handler_va_1158;  // v1.1.5.8: the same code (compared instruction by instruction)
     const char* name;
 };
-inline constexpr std::array<Handled, 51> kHandled{{
+inline constexpr std::array<Handled, 103> kHandled{{
     {30, 0x1401C6585ULL, 0x1401CCB05ULL, "ge"},
     {31, 0x1401C6592ULL, 0x1401CCB12ULL, "eq"},
     {525, 0x1401C9EB2ULL, 0x1401D0432ULL, "agent_get_slot"},
@@ -132,7 +137,66 @@ inline constexpr std::array<Handled, 51> kHandled{{
     {2703, 0x1401E0CD7ULL, 0x1401E7257ULL, "item_get_head_armor"},
     {2704, 0x1401E0D22ULL, 0x1401E72A2ULL, "item_get_body_armor"},
     {2705, 0x1401E0D6DULL, 0x1401E72EDULL, "item_get_leg_armor"},
+    // On trial (2026-12-22, issue 17's battle report, Prophesy of Pendor: 1541 was 9 of the 15 ms
+    // its `mst_lead_charge` trigger takes every 0.2 s). The v1.1.5.8 entries are v1.1.5.6's plus
+    // 0x6580, the distance of every handler above, those on both sides of these included.
+    {1541, 0x1401D110EULL, 0x1401D768EULL, "troop_get_inventory_slot"},
+    {2171, 0x1401DDAABULL, 0x1401E402BULL, "store_character_level"},
+    // On trial (2026-12-22): the rest of the reports' slow triggers that only read or write a field,
+    // and the most used such operations of the installed modules.
+    {153, 0x1401C7096ULL, 0x1401CD616ULL, "troop_is_guarantee_ranged"},
+    {154, 0x1401C70D1ULL, 0x1401CD651ULL, "troop_is_guarantee_horse"},
+    {505, 0x1401C9A85ULL, 0x1401D0005ULL, "agent_set_slot"},
+    {506, 0x1401C9AC9ULL, 0x1401D0049ULL, "quest_set_slot"},
+    {507, 0x1401C9B0DULL, 0x1401D008DULL, "item_set_slot"},
+    {526, 0x1401C9F33ULL, 0x1401D04B3ULL, "quest_get_slot"},
+    {560, 0x1401CA4D7ULL, 0x1401D0A57ULL, "troop_slot_ge"},
+    {561, 0x1401CA532ULL, 0x1401D0AB2ULL, "party_slot_ge"},
+    {562, 0x1401CA574ULL, 0x1401D0AF4ULL, "faction_slot_ge"},
+    {565, 0x1401CA648ULL, 0x1401D0BC8ULL, "agent_slot_ge"},
+    {566, 0x1401CA68DULL, 0x1401D0C0DULL, "quest_slot_ge"},
+    {567, 0x1401CA6D2ULL, 0x1401D0C52ULL, "item_slot_ge"},
+    {700, 0x1401CAA95ULL, 0x1401D1015ULL, "copy_position"},
+    {701, 0x1401CABB4ULL, 0x1401D1134ULL, "init_position"},
+    {712, 0x1401CAF6AULL, 0x1401D14EAULL, "get_sq_distance_between_positions"},
+    {720, 0x1401CB46DULL, 0x1401D19EDULL, "position_move_x"},
+    {721, 0x1401CB4F5ULL, 0x1401D1A75ULL, "position_move_y"},
+    {722, 0x1401CB558ULL, 0x1401D1AD8ULL, "position_move_z"},
+    {726, 0x1401CB6C9ULL, 0x1401D1C49ULL, "position_get_x"},
+    {727, 0x1401CB722ULL, 0x1401D1CA2ULL, "position_get_y"},
+    {728, 0x1401CB77BULL, 0x1401D1CFBULL, "position_get_z"},
+    {729, 0x1401CB7D4ULL, 0x1401D1D54ULL, "position_set_x"},
+    {730, 0x1401CB81EULL, 0x1401D1D9EULL, "position_set_y"},
+    {731, 0x1401CB868ULL, 0x1401D1DE8ULL, "position_set_z"},
+    {1537, 0x1401D0CE4ULL, 0x1401D7264ULL, "troop_inventory_slot_get_item_amount"},
+    {1540, 0x1401D10A5ULL, 0x1401D7625ULL, "troop_get_inventory_capacity"},
+    {1542, 0x1401D11FEULL, 0x1401D777EULL, "troop_get_inventory_slot_modifier"},
+    {1543, 0x1401D12FEULL, 0x1401D787EULL, "troop_set_inventory_slot"},
+    {1544, 0x1401D139CULL, 0x1401D791CULL, "troop_set_inventory_slot_modifier"},
+    {1570, 0x1401D15DCULL, 0x1401D7B5CULL, "item_get_type"},
+    {1608, 0x1401D189EULL, 0x1401D7E1EULL, "party_get_current_terrain"},
+    {1650, 0x1401D2769ULL, 0x1401D8CE9ULL, "party_get_num_companion_stacks"},
+    {1652, 0x1401D27FFULL, 0x1401D8D7FULL, "party_stack_get_troop_id"},
+    {1653, 0x1401D286CULL, 0x1401D8DECULL, "party_stack_get_size"},
+    {1654, 0x1401D28D8ULL, 0x1401D8E58ULL, "party_stack_get_num_wounded"},
+    {1694, 0x1401D3622ULL, 0x1401D9BA2ULL, "party_get_attached_to"},
+    {1707, 0x1401D3A36ULL, 0x1401D9FB6ULL, "agent_is_non_player"},
+    {1712, 0x1401D3D37ULL, 0x1401DA2B7ULL, "agent_is_active"},
+    {1718, 0x1401D3ED9ULL, 0x1401DA459ULL, "agent_get_troop_id"},
+    {1726, 0x1401D4333ULL, 0x1401DA8B3ULL, "agent_get_wielded_item"},
+    {1765, 0x1401D5439ULL, 0x1401DB9B9ULL, "agent_get_group"},
+    {2071, 0x1401DC69AULL, 0x1401E2C1AULL, "store_trigger_param_1"},
+    {2072, 0x1401DC6B1ULL, 0x1401E2C31ULL, "store_trigger_param_2"},
+    {2073, 0x1401DC6C8ULL, 0x1401E2C48ULL, "store_trigger_param_3"},
+    {2110, 0x1401DD09EULL, 0x1401E361EULL, "val_min"},
+    {2111, 0x1401DD0CCULL, 0x1401E364CULL, "val_max"},
+    {2112, 0x1401DD0FAULL, 0x1401E367AULL, "val_clamp"},
+    {2172, 0x1401DDAF2ULL, 0x1401E4072ULL, "store_attribute_level"},
+    {2176, 0x1401DDC3FULL, 0x1401E41BFULL, "store_proficiency_level"},
+    {2700, 0x1401E0BE3ULL, 0x1401E7163ULL, "item_get_weight"},
 }};
+inline constexpr std::size_t kFirstTrial = 51;
+inline constexpr std::uint32_t kTrialMatches = 256;
 
 // The builds this knows. `execute`'s switch: opcode - 30 indexes 32-bit image offsets (2738
 // slots) at `jump_table` (v1.1.5.6: 0x1401E2470).
@@ -184,62 +248,16 @@ inline void wr(std::uint64_t va, T v) {
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(va)), &v, sizeof(T));
 }
 
-inline int handled_index(std::uint32_t op) {
-    switch (op) {
-        case 30: return 0;
-        case 31: return 1;
-        case 525: return 2;
-        case 541: return 3;
-        case 545: return 4;
-        case 710: return 5;
-        case 1702: return 6;
-        case 1704: return 7;
-        case 1710: return 8;
-        case 1770: return 9;
-        case 1788: return 10;
-        case 520: return 11;
-        case 521: return 12;
-        case 2190: return 13;
-        case 2204: return 14;
-        case 2281: return 15;
-        case 32: return 16;
-        case 33: return 17;
-        case 132: return 18;
-        case 151: return 19;
-        case 502: return 20;
-        case 522: return 21;
-        case 540: return 22;
-        case 542: return 23;
-        case 1506: return 24;
-        case 1609: return 25;
-        case 2105: return 26;
-        case 2133: return 27;
-        case 2173: return 28;
-        case 500: return 29;
-        case 501: return 30;
-        case 527: return 31;
-        case 546: return 32;
-        case 547: return 33;
-        case 2106: return 34;
-        case 2107: return 35;
-        case 2108: return 36;
-        case 2109: return 37;
-        case 2119: return 38;
-        case 2120: return 39;
-        case 2121: return 40;
-        case 2122: return 41;
-        case 2123: return 42;
-        case 509: return 43;
-        case 529: return 44;
-        case 1507: return 45;
-        case 1804: return 46;
-        case 2671: return 47;
-        case 2703: return 48;
-        case 2704: return 49;
-        case 2705: return 50;
-        default: return -1;
-    }
-}
+// Opcode -> index in kHandled, -1 for the others: one load, asked for every statement.
+inline constexpr std::uint32_t kOpcodeEnd = 2768;  // `execute`'s switch: 30 to 2767
+inline constexpr auto kIndexOf = [] {
+    std::array<std::int8_t, kOpcodeEnd> table{};
+    table.fill(-1);
+    for (std::size_t i = 0; i < kHandled.size(); ++i) table[kHandled[i].opcode] = static_cast<std::int8_t>(i);
+    return table;
+}();
+static_assert(kHandled.size() <= 127);
+inline int handled_index(std::uint32_t op) { return op < kOpcodeEnd ? kIndexOf[op] : -1; }
 
 // x86 `cvttss2si r64`: truncation; NaN and out-of-range give INT64_MIN.
 inline std::int64_t cvttss2si64(float f) {
@@ -254,14 +272,15 @@ inline constexpr int kSlotWrite = 100;
 // What one statement does: its condition, and the one value or position it writes.
 struct Effects {
     bool cond = true;
-    // 0 none, 1 a register, 17 a local variable (`returnValue`'s tags), kSlotWrite a game slot
+    // 0 none, 1 a register, 2 a global variable, 17 a local variable (`returnValue`'s tags), kSlotWrite a game slot
     // written directly (faction_set_slot).
     int dest_kind = 0;
     std::uint64_t dest_va = 0;
     bool reads_dest = false;  // val_add: the destination is also an input, never poisoned in shadow
     std::int64_t value = 0;
     int pos_index = -1;  // agent_get_position: the position register written
-    std::uint8_t pos[64] = {};
+    std::uint8_t pos[64];  // set with pos_index (not cleared for every statement)
+    int access = 0;  // a trial operation's kind of access (0..2), each with its own trial
 };
 
 class ScriptFastPath {
@@ -294,11 +313,15 @@ public:
                 continue;
             }
             bool entries = true;
-            for (const Handled& h : kHandled) {
-                const std::uint64_t want = b == 0 ? h.handler_va : h.handler_va_1158;
-                entries = entries && image_base + read_u32(ref.jump_table + 4ULL * (h.opcode - 30U)) == want;
+            std::array<bool, kHandled.size()> match{};
+            for (std::size_t i = 0; i < kHandled.size(); ++i) {
+                const Handled& h = kHandled[i];
+                match[i] = image_base + read_u32(ref.jump_table + 4ULL * (h.opcode - 30U)) == (b == 0 ? h.handler_va : h.handler_va_1158);
+                if (i < kFirstTrial) entries = entries && match[i];
             }
             if (!entries) continue;
+            // A trial operation with another entry is only left out itself.
+            for (std::size_t i = kFirstTrial; i < kHandled.size(); ++i) off_[i].store(!match[i], std::memory_order_relaxed);
             layout = l;
             build_name = ref.name;
             return true;
@@ -363,6 +386,7 @@ public:
             }
             return;
         }
+        if (static_cast<std::size_t>(hi) >= kFirstTrial && !trial_passed(op, hi, e, res, sets_skip, s)) return;
         detail::wr<std::uint8_t>(layout.script_error, 0);
         if (e.dest_kind != 0) detail::wr<std::int64_t>(e.dest_va, e.value);
         if (e.pos_index >= 0) std::memcpy(pos_ptr(e.pos_index), e.pos, sizeof(e.pos));
@@ -371,13 +395,47 @@ public:
     }
 
     static bool round_like_game_for_test(float x, std::int64_t& out) { return round_like_game(x, out); }
+    bool is_off_for_test(std::uint32_t op) const {
+        return off_[static_cast<std::size_t>(detail::handled_index(op))].load(std::memory_order_relaxed);
+    }
     std::uint64_t shadow_checked() const { return checked_.load(std::memory_order_relaxed); }
     std::uint64_t shadow_differed() const { return differed_.load(std::memory_order_relaxed); }
 
 private:
     std::array<std::atomic<bool>, kHandled.size()> off_{};
+    struct Trial {
+        std::atomic<std::uint32_t> matches{0};
+        std::atomic<std::int64_t> last{0};
+    };
+    std::array<Trial, (kHandled.size() - kFirstTrial) * 3> trials_{};
     std::atomic<std::uint64_t> checked_{0};
     std::atomic<std::uint64_t> differed_{0};
+
+    // True once the operation is trusted for this kind of access. Until then the game runs the
+    // statement (false: done) and its result is compared.
+    bool trial_passed(std::uint32_t op, int hi, const Effects& e, bool res, bool sets_skip, CpuState* s) {
+        Trial& trial = trials_[(static_cast<std::size_t>(hi) - kFirstTrial) * 3U + static_cast<std::size_t>(e.access)];
+        if (trial.matches.load(std::memory_order_relaxed) >= kTrialMatches) return true;
+        // Only an answer that could not match by accident counts: a write that changes something, a
+        // value other than 0 and -1 (what unused fields hold), or one unlike the answer before it.
+        const std::int64_t now = e.dest_kind != 0 ? e.value : (e.cond ? 1 : 0);
+        bool telling = false;
+        if (e.pos_index >= 0) {
+            telling = std::memcmp(pos_ptr(e.pos_index), e.pos, sizeof(e.pos)) != 0;
+        } else if (e.dest_kind == kSlotWrite) {
+            telling = detail::rd<std::int64_t>(e.dest_va) != e.value;
+        } else {
+            telling = (e.dest_kind != 0 && now != 0 && now != -1) || trial.last.load(std::memory_order_relaxed) != now;
+        }
+        orig(s);
+        if (s->unwind_rsp != 0 || !compare(op, hi, e, res, sets_skip, s)) return false;
+        trial.last.store(now, std::memory_order_relaxed);
+        if (telling && trial.matches.fetch_add(1, std::memory_order_relaxed) + 1 == kTrialMatches && log_fn) {
+            log_fn("script fast path: op" + std::to_string(op) + " " + kHandled[static_cast<std::size_t>(hi)].name +
+                   " passed its trial (access " + std::to_string(e.access) + ")\n");
+        }
+        return false;
+    }
 
     void* pos_ptr(int index) const {
         return reinterpret_cast<void*>(static_cast<std::uintptr_t>(layout.positions() + 64ULL * static_cast<std::uint32_t>(index)));
@@ -404,8 +462,9 @@ private:
         return val;
     }
 
-    // `returnValue` (0x1401C6280) for a register or a local variable; false for a global
-    // variable (its vector may grow) or a tag it reports as an error.
+    // `returnValue` (0x1401C6280) for a register, a local variable or a global variable inside its
+    // vector (`mbSlots::set` 0x140218550 only grows it past the end); false for the rest: a global
+    // outside it, or a tag it reports as an error.
     bool dest(std::uint64_t stmt, std::uint64_t locals, Effects& e) const {
         const int tag = detail::rd<std::uint8_t>(stmt + 0xF) & 0x7F;
         const auto idx = static_cast<std::int64_t>(detail::rd<std::int32_t>(stmt + 8));
@@ -413,6 +472,11 @@ private:
             e.dest_va = layout.registers() + 8 * idx;
         } else if (tag == 17) {
             e.dest_va = locals + 8 * idx;
+        } else if (tag == 2) {
+            const auto begin = detail::rd<std::uint64_t>(layout.globals_vec());
+            const auto end = detail::rd<std::uint64_t>(layout.globals_vec() + 8);
+            if (idx < 0 || idx >= static_cast<std::int64_t>(end - begin) >> 3) return false;
+            e.dest_va = begin + 8ULL * static_cast<std::uint64_t>(idx);
         } else {
             return false;
         }
@@ -428,6 +492,7 @@ private:
             const auto idx = static_cast<std::int64_t>(static_cast<std::int32_t>(raw & 0x00FFFFFFFFFFFFFFLL));
             if (tag == 1 && layout.registers() + 8 * idx == va) return true;
             if (tag == 17 && locals + 8 * idx == va) return true;
+            if (tag == 2 && detail::rd<std::uint64_t>(layout.globals_vec()) + 8ULL * static_cast<std::uint64_t>(idx) == va) return true;
         }
         return false;
     }
@@ -521,6 +586,52 @@ private:
         e.dest_kind = kSlotWrite;
         e.dest_va = begin + 8ULL * static_cast<std::uint32_t>(i);
         e.value = value;
+        return true;
+    }
+
+    // A slot of a troop's equipment (10) and bag (`mbTroop::operator[]`, 8-byte mbItem: +0 the item
+    // kind, +4 the amount used up or the hit points, +7 the modifier); 0 sends it to the game. The bag
+    // (`getNumInventorySlots` 0x140246810) has 90 slots for a regular troop, at least 30 for a hero
+    // (more with inventory management, which the game works out).
+    std::uint64_t inventory_slot(std::int32_t troop_id, std::int32_t slot, Effects& e) const {
+        const std::uint64_t t = troop(troop_id);
+        if (t == 0) return 0;
+        const bool hero = (detail::rd<std::uint32_t>(t + 0x128) & 0x10U) != 0U;
+        if (slot < 0 || slot >= (hero ? 40 : 100)) return 0;
+        e.access = slot < 10 ? 0 : hero ? 1 : 2;
+        return slot < 10 ? t + 0x9B8 + 8ULL * static_cast<std::uint32_t>(slot)
+                         : t + 0x1A0 + 8ULL * static_cast<std::uint32_t>(slot - 10);
+    }
+    // `mbItem::initializeFlags` (0x14010D470) gives horses, shields and type 19 their hit points;
+    // for the other kinds it leaves the amount at 0 when it is 0.
+    bool plain_item(std::int32_t kind) const {
+        if (kind == -1) return true;
+        const std::uint64_t it = item_kind(kind);
+        const auto type = it != 0 ? detail::rd<std::uint8_t>(it + 0x6C0) : std::uint8_t{1};
+        return type != 1 && type != 7 && type != 19;
+    }
+    // `mbParty::getStack` (0x1401BB210): 28 bytes each at party +0x160, count at +0x178; 0 when the
+    // handler would do nothing.
+    std::uint64_t party_stack(std::int32_t party_id, std::int32_t stack) const {
+        const std::uint64_t p = party(party_id);
+        if (p == 0 || stack < 0 || stack >= detail::rd<std::int32_t>(p + 0x178)) return 0;
+        return detail::rd<std::uint64_t>(p + 0x160) + 0x1CULL * static_cast<std::uint32_t>(stack);
+    }
+    // The `*_slot_ge` conditions (0x1401CA517): `slots` 0 (an invalid object) goes to the game.
+    static bool slot_ge(std::uint64_t slots, std::int32_t i, std::int64_t value, Effects& e) {
+        e.cond = slot_in_range(i) && slot_get(slots, i) >= value;
+        return true;
+    }
+    bool store(std::uint64_t stmt, std::uint64_t locals, Effects& e, std::int64_t value) const {
+        e.value = value;
+        return dest(stmt, locals, e);
+    }
+    std::int32_t fixed_point() const { return detail::rd<std::int32_t>(layout.basic_game + 0x1F8); }
+    // Position register `p` into `e.pos`, to be changed and written back.
+    bool load_pos(std::int32_t p, std::int32_t from, Effects& e) const {
+        if (!position_ok(p) || !position_ok(from)) return false;
+        std::memcpy(e.pos, pos_ptr(from), sizeof(e.pos));
+        e.pos_index = p;
         return true;
     }
 
@@ -810,6 +921,228 @@ private:
                 e.value = static_cast<std::int64_t>(detail::rd<std::int32_t>(it + 0x6F8));
                 return true;
             }
+            // Trial operations.
+            case 1541: {  // troop_get_inventory_slot (0x1401D110E): dest, troop, slot
+                const std::uint64_t item = inventory_slot(a1, a2, e);
+                return item != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(item));
+            }
+            case 1542: {  // troop_get_inventory_slot_modifier (0x1401D11FE): dest, troop, slot
+                const std::uint64_t item = inventory_slot(a1, a2, e);
+                if (item == 0) return false;
+                const auto modifier = detail::rd<std::uint8_t>(item + 7);
+                return store(stmt, locals, e, modifier < 0x2B ? modifier : 0);
+            }
+            case 1537: {  // troop_inventory_slot_get_item_amount (0x1401D0CE4 -> mbItem::getRemainingAmmo)
+                const std::uint64_t item = inventory_slot(a1, a2, e);
+                if (item == 0) return false;
+                const auto kind = detail::rd<std::int32_t>(item);
+                std::int32_t most = 0;
+                if (kind >= 0) {
+                    const std::uint64_t it = item_kind(kind);
+                    if (it == 0) return false;
+                    most = detail::rd<std::int32_t>(it + 0x704);
+                    // "Large bag" adds an eighth or so (0x14010D6F4): left to the game.
+                    if (most != 0 && detail::rd<std::uint8_t>(item + 7) == 0x2A) return false;
+                }
+                return store(stmt, locals, e, most - static_cast<std::int32_t>(detail::rd<std::uint8_t>(item + 4)));
+            }
+            case 1543: {  // troop_set_inventory_slot (0x1401D12FE -> mbItem::setItemKind): troop, slot, item kind
+                const std::uint64_t item = inventory_slot(a0, a1, e);
+                if (item == 0 || !plain_item(a2)) return false;
+                e.dest_kind = kSlotWrite;
+                e.dest_va = item;
+                e.value = static_cast<std::int64_t>(static_cast<std::uint32_t>(a2));
+                return true;
+            }
+            case 1544: {  // troop_set_inventory_slot_modifier (0x1401D139C -> mbItem::setModifier): troop, slot, modifier
+                const std::uint64_t item = inventory_slot(a0, a1, e);
+                if (item == 0 || a2 < 0 || a2 >= 0x2B) return false;
+                const auto old = detail::rd<std::uint64_t>(item);
+                // Ammunition's amount is cleared, other kinds keep theirs: the same when it is 0.
+                if (!plain_item(static_cast<std::int32_t>(old)) || ((old >> 32) & 0xFFU) != 0U) return false;
+                e.dest_kind = kSlotWrite;
+                e.dest_va = item;
+                e.value = static_cast<std::int64_t>((old & 0x00FFFFFFFFFFFFFFULL) | (static_cast<std::uint64_t>(a2) << 56));
+                return true;
+            }
+            case 1540: {  // troop_get_inventory_capacity (0x1401D10A5): dest, troop; a hero's needs its skill
+                const std::uint64_t t = troop(a1);
+                return t != 0 && (detail::rd<std::uint32_t>(t + 0x128) & 0x10U) == 0U && store(stmt, locals, e, 100);
+            }
+            case 2171: {  // store_character_level (0x1401DDAAB): dest, troop
+                const std::uint64_t t = troop(a1);
+                return t != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(t + 0x198));
+            }
+            case 2172: {  // store_attribute_level (0x1401DDAF2): dest, troop, attribute
+                const std::uint64_t t = troop(a1);
+                return t != 0 && a2 >= 0 && a2 < 4 &&
+                       store(stmt, locals, e, detail::rd<std::int32_t>(t + 0x140 + 4ULL * static_cast<std::uint32_t>(a2)));
+            }
+            case 2176: {  // store_proficiency_level (0x1401DDC3F): dest, troop, proficiency (float, truncated)
+                const std::uint64_t t = troop(a1);
+                std::int64_t r = 0;
+                return t != 0 && a2 >= 0 && a2 < 7 &&
+                       truncate32(detail::rd<float>(t + 0x168 + 4ULL * static_cast<std::uint32_t>(a2)), r) && store(stmt, locals, e, r);
+            }
+            case 153:    // troop_is_guarantee_ranged (0x1401C7096): flag bit 26
+            case 154: {  // troop_is_guarantee_horse (0x1401C70D1): flag bit 24
+                const std::uint64_t t = troop(a0);
+                if (t == 0) return false;
+                e.cond = ((detail::rd<std::uint32_t>(t + 0x128) >> (op == 153 ? 26U : 24U)) & 1U) != 0U;
+                return true;
+            }
+            case 1652: {  // party_stack_get_troop_id (0x1401D27FF): dest, party, stack
+                const std::uint64_t st = party_stack(a1, a2);
+                return st != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(st + 4));
+            }
+            case 1653: {  // party_stack_get_size (0x1401D286C)
+                const std::uint64_t st = party_stack(a1, a2);
+                return st != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(st));
+            }
+            case 1654: {  // party_stack_get_num_wounded (0x1401D28D8)
+                const std::uint64_t st = party_stack(a1, a2);
+                return st != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(st + 0x10));
+            }
+            case 1650: {  // party_get_num_companion_stacks (0x1401D2769 -> 0x1401C1980): the stacks before the first prisoners
+                const std::uint64_t p = party(a1);
+                if (p == 0) return false;
+                const auto n = detail::rd<std::int32_t>(p + 0x178);
+                const auto stacks = detail::rd<std::uint64_t>(p + 0x160);
+                std::int32_t i = 0;
+                while (i < n && (detail::rd<std::uint8_t>(stacks + 0x1CULL * static_cast<std::uint32_t>(i) + 8) & 1U) == 0U) ++i;
+                return store(stmt, locals, e, i);
+            }
+            case 1608: {  // party_get_current_terrain (0x1401D189E): dest, party
+                const std::uint64_t p = party(a1);
+                return p != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(p + 0x5268));
+            }
+            case 1694: {  // party_get_attached_to (0x1401D3622): dest, party
+                const std::uint64_t p = party(a1);
+                return p != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(p + 0x1A8));
+            }
+            case 505: {  // agent_set_slot (0x1401C9A85): agent, slot, value
+                const std::uint64_t ag = agent(a0);
+                return ag != 0 && slot_set(ag + 0xF8, a1, v[2], e);
+            }
+            case 506: {  // quest_set_slot (0x1401C9AC9): quest, slot, value
+                const std::uint64_t q = quest(a0);
+                return q != 0 && slot_set(q + 0x6A0, a1, v[2], e);
+            }
+            case 507: {  // item_set_slot (0x1401C9B0D): item kind, slot, value
+                const std::uint64_t it = item_kind(a0);
+                return it != 0 && slot_set(it + 0x120, a1, v[2], e);
+            }
+            case 526: {  // quest_get_slot (0x1401C9F33): dest, quest, slot
+                const std::uint64_t q = quest(a1);
+                return q != 0 && slot_in_range(a2) && store(stmt, locals, e, slot_get(q + 0x6A0, a2));
+            }
+            case 560: {  // troop_slot_ge (0x1401CA4D7): troop, slot, value
+                const std::uint64_t t = troop(a0);
+                return t != 0 && slot_ge(t + 0xA08, a1, v[2], e);
+            }
+            case 561: {  // party_slot_ge (0x1401CA532)
+                const std::uint64_t p = party(a0);
+                return p != 0 && slot_ge(p + 0x52D0, a1, v[2], e);
+            }
+            case 562: {  // faction_slot_ge (0x1401CA574)
+                const std::uint64_t f = faction(a0);
+                return f != 0 && slot_ge(f + 0xE0, a1, v[2], e);
+            }
+            case 565: {  // agent_slot_ge (0x1401CA648)
+                const std::uint64_t ag = agent(a0);
+                return ag != 0 && slot_ge(ag + 0xF8, a1, v[2], e);
+            }
+            case 566: {  // quest_slot_ge (0x1401CA68D)
+                const std::uint64_t q = quest(a0);
+                return q != 0 && slot_ge(q + 0x6A0, a1, v[2], e);
+            }
+            case 567: {  // item_slot_ge (0x1401CA6D2)
+                const std::uint64_t it = item_kind(a0);
+                return it != 0 && slot_ge(it + 0x120, a1, v[2], e);
+            }
+            case 1707: {  // agent_is_non_player (0x1401D3A36 -> mbAgent::isBot 0x14002B980)
+                const std::uint64_t ag = agent(a0);
+                if (ag == 0) return false;
+                e.cond = detail::rd<std::int32_t>(ag + 0x2A0) == 1;
+                return true;
+            }
+            case 1712:  // agent_is_active (0x1401D3D37 -> mbMission::isValidAgent 0x14013C310): no error
+                if (detail::rd<std::uint64_t>(layout.mission) == 0) return false;
+                e.cond = agent(a0) != 0;
+                return true;
+            case 1718: {  // agent_get_troop_id (0x1401D3ED9): dest, agent
+                const std::uint64_t ag = agent(a1);
+                return ag != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(ag + 0x2C8));
+            }
+            case 1765: {  // agent_get_group (0x1401D5439): dest, agent
+                const std::uint64_t ag = agent(a1);
+                return ag != 0 && store(stmt, locals, e, detail::rd<std::int32_t>(ag + 0x9FC));
+            }
+            case 1726: {  // agent_get_wielded_item (0x1401D4333 -> 0x14002D1A0): dest, agent, hand (0 right, 1 left)
+                const std::uint64_t ag = agent(a1);
+                if (ag == 0 || a2 < 0 || a2 >= 2) return false;
+                const auto slot = detail::rd<std::int32_t>(ag + 0xA78 + 4ULL * static_cast<std::uint32_t>(a2));
+                if (slot > 3) return false;  // m_itemAlternativeUsages has 4
+                if (slot < 0 || (a2 != 0 && detail::rd<std::uint8_t>(ag + 0xA88) != 0)) return store(stmt, locals, e, -1);
+                const auto kind = detail::rd<std::int32_t>(ag + 0xA1C + 8ULL * static_cast<std::uint32_t>(slot));
+                if (kind < 0) return store(stmt, locals, e, -1);
+                const std::uint64_t it = item_kind(kind);
+                if (it == 0) return false;
+                // The other use of an item with "next item as melee" is the next item kind.
+                const bool other = detail::rd<std::int32_t>(ag + 0xA8C + 4ULL * static_cast<std::uint32_t>(slot)) != 0 &&
+                                   ((detail::rd<std::uint32_t>(it + 0x6C0) >> 29) & 1U) != 0U;
+                return store(stmt, locals, e, kind + (other ? 1 : 0));
+            }
+            case 1570: {  // item_get_type (0x1401D15DC): dest, item kind
+                const std::uint64_t it = item_kind(a1);
+                return it != 0 && store(stmt, locals, e, detail::rd<std::uint8_t>(it + 0x6C0));
+            }
+            case 2700: {  // item_get_weight (0x1401E0BE3): dest, item kind; times the fixed point multiplier
+                const std::uint64_t it = item_kind(a1);
+                std::int64_t r = 0;
+                return it != 0 && truncate32(static_cast<float>(fixed_point()) * detail::rd<float>(it + 0x6FC), r) &&
+                       store(stmt, locals, e, r);
+            }
+            case 2071:  // store_trigger_param_1..3 (0x1401DC69A): dest
+            case 2072:
+            case 2073: return store(stmt, locals, e, detail::rd<std::int64_t>(layout.basic_game + 0x170 + 8ULL * (op - 2071U)));
+            // val_min, val_max, val_clamp (0x1401DD09E on): 32-bit, unlike the other arithmetic.
+            case 2110: return arith(stmt, locals, e, true, a0 <= a1 ? a0 : a1);
+            case 2111: return arith(stmt, locals, e, true, a0 >= a1 ? a0 : a1);
+            case 2112:  // low <= x < high (0x1400A6320)
+                return a2 != std::numeric_limits<std::int32_t>::min() &&
+                       arith(stmt, locals, e, true, a0 < a1 ? a1 : a0 >= a2 ? a2 - 1 : a0);
+            case 700: return load_pos(a0, a1, e);  // copy_position (0x1401CAA95): position, source
+            case 701:                              // init_position (0x1401CABB4)
+                if (!position_ok(a0)) return false;
+                std::memcpy(e.pos, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(layout.identity_rows)), 64);
+                e.pos_index = a0;
+                return true;
+            case 712: {  // get_sq_distance_between_positions (0x1401CAF6A): dest, position, position
+                if (!position_ok(a1) || !position_ok(a2)) return false;
+                return store(stmt, locals, e, sq_distance_cm(a1, a2));
+            }
+            case 720:  // position_move_x, _y, _z (0x1401CB46D on): position, centimetres, 0 its own axis, else the world's
+            case 721:
+            case 722: return load_pos(a0, a0, e) && (move_pos(e.pos, op - 720U, v[1], v[2] != 0), true);
+            case 726:  // position_get_x, _y, _z (0x1401CB6C9 on -> rglRound64 0x1402A1B80): dest, position
+            case 727:
+            case 728: {
+                if (!position_ok(a1)) return false;
+                float x = 0.0f;
+                std::memcpy(&x, static_cast<const char*>(pos_ptr(a1)) + 48 + 4 * (op - 726U), 4);
+                x *= static_cast<float>(fixed_point());
+                std::int64_t r = 0;
+                return round_like_game(x, r) && store(stmt, locals, e, r);
+            }
+            case 729:  // position_set_x, _y, _z (0x1401CB7D4 on): position, value
+            case 730:
+            case 731: {
+                if (fixed_point() == 0 || !load_pos(a0, a0, e)) return false;
+                const float x = static_cast<float>(v[1]) / static_cast<float>(fixed_point());
+                std::memcpy(e.pos + 48 + 4 * (op - 729U), &x, 4);
+                return true;
+            }
             default: return false;
         }
     }
@@ -831,6 +1164,49 @@ private:
         const float sum_xy = xx + yy;
         const float sum = sum_xy + zz;
         return std::sqrt(sum);
+    }
+
+    // The same without the root (`lengthSquared` 0x1403199D0), times 100.0f, truncated to an int64.
+    std::int64_t sq_distance_cm(std::int32_t p1, std::int32_t p2) const {
+#pragma clang fp contract(off)
+        float a[3];
+        float b[3];
+        std::memcpy(a, static_cast<const char*>(pos_ptr(p1)) + 48, sizeof(a));
+        std::memcpy(b, static_cast<const char*>(pos_ptr(p2)) + 48, sizeof(b));
+        const float dx = a[0] - b[0];
+        const float dy = a[1] - b[1];
+        const float dz = a[2] - b[2];
+        const float xx = dx * dx;
+        const float yy = dy * dy;
+        const float zz = dz * dz;
+        const float sum_xy = xx + yy;
+        const float sum = sum_xy + zz;
+        const float cm = sum * 100.0f;
+        return detail::cvttss2si64(cm);
+    }
+
+    // position_move_*: the origin (row 3) moved by `cm` / 100 along row `axis`, or along the world's axis.
+    static void move_pos(std::uint8_t* pos, std::uint32_t axis, std::int64_t cm, bool world) {
+#pragma clang fp contract(off)
+        float m[16];
+        std::memcpy(m, pos, sizeof(m));
+        const float d = static_cast<float>(cm) / 100.0f;
+        if (world) {
+            m[12 + axis] = d + m[12 + axis];
+        } else {
+            for (std::uint32_t i = 0; i < 3; ++i) {
+                const float step = d * m[4 * axis + i];
+                m[12 + i] = step + m[12 + i];
+            }
+        }
+        std::memcpy(pos, m, sizeof(m));
+    }
+
+    // `cvttss2si r32`; false outside the int32 range or for NaN (left to the game).
+    static bool truncate32(float x, std::int64_t& out) {
+        if (!(x >= -2147483648.0f && x < 2147483648.0f)) return false;
+        out = static_cast<std::int32_t>(x);
+        return true;
     }
 
     // `mbParty::getPosition` (0x1401C30D0, party + 0xA8) of both.

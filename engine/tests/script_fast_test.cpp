@@ -2,7 +2,7 @@
 // is_between, party_is_active, troop_has_item_equipped, faction_set_slot, faction_get_slot,
 // troop_slot_eq, faction_slot_eq, troop_get_type, party_get_template_id, val_add, assign,
 // store_troop_faction; then for every module troop/party_set_slot, item_get_slot, item_slot_eq,
-// quest_slot_eq and the val_/store_ arithmetic. A synthetic game in heap memory laid out like v1.1.5.6's; the common path,
+// quest_slot_eq and the val_/store_ arithmetic; then the trial operations (2026-12-22). A synthetic game in heap memory laid out like v1.1.5.6's; the common path,
 // each fall-back to the game, and the shadow comparison of every operation. Their own translation
 // unit: recomp_test.cpp is at the WSL compiler's memory limit.
 
@@ -124,6 +124,11 @@ void test_builds() {
         bad_op = 2123;
         sf::ScriptFastPath fp2;
         const bool bad_entry = !fp2.matches_build(pdb, kBase, entry) && fp2.build_name == nullptr;
+        // A trial operation with another entry leaves only itself out (its flag, not the build).
+        bad_op = 1541;
+        sf::ScriptFastPath fp3;
+        const bool trial_entry = fp3.matches_build(pdb, kBase, entry) && fp3.is_off_for_test(1541) && !fp3.is_off_for_test(2171);
+        expect(trial_entry, "script fast: a trial operation's wrong entry turns off that operation alone");
         bad_op = 0;
         auto pdb_off = [&](const char* name) { return std::string(name) == "?g_game@@3PEAVmbGame@@EA" ? 0 : ref_pdb_va(ref, name); };
         const bool bad_global = !fp2.matches_build(pdb_off, kBase, entry);
@@ -347,7 +352,7 @@ void run_all() {
     o = exec(522, {kLocal | 3, 1, 7});
     const bool got_zero = o.orig == 0 && locals[3] == 0;
     expect(got && got_zero && to_game(522, {kReg | 6, 3, 2}) && to_game(522, {kReg | 6, 1, 0x100000}) &&
-               to_game(522, {kGlobal | 1, 1, 2}),
+               to_game(522, {kGlobal | 3, 1, 2}),
            "script fast: faction_get_slot; bad factions, slots and global destinations go to the game");
 
     // troop_slot_eq / faction_slot_eq: a slot outside 0..0x100000 is false, past the vector 0.
@@ -363,8 +368,8 @@ void run_all() {
     const bool fac = o.orig == 0 && locals[4] == 4;
     o = exec(1609, {kLocal | 5, 5});
     const bool tmpl = o.orig == 0 && locals[5] == 12;
-    expect(type && fac && tmpl && to_game(1506, {kReg | 6, 2}) && to_game(1506, {kGlobal | 0, 1}) && to_game(2173, {kReg | 6, 2}) &&
-               to_game(2173, {kGlobal | 0, 1}) && to_game(1609, {kReg | 6, 6}) && to_game(1609, {kGlobal | 0, 5}),
+    expect(type && fac && tmpl && to_game(1506, {kReg | 6, 2}) && to_game(1506, {kGlobal | 3, 1}) && to_game(2173, {kReg | 6, 2}) &&
+               to_game(2173, {kGlobal | 3, 1}) && to_game(1609, {kReg | 6, 6}) && to_game(1609, {kGlobal | 3, 5}),
            "script fast: troop_get_type, store_troop_faction, party_get_template_id; bad ids and globals go to the game");
 
     // val_add (64-bit wrapping) and assign; a global destination goes to the game.
@@ -378,9 +383,13 @@ void run_all() {
     const bool assigned = o.orig == 0 && get64(reg6) == -7;
     o = exec(2133, {kLocal | 4, kGlobal | 1});
     const bool assigned_global = o.orig == 0 && locals[4] == 20;
-    expect(added && wrapped && assigned && assigned_global && to_game(2105, {kGlobal | 1, 1}) && to_game(2133, {kGlobal | 1, 1}) &&
+    expect(added && wrapped && assigned && assigned_global && to_game(2105, {kGlobal | 3, 1}) && to_game(2133, {kGlobal | 3, 1}) &&
                gvars[1] == 20,
-           "script fast: val_add wraps, assign copies; global destinations go to the game");
+           "script fast: val_add wraps, assign copies; global destinations outside the vector go to the game");
+    o = exec(2133, {kGlobal | 2, 31});
+    const bool global_set = o.orig == 0 && gvars[2] == 31;
+    o = exec(2105, {kGlobal | 2, neg(-1)});
+    expect(global_set && o.orig == 0 && gvars[2] == 30, "script fast: a global variable inside the vector is written");
 
     // troop_set_slot / party_set_slot: like faction_set_slot.
     const Out tset = exec(500, {1, 6, 5});
@@ -394,7 +403,7 @@ void run_all() {
     o = exec(527, {kReg | 6, 1, 3});
     const bool item_slot = o.orig == 0 && get64(reg6) == 88;
     expect(item_slot && to_game(527, {kReg | 6, 2, 3}) && to_game(527, {kReg | 6, neg(-1), 3}) && to_game(527, {kReg | 6, 1, 0x100000}) &&
-               to_game(527, {kGlobal | 1, 1, 3}) && res(547, {1, 3, 88}) == 1 && res(547, {1, 3, 87}) == 0 &&
+               to_game(527, {kGlobal | 3, 1, 3}) && res(547, {1, 3, 88}) == 1 && res(547, {1, 3, 87}) == 0 &&
                res(547, {1, 0x100000, 0}) == 0 && res(547, {1, 999, 0}) == 1 && to_game(547, {2, 3, 88}) &&
                res(546, {1, 4, 99}) == 1 && res(546, {1, 4, 98}) == 0 && res(546, {1, neg(-1), 0}) == 0 &&
                to_game(546, {2, 4, 99}) && to_game(546, {neg(-1), 4, 99}),
@@ -425,7 +434,7 @@ void run_all() {
     expect(to_game(2108, {kLocal | 6, 0}) && to_game(2109, {kLocal | 6, 0}) && to_game(2123, {kLocal | 6, 1, 0}) &&
                to_game(2119, {kLocal | 6, 1, 0}) && to_game(2123, {kLocal | 6, static_cast<std::uint64_t>(kMin), neg(-1)}) &&
                to_game(2119, {kLocal | 6, static_cast<std::uint64_t>(kMin), neg(-1)}) && min_div &&
-               to_game(2106, {kGlobal | 1, 1}) && to_game(2120, {kGlobal | 1, 1, 2}) && gvars[1] == 20,
+               to_game(2106, {kGlobal | 3, 1}) && to_game(2120, {kGlobal | 3, 1, 2}) && gvars[1] == 20,
            "script fast: zero divisors, INT64_MIN / -1 and global destinations go to the game");
 
     // 1.1.5.8's larger mbAgent: agent 3 found at the 0x9640 stride.
@@ -523,6 +532,116 @@ void run_all() {
         {2704, {kReg | 6, 1}, 1, reg6, 58, false},
         {2705, {kReg | 6, 1}, 1, reg6, 22, false},
     };
+    // The operations of 2026-12-22 (each also compared with v1.1.5.6's own code under an emulator):
+    // items of troop 1's equipment slot 6 (kind 1, 5 of 30 used, modifier 9), party 5's stack 1.
+    std::vector<std::uint8_t> stacks(2U * 0x1CU, 0);
+    const std::uint64_t slot6 = t1 + 0x9B8 + 8 * 6;
+    put64(slot6, 1ULL | (5ULL << 32) | (9ULL << 56));
+    put32(i1 + 0x6C0, 5);
+    put32(i1 + 0x704, 30);
+    put64(pa5 + 0x160, va(stacks.data()));
+    put32(pa5 + 0x178, 2);
+    put32(va(stacks.data()) + 0x1C, 12);
+    put32(va(stacks.data()) + 0x1C + 4, 34);
+    put32(va(stacks.data()) + 0x1C + 0x10, 56);
+    put32(t1 + 0x128, 0x10 | (1 << 24));
+    put32(t1 + 0x140 + 4 * 2, 17);
+    put32(ag1 + 0x2C8, 68);
+    const std::vector<Case> newer = {
+        {1537, {kReg | 6, 1, 6}, 1, reg6, 25, false},
+        {1542, {kReg | 6, 1, 6}, 1, reg6, 9, false},
+        {1543, {1, 7, 1}, 1, slot6 + 8, 1, false},
+        {1540, {kReg | 6, 0}, 1, reg6, 100, false},
+        {1650, {kReg | 6, 5}, 1, reg6, 2, false},
+        {1652, {kReg | 6, 5, 1}, 1, reg6, 34, false},
+        {1653, {kReg | 6, 5, 1}, 1, reg6, 12, false},
+        {1654, {kReg | 6, 5, 1}, 1, reg6, 56, false},
+        {154, {1}, 1, 0, 0, false},
+        {153, {1}, 0, 0, 0, false},
+        {526, {kReg | 6, 1, 4}, 1, reg6, 99, false},
+        {507, {1, 5, 14}, 1, va(&item_slots[5]), 14, false},
+        {567, {1, 3, 88}, 1, 0, 0, false},
+        {566, {1, 4, 100}, 0, 0, 0, false},
+        {1712, {2}, 0, 0, 0, false},
+        {1718, {kReg | 6, 1}, 1, reg6, 68, false},
+        {1570, {kReg | 6, 1}, 1, reg6, 5, false},
+        {2172, {kReg | 6, 1, 2}, 1, reg6, 17, false},
+        {2110, {kLocal | 7, 3}, 1, va(&locals[7]), 3, false},
+        {2111, {kLocal | 7, 9}, 1, va(&locals[7]), 9, false},
+        {2112, {kLocal | 7, 1, 5}, 1, va(&locals[7]), 4, false},
+    };
+    {
+        const std::int64_t local7 = locals[7];
+        fp.mode = sf::Mode::shadow;
+        const std::uint64_t differed = fp.shadow_differed();
+        const std::uint64_t checked = fp.shadow_checked();
+        for (const Case& c : newer) {
+            locals[7] = 7;
+            g_orig = OrigStub{g_orig.calls, c.rax, c.dest_va, c.value, false};
+            exec(c.op, c.ops);
+        }
+        expect(fp.shadow_checked() - checked == newer.size() && fp.shadow_differed() == differed,
+               "script fast: inventory, party stack, slot and agent operations give the expected answers");
+        fp.mode = sf::Mode::native;
+        locals[7] = local7;
+        g_orig = OrigStub{};
+        expect(to_game(1543, {1, 6, 9}) && to_game(1544, {1, 6, 3}) && to_game(1652, {kReg | 6, 5, 2}) && to_game(1726, {kReg | 6, 1, 2}),
+               "script fast: bad item kinds, used-up items and bad stacks go to the game");
+    }
+
+    // Trial operations: the game answers until 256 telling matches of that kind of access, then this
+    // code does; one difference switches the operation off. Troop 1 is a hero, troop 0 is not.
+    {
+        const std::uint64_t t0 = va(troops.data());
+        put32(t1 + 0x9B8 + 8 * 3, 501);         // hero, equipment slot 3
+        put32(t1 + 0x1A0 + 8 * 29, 502);        // hero, slot 39 (bag 29)
+        put32(t0 + 0x1A0 + 8 * 89, 503);        // regular, slot 99 (bag 89)
+        put32(t0 + 0x9B8 + 8 * 4, -1);          // an empty slot
+        put32(t1 + 0x198, 31);                  // level
+        const auto trial = [&](std::uint32_t op, std::vector<std::uint64_t> ops, std::int64_t want, int n) {
+            int game = 0;
+            g_orig = OrigStub{0, 1, reg6, want, false};
+            for (int i = 0; i < n; ++i) {
+                put64(reg6, 0);
+                const Out o = exec(op, ops);
+                game += o.orig;
+                if (o.rax != 1 || get64(reg6) != want) return -1;
+            }
+            return game;
+        };
+        expect(trial(1541, {kReg | 6, 0, 4}, -1, 400) == 400, "script fast: empty slots never end a trial");
+        // The first empty slot counted once (unlike the 0 before it): 255 more.
+        expect(trial(1541, {kReg | 6, 1, 3}, 501, 300) == 255 && trial(1541, {kReg | 6, 0, 4}, -1, 5) == 0 &&
+                   trial(1541, {kReg | 6, 1, 39}, 502, 300) == 256 && trial(1541, {kReg | 6, 0, 99}, 503, 300) == 256 &&
+                   trial(2171, {kReg | 6, 1}, 31, 300) == 256 &&
+                   log.find("op1541 troop_get_inventory_slot passed its trial (access 2)") != std::string::npos,
+               "script fast: troop_get_inventory_slot and store_character_level pass their trial per kind of access");
+        g_orig = OrigStub{};
+        expect(to_game(1541, {kReg | 6, 1, 40}) && to_game(1541, {kReg | 6, 0, 100}) && to_game(1541, {kReg | 6, 0, neg(-1)}) &&
+                   to_game(1541, {kReg | 6, 2, 0}) && to_game(1541, {kGlobal | 3, 1, 3}) && to_game(2171, {kReg | 6, 2}),
+               "script fast: a hero's skill-dependent slots, bad slots, bad troops and global destinations go to the game");
+        sf::ScriptFastPath fresh;
+        fresh.layout = fp.layout;
+        fresh.orig = orig_fn;
+        fresh.mode = sf::Mode::native;
+        std::uint64_t stmt[4] = {1541ULL | (3ULL << 32), kReg | 6, 1, 3};
+        const auto run_fresh = [&](std::int64_t game_value) {
+            g_orig = OrigStub{0, 1, reg6, game_value, false};
+            CpuState st{};
+            stack[1] = 0x140001234ULL;
+            st.gpr[4] = va(&stack[1]);
+            st.gpr[1] = va(stmt);
+            st.gpr[2] = va(locals);
+            fresh.execute(&st);
+            return g_orig.calls == 1 && get64(reg6) == game_value;
+        };
+        bool stands = run_fresh(777);
+        for (int i = 0; i < 300; ++i) stands = stands && run_fresh(501);
+        expect(stands && fresh.is_off_for_test(1541), "script fast: a trial difference keeps the game's value and turns the operation off");
+        g_orig = OrigStub{};
+    }
+
+    const std::uint64_t checked0 = fp.shadow_checked();
     fp.mode = sf::Mode::shadow;
     bool all_same = true;
     for (const Case& c : cases) {
@@ -530,7 +649,7 @@ void run_all() {
         const Out s = exec(c.op, c.ops);
         all_same = all_same && s.returned && s.orig == 1 && s.rax == c.rax;
     }
-    expect(all_same && fp.shadow_checked() == cases.size() && fp.shadow_differed() == 0 && locals[3] == 42 && faction_slots[6] == 9,
+    expect(all_same && fp.shadow_checked() - checked0 == cases.size() && fp.shadow_differed() == 0 && locals[3] == 42 && faction_slots[6] == 9,
            "script fast: shadow mode agrees with the game on every new operation (val_add's destination unpoisoned)");
 
     locals[7] = 100;  // the val_ forms must differ from the stub's fixed values
