@@ -1578,13 +1578,15 @@ struct VulkanD3d9Backend::Impl {
     // and copied to their textures when it ends (`end_render_pass_locked`).
     static constexpr std::uint32_t kTilesPerSide = 4U;
     static constexpr std::uint32_t kMaxTileSize = 512U;
-    static constexpr std::uint32_t kMinTilesPerFrame = 3U;  // fewer in the frame before: not worth the copies
+    static constexpr std::uint32_t kMinTilesPerFrame = 3U;  // fewer in each recent frame: not worth the copies
+    static constexpr std::uint64_t kRecentFrames = 120U;    // the game skips frames between updates of the shadows
     SurfaceObj tile_sheet{};
     std::vector<std::uint64_t> tiles;  // the open pass's tiles, in order: their textures (empty: an ordinary pass)
     float tile_clear = 0.0F;           // what the open pass cleared them to
     bool tiles_parked = false;         // the open pass is between two tiles: no target is being drawn into
     std::uint64_t tile_frame = 0U;     // the frame `tiles_now` counts
-    std::uint32_t tiles_now = 0U, tiles_before = 0U;
+    std::uint32_t tiles_now = 0U;
+    std::uint64_t busy_frame = 0U;     // the last frame with `kMinTilesPerFrame` of them (0: none yet)
     struct FbEntry {
         VkImageView color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
         std::uint32_t width = 0, height = 0;
@@ -7161,15 +7163,14 @@ void main() {
         TextureObj* t = tile_texture(active_rt, &id);
         if (t == nullptr || !pending_clear_color) return false;
         if (tile_frame != frame_index) {
-            // Up to two on: a frame submitted in two parts counts twice.
-            tiles_before = frame_index - tile_frame <= 2U ? tiles_now : 0U;
+            if (tiles_now >= kMinTilesPerFrame) busy_frame = tile_frame;
             tiles_now = 0U;
             tile_frame = frame_index;
         }
         ++tiles_now;
         if ((perf_mode & (2U | 2048U)) != 0U || need_depth || pending_clear_depth ||
             (active_ds != 0U && active_ds != wse::recomp::kNoDepthStencil) || vk.cmd_copy_image == nullptr ||
-            tiles_before < kMinTilesPerFrame) {
+            busy_frame == 0U || frame_index - busy_frame > kRecentFrames) {
             return false;
         }
         if (render_pass_active) {

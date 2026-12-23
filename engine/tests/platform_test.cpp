@@ -4826,7 +4826,8 @@ void test_r5a_vulkan_d3d9_backend() {
                        "R8_UNORM A8/L8 RTs (system): monochrome stays R8 (.r==.a), colored/blended promotes to RGBA8 matching A8R8G8B8, uploaded A8/L8 swizzles intact");
 
                 // Many small A8 targets in one frame (the shadows under soldiers) share a render pass, each
-                // in a tile of its own; a frame after one with none draws each in its own pass. Same pictures.
+                // in a tile of its own, also after a few frames without any; the first such frame draws each in its
+                // own pass. Same pictures.
                 {
                     constexpr std::uint32_t kPics = 20U;
                     for (std::uint32_t i = 0; i < kPics; ++i) {
@@ -4879,7 +4880,8 @@ void test_r5a_vulkan_d3d9_backend() {
                     own.push_back(see(true, 0U, 0U));
                     own_passes = passes() - own_passes;
                     for (std::uint32_t i = 1; i < kPics; ++i) own.push_back(see(false, 0U, i));
-                    (void)see(true, 3U, 0U);  // other pictures, so the next frame uses tiles
+                    (void)see(true, 3U, 0U);  // other pictures, so the next frame that draws them uses tiles
+                    for (int quiet = 0; quiet < 3; ++quiet) (void)see(false, 0U, 0U);
                     std::uint64_t tiled_passes = passes();
                     tiled.push_back(see(true, 0U, 0U));
                     tiled_passes = passes() - tiled_passes;
