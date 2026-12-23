@@ -7733,6 +7733,49 @@ void test_r6_fmod_audio_and_haptics() {
                 {c0, reinterpret_cast<std::uintptr_t>(&stale_playing)}) == kFmodErrInvalidHandle,
            "R6 FMOD C3: evicted channel handle returns FMOD_ERR_INVALID_HANDLE");
 
+    // Issue 18: on the phone's own speaker the mix leaves out deep bass, and only that.
+    {
+        const auto level = [](float hz, bool speaker) {
+            const std::vector<std::uint8_t> wav = make_test_wav_pcm16(48000U, 48000U, hz);
+            Runtime brt;
+            FmodSteam bfmod(brt);
+            bfmod.read_file = [&](const std::string&, std::vector<std::uint8_t>& out) -> bool {
+                out = wav;
+                return true;
+            };
+            bfmod.install();
+            GuestStack bstack(128 * 1024);
+            CpuState bs{};
+            bstack.prepare(bs);
+            brt.attach(bs);
+            const auto bcall = [&](const char* name, std::initializer_list<std::uint64_t> args) {
+                (void)u32_test::call(brt, bs, "fmodex64.dll", name, args);
+            };
+            std::uint64_t bsys = 0, snd = 0, ch = 0;
+            bcall("FMOD_System_Create", {reinterpret_cast<std::uintptr_t>(&bsys)});
+            bcall("?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z", {bsys, 16U, 0U, 0U});
+            bcall("?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                  {bsys, reinterpret_cast<std::uintptr_t>("Sounds/hit.wav"), kFmod2D | kFmodLoopOff, 0U,
+                   reinterpret_cast<std::uintptr_t>(&snd)});
+            bcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                  {bsys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), snd, 0U,
+                   reinterpret_cast<std::uintptr_t>(&ch)});
+            FmodSteam::phone_speaker().store(speaker, std::memory_order_relaxed);
+            std::vector<float> out;
+            float peak = 0.0F;
+            for (int block = 0; block < 80; ++block) {
+                bfmod.mix_frames(512U, out);
+                for (const float v : out) peak = block >= 40 ? std::max(peak, std::fabs(v)) : 0.0F;  // settled
+            }
+            FmodSteam::phone_speaker().store(false, std::memory_order_relaxed);
+            return peak;
+        };
+        const float bass = level(35.0F, false), bass_cut = level(35.0F, true);
+        const float tone = level(440.0F, false), tone_cut = level(440.0F, true);
+        expect(bass > 0.1F && bass_cut < bass * 0.15F && tone > 0.1F && std::fabs(tone_cut - tone) < tone * 0.02F,
+               "phone speaker: 35 Hz is cut, 440 Hz stays, and other outputs keep both");
+    }
+
     // Issue 18: the game starts a looping stream (the rain) again and again before it learns the
     // first one's channel. Only the newest copy for the same game variable may keep playing.
     {

@@ -1122,11 +1122,12 @@ void log_memory_line() {
         const double pct = mix.frames == 0U ? 0.0 : 50.0 / static_cast<double>(mix.frames);  // two samples a frame
         std::snprintf(mix_line, sizeof(mix_line),
                       "sound mix: peak=%.2f squashed=%.2f%% over_full=%.2f%% bad_samples=%llu playing_max=%u "
-                      "audible_max=%u cut_off=%llu refused=%llu (last 30 s)",
+                      "audible_max=%u cut_off=%llu refused=%llu output=%s (last 30 s)",
                       static_cast<double>(mix.peak), static_cast<double>(mix.squashed) * pct,
                       static_cast<double>(mix.over) * pct, static_cast<unsigned long long>(mix.bad), mix.max_playing,
                       mix.max_audible, static_cast<unsigned long long>(mix.replaced),
-                      static_cast<unsigned long long>(mix.refused));
+                      static_cast<unsigned long long>(mix.refused),
+                      wse::recomp::shim::FmodSteam::phone_speaker().load() ? "phone_speaker" : "other");
         std::string mix_text = mix_line;
         if (!mix.loudest.empty()) {
             const auto ago = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - mix.loudest_at);
@@ -2705,6 +2706,10 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
         g_active_fmod->set_master_volume(g_audio_master_volume);
         g_active_fmod->set_haptics_settings(g_haptics_cfg);
     }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetPhoneSpeaker(JNIEnv*, jclass, jboolean on) {
+    wse::recomp::shim::FmodSteam::phone_speaker().store(on == JNI_TRUE, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_wse2_android_launcher_R4Native_nativeIsCursorVisible(JNIEnv*, jclass) {

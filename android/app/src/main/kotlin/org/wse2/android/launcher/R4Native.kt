@@ -182,6 +182,10 @@ object R4Native {
     @JvmStatic
     external fun nativeGetCustomIconButtons(viewportW: Int, viewportH: Int): String
 
+    /** Only the phone's own speaker plays: the mix leaves out the deep bass it cannot play. */
+    @JvmStatic
+    external fun nativeSetPhoneSpeaker(on: Boolean)
+
     @JvmStatic
     external fun nativeSetAudioConfig(
         masterVolume: Float,

@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <array>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -190,6 +191,11 @@ public:
     [[nodiscard]] float master_volume() const noexcept {
         return master_volume_.load(std::memory_order_relaxed);
     }
+
+    // Whether only the phone's own speaker plays (no headphones, Bluetooth, USB or TV). Many of the
+    // game's hit sounds are mostly bass below 60 Hz, which such a speaker cannot play and answers
+    // with a rumble (issue 18), so the mix then leaves it out.
+    static std::atomic<bool>& phone_speaker() noexcept { static std::atomic<bool> on{false}; return on; }
 
     void set_haptics_settings(const CombatHapticsSettings& settings) {
         const std::lock_guard<std::mutex> lock(m_);
@@ -1610,9 +1616,39 @@ private:
         }
 
         const std::size_t total_samples = frame_count * 2U;
+        if (phone_speaker().load(std::memory_order_relaxed)) {
+            cut_deep_bass_locked(out, frame_count, out_sr);
+        } else {
+            bass_cut_ = {};
+        }
         note_mix_locked(out, total_samples);
         for (std::size_t i = 0; i < total_samples; ++i) {
             out[i] = wse::platform::soft_clip_sample(out[i]);
+        }
+    }
+
+    // A 2nd order Butterworth high-pass at 100 Hz: it takes 98% of the hit sounds' energy below 60 Hz,
+    // and 200 Hz loses 0.3 dB. Steeper ones raise the peaks of those sounds more, into the clipper.
+    void cut_deep_bass_locked(float* io, std::size_t frames, double sample_rate) noexcept {
+        const double w = 2.0 * 3.14159265358979323846 * 100.0 / sample_rate;
+        const double cw = std::cos(w);
+        const double alpha = std::sin(w) * 0.70710678118654752440;
+        const double a0 = 1.0 + alpha;
+        const double b0 = (1.0 + cw) / (2.0 * a0);
+        const double a1 = -2.0 * cw / a0;
+        const double a2 = (1.0 - alpha) / a0;
+        for (std::size_t ch = 0; ch < 2U; ++ch) {
+            auto [z1, z2] = bass_cut_[ch];
+            for (std::size_t i = ch; i < frames * 2U; i += 2U) {
+                if (!std::isfinite(io[i])) continue;  // counted below, then silenced by the clipper
+                const double x = static_cast<double>(io[i]);
+                const double y = b0 * x + z1;
+                z1 = -2.0 * b0 * x - a1 * y + z2;
+                z2 = b0 * x - a2 * y;
+                io[i] = static_cast<float>(y);
+            }
+            // Silence decays towards zero for ever, and such tiny numbers are slow.
+            bass_cut_[ch] = {std::fabs(z1) < 1e-12 ? 0.0 : z1, std::fabs(z2) < 1e-12 ? 0.0 : z2};
         }
     }
 
@@ -2092,6 +2128,7 @@ private:
     std::vector<Channel> channels_;
     std::vector<PendingCallback> pending_end_callbacks_;
     std::vector<float> pump_buf_;
+    std::array<std::array<double, 2>, 2> bass_cut_{};  // filter memory of each side
     std::uint64_t next_handle_ = 0x7F000000U;
     std::uint64_t generation_ = 0U;
     std::atomic<std::size_t> sounds_created_{0U};

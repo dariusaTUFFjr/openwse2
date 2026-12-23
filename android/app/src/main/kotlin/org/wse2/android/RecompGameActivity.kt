@@ -20,6 +20,9 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.input.InputManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -154,6 +157,18 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     // The phone slowing itself down for heat: noted in the report when it changes.
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
         noteInReport("heat: ${RunDiagnostics.thermalName(status)}")
+    }
+
+    // Called once when added, then whenever headphones, Bluetooth, USB or a TV comes or goes.
+    private val audioOutputs = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = update()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = update()
+
+        private fun update() {
+            val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            R4Native.nativeSetPhoneSpeaker(outputs.isNotEmpty() && outputs.none { it.type in EXTERNAL_AUDIO_OUTPUTS })
+        }
     }
 
     private fun noteInReport(line: String) {
@@ -1848,6 +1863,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         R4Native.nativeAppendReportLine(RunDiagnostics.header(this, module))
         (getSystemService(Context.POWER_SERVICE) as? PowerManager)
             ?.addThermalStatusListener(mainExecutor, thermalListener)
+        (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+            ?.registerAudioDeviceCallback(audioOutputs, telemetryHandler)
 
         val hudListener = object : R4Native.HudListener {
             override fun onHudUpdate(text: String) {
@@ -2256,6 +2273,18 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     }
 
     companion object {
+        // Bluetooth SCO is left out: a watch that only takes calls has it. The BLE types are newer
+        // than minSdk, but these are plain numbers that older phones never report.
+        private val EXTERNAL_AUDIO_OUTPUTS = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE,
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_HEARING_AID,
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST,
+            AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC,
+            AudioDeviceInfo.TYPE_DOCK
+        )
+
         const val EXTRA_TREE_URI = "wse.recomp.tree_uri"
         const val EXTRA_COPY_DIR = "wse.recomp.copy_dir"
         const val EXTRA_WORK_DIR = "wse.recomp.work_dir"
