@@ -37,9 +37,6 @@ struct StartupOptions {
     // a phone's batches: `tools/r4_run --for-phone`, after `set_code_target`).
     bool translate_only = false;
     std::string module = "Native";  // seeded as last_module_warband, and passed as --module
-    // Use the install's font for this game language instead of the module's (FilesConfig::base_fonts).
-    bool base_fonts = false;
-    std::string language = "en";
     unsigned jobs = 2;               // translation worker threads
     int opt = 2;                     // LLVM optimization level for hot batches
     // LLVM optimization level for cold batches: everything outside the hot-symbol list, or outside

@@ -187,6 +187,8 @@ public:
 
     // Reads a file the game names (D3DX texture headers); unset: sizes default to 256 x 256.
     std::function<bool(const std::string& path, std::vector<std::uint8_t>& bytes)> read_file;
+    // Names another file to read for a texture the game asks for; unset or empty: that one.
+    std::function<std::string(const std::string& path)> replace_texture_file;
     // Reads `<key>.fxo`, a post effect the PC compiled (`post_effect.h`); unset: none.
     std::function<bool(const std::string& name, std::vector<std::uint8_t>& bytes)> read_compiled_effect;
     // The first time each recorded method is called (bring-up log).
@@ -285,6 +287,11 @@ private:
             win64_return(s, 0);
         }
     }
+    std::string texture_file(std::uint64_t name) const {
+        std::string file = crt_detail::guest_string(name);
+        std::string other = replace_texture_file ? replace_texture_file(file) : std::string();
+        return other.empty() ? file : other;
+    }
     std::size_t install_d3dx(std::size_t n) {
         using crt_detail::put;
         auto dx = [&](const char* name, Runtime::ImportShim shim) {
@@ -310,7 +317,7 @@ private:
         // D3DXCreateTextureFromFileExA(dev, file, w, h, mips, usage, fmt, pool, filter, mipfilter, key, info, pal, ppTex)
         dx("D3DXCreateTextureFromFileExA", [this](CpuState& s) {
             std::vector<std::uint8_t> bytes;
-            const std::string file = crt_detail::guest_string(win64_arg(s, 1));
+            const std::string file = texture_file(win64_arg(s, 1));
             const bool have = read_file && read_file(file, bytes);
             if (read_file && !have) return win64_return(s, kD3dxErrInvalidData);
             const std::uint64_t out_ptr = win64_arg(s, 13);  // a stack argument: read before the return
@@ -331,7 +338,7 @@ private:
         // D3DXCreateCubeTextureFromFileExA(dev, file, size, mips, usage, fmt, pool, filter, mipfilter, key, info, pal, ppCube)
         dx("D3DXCreateCubeTextureFromFileExA", [this](CpuState& s) {
             std::vector<std::uint8_t> bytes;
-            const std::string file = crt_detail::guest_string(win64_arg(s, 1));
+            const std::string file = texture_file(win64_arg(s, 1));
             if (read_file && !read_file(file, bytes)) return win64_return(s, kD3dxErrInvalidData);
             if (dds_dx10(bytes)) return win64_return(s, kD3dxErrInvalidData);
             Image img = parse_image(bytes);

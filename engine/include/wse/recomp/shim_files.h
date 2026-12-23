@@ -80,10 +80,12 @@ struct FilesConfig {
     std::string install_dir = "C:\\WSE2";
     std::string user_profile = "C:\\Users\\Player";
     bool console = false;  // give the process standard handles that write to `on_console`
-    // Read the install's own font instead of a module's (`base_font_rel`), for this game language.
-    bool base_fonts = false;
-    std::string language = "en";
 };
+
+// The game language whose font from the install replaces a module's (`base_font_rel`); empty: off.
+// Set before startup. Not in `FilesConfig`: `r4_startup.cpp` would have to fill it in, and a change
+// to that file makes every player's prepared game out of date.
+inline std::string& base_font_language() { static std::string language; return language; }
 
 namespace files_detail {
 template <class T>
@@ -651,8 +653,8 @@ private:
         for (char& c : rel) {
             if (c == '\\') c = '/';
         }
-        if (cfg_.base_fonts && best->lower != nullptr) {
-            if (const std::string font = files_detail::base_font_rel(*best->lower, cfg_.language, rel); !font.empty()) {
+        if (!base_font_language().empty() && best->lower != nullptr) {
+            if (const std::string font = files_detail::base_font_rel(*best->lower, base_font_language(), rel); !font.empty()) {
                 rel = font;
                 out.guest = best->prefix + "\\" + font;
                 std::replace(out.guest.begin(), out.guest.end(), '/', '\\');

@@ -4032,6 +4032,20 @@ void test_files() {
                    font("ru", "Modules/X/Textures/font.dds") == "Textures/font.dds" &&
                    font("cns", "Textures/font.dds").empty() && font("cns", "Modules/X/Textures/a.dds").empty(),
                "files: a module's font maps to the install's matching pair");
+        (void)install.write_text("Modules/X/Textures/font.dds", "module's");
+        const char mod_font[] = "C:\\WSE2\\Modules\\X\\Textures\\font.dds";
+        n = 0;
+        const auto size_now = [&] {
+            const std::uint64_t h = call(s, "CreateFileA", {va(mod_font), 0x80000000U, 1, 0, 3, 0, 0});
+            const std::uint64_t got = h != ~0ULL ? call(s, "ReadFile", {h, va(buf), 16, va(&n), 0}) * n : 0;
+            (void)call(s, "CloseHandle", {h});
+            return got;
+        };
+        const std::uint64_t own = size_now();
+        sh::base_font_language() = "cns";
+        const std::uint64_t base = size_now();
+        sh::base_font_language().clear();
+        expect(own == 8 && base == 1 && size_now() == 8, "files: the font switch reads the install's font, and only while on");
     }
 
     // Ancestors of mounts are read-only directories that list the mounts below them.
@@ -7540,6 +7554,22 @@ std::vector<std::uint8_t> make_test_wav_pcm16(std::uint32_t sample_rate, std::si
     return out;
 }
 
+namespace fmod_test {
+
+constexpr std::uint64_t kEndCallbackVa = 0x140021000ULL;
+wse::recomp::Runtime* rt = nullptr;
+
+// The game's channel callback: *(int*)userdata = -1.
+void end_callback(wse::recomp::CpuState* s) {
+    std::uint64_t user = 0;
+    (void)u32_test::call(*rt, *s, "fmodex64.dll", "?getUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAX@Z",
+                         {wse::recomp::win64_arg(*s, 0), reinterpret_cast<std::uintptr_t>(&user)});
+    if (user != 0) *reinterpret_cast<std::int32_t*>(static_cast<std::uintptr_t>(user)) = -1;
+    rt_test::guest_ret(s);
+}
+
+}  // namespace fmod_test
+
 void test_r6_fmod_audio_and_haptics() {
     using namespace wse::recomp;
     using namespace wse::recomp::shim;
@@ -7732,6 +7762,58 @@ void test_r6_fmod_audio_and_haptics() {
     expect(call("?isPlaying@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z",
                 {c0, reinterpret_cast<std::uintptr_t>(&stale_playing)}) == kFmodErrInvalidHandle,
            "R6 FMOD C3: evicted channel handle returns FMOD_ERR_INVALID_HANDLE");
+
+    // Issue 18: a sound that ended, or was cut off, tells its owner before its channel goes to another
+    // sound. An owner that kept the number moved that sound to itself, or stopped it.
+    {
+        Runtime crt;
+        FmodSteam cfmod(crt);
+        cfmod.read_file = [&](const std::string&, std::vector<std::uint8_t>& out) -> bool {
+            out = hit_wav;
+            return true;
+        };
+        cfmod.install();
+        const FnRow rows[] = {{fmod_test::kEndCallbackVa, &fmod_test::end_callback}};
+        crt.add_table(rows, 1);
+        GuestStack cstack(128 * 1024);
+        CpuState cs{};
+        cstack.prepare(cs);
+        crt.attach(cs);
+        fmod_test::rt = &crt;
+        const auto ccall = [&](const char* name, std::initializer_list<std::uint64_t> args) {
+            return u32_test::call(crt, cs, "fmodex64.dll", name, args);
+        };
+        std::uint64_t csys = 0, snd = 0;
+        (void)ccall("FMOD_System_Create", {reinterpret_cast<std::uintptr_t>(&csys)});
+        (void)ccall("?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z", {csys, 1U, 0U, 0U});
+        (void)ccall("?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z",
+                    {csys, reinterpret_cast<std::uintptr_t>("Sounds/hit.wav"), kFmod2D | kFmodLoopOff, 0U,
+                     reinterpret_cast<std::uintptr_t>(&snd)});
+        const auto play = [&](std::int32_t* owner) {
+            std::uint64_t ch = 0;
+            (void)ccall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
+                        {csys, static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)), snd, 1U,
+                         reinterpret_cast<std::uintptr_t>(&ch)});
+            (void)ccall("?getIndex@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", {ch, reinterpret_cast<std::uintptr_t>(owner)});
+            (void)ccall("?setUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAX@Z", {ch, reinterpret_cast<std::uintptr_t>(owner)});
+            (void)ccall("?setCallback@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@PEAUFMOD_CHANNEL@@W4FMOD_CHANNEL_CALLBACKTYPE@@PEAX2@Z@Z",
+                        {ch, fmod_test::kEndCallbackVa});
+            (void)ccall("?setPaused@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", {ch, 0U});
+        };
+        std::int32_t first = -1, second = -1, third = -1;
+        play(&first);
+        std::vector<float> out;
+        cfmod.mix_frames(4096U, out);
+        cfmod.mix_frames(4096U, out);  // the 4,800 frame sound has ended
+        const bool had = first == 0;
+        play(&second);
+        expect(had && first == -1 && second == 0, "FMOD: a sound that ended lets go of its channel before the next one gets it");
+        play(&third);
+        expect(second == -1 && third == 0, "FMOD: a sound cut off for another lets go of its channel");
+        play(&third);
+        expect(third == 0, "FMOD: an owner whose own sound was cut off for its next one has the new number");
+        fmod_test::rt = nullptr;
+    }
 
     // Issue 18: on the phone's own speaker the mix leaves out deep bass, and only that.
     {

@@ -398,16 +398,7 @@ public:
 
         // System::update(this) — delivers finished-channel callbacks safely on the game thread.
         fmod("?update@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", [this](CpuState& s) {
-            std::vector<PendingCallback> cbs;
-            {
-                const std::lock_guard<std::mutex> lock(m_);
-                cbs.swap(pending_end_callbacks_);
-            }
-            for (const PendingCallback& cb : cbs) {
-                if (cb.fn_va != 0 && cb.channel != 0) {
-                    (void)rt_.call_guest(s, cb.fn_va, {cb.channel, kFmodCallbackTypeEnd, 0, 0});
-                }
-            }
+            deliver_end_callbacks(s);
             win64_return(s, kFmodOk);
         });
 
@@ -733,6 +724,11 @@ public:
         fmod("?getUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAX@Z", [this](CpuState& s) {
             const std::lock_guard<std::mutex> lock(m_);
             Channel* c = resolve_channel_locked(win64_arg(s, 0));
+            if (const PendingCallback* cb = delivering(); c == nullptr && cb != nullptr && cb->channel == win64_arg(s, 0)) {
+                if (win64_arg(s, 1) != 0) crt_detail::put<std::uint64_t>(win64_arg(s, 1), cb->user);
+                win64_return(s, kFmodOk);
+                return;
+            }
             if (c == nullptr) {
                 win64_return(s, kFmodErrInvalidHandle);
                 return;
@@ -927,7 +923,28 @@ private:
     struct PendingCallback {
         std::uint64_t channel = 0;
         std::uint64_t fn_va = 0;
+        std::uint64_t user = 0;
     };
+    // The end callback this thread is running, whose channel may already play another sound.
+    static const PendingCallback*& delivering() noexcept { static thread_local const PendingCallback* cb = nullptr; return cb; }
+
+    // Tells the game which sounds ended, on its own thread. The game's callback sets the owner's
+    // channel number (the user data points to it) to -1. An owner that is not told keeps the number:
+    // each frame an agent moves that channel to itself, and stops it with its next attack, whichever
+    // sound plays there by then.
+    void deliver_end_callbacks(CpuState& s) {
+        std::vector<PendingCallback> cbs;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            cbs.swap(pending_end_callbacks_);
+        }
+        for (const PendingCallback& cb : cbs) {
+            if (cb.fn_va == 0 || cb.channel == 0) continue;
+            const PendingCallback* const outer = std::exchange(delivering(), &cb);
+            (void)rt_.call_guest(s, cb.fn_va, {cb.channel, kFmodCallbackTypeEnd, 0, 0});
+            delivering() = outer;
+        }
+    }
 
     static std::uint64_t make_channel_handle(std::size_t slot_idx, std::uint64_t gen) noexcept {
         return kChannelHandleTag | ((gen & 0x0000FFFFFFFFULL) << 16U) |
@@ -1410,6 +1427,9 @@ private:
             }
         }
 
+        // Before the game learns the new sound's channel: that channel's last sound may have ended (or
+        // been cut off just now) since `System::update`, and its owner must let go of the number first.
+        deliver_end_callbacks(s);
         if (out_ch != 0) {
             crt_detail::put<std::uint64_t>(out_ch, ch_handle);
         }
@@ -1474,7 +1494,7 @@ private:
         c.stream_buf_frames = 0U;
         c.stream_buf_cursor = 0.0;
         if (was_playing && fire_callback && cb_va != 0) {
-            pending_end_callbacks_.push_back(PendingCallback{handle, cb_va});
+            pending_end_callbacks_.push_back(PendingCallback{handle, cb_va, c.user});
         }
     }
 

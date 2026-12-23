@@ -1530,8 +1530,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     o.user = &user;
     o.so_dir = (work / "so").string();
     o.module = module_name.empty() ? std::string("Native") : module_name;
-    o.base_fonts = base_fonts;
-    o.language = game_language;
+    wse::recomp::shim::base_font_language() = base_fonts ? game_language : std::string();
+    if (base_fonts) report("fonts: the game's own font instead of the module's (language " + game_language + ")\n");
     o.jobs = static_cast<unsigned>(jobs < 1 ? 1 : jobs);
     o.opt = 2;
     o.quiet = false;
@@ -2303,6 +2303,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         g_d3d9_shim.store(&d3d, std::memory_order_release);
         if (fx_log) d3d.on_fx_note = [](const std::string& line) { report(line); };
         if (g_vk_backend) d3d.backend = g_vk_backend.get();
+        wse::platform::Vfs* const install = g_audio_install_vfs;  // the game's files; set before the game starts
+        if (install != nullptr && !wse::recomp::shim::base_font_language().empty()) {
+            d3d.replace_texture_file = [install](std::string p) {
+                static constexpr std::string_view kRoot = "C:\\WSE2\\";
+                if (wse::recomp::shim::files_detail::upper_utf8(p.substr(0U, kRoot.size())) == kRoot) p.erase(0U, kRoot.size());
+                std::replace(p.begin(), p.end(), '\\', '/');
+                return wse::recomp::shim::files_detail::base_font_rel(*install,
+                                                                      wse::recomp::shim::base_font_language(), p);
+            };
+        }
         d3d.input_hub = &wse::recomp::shim::RecompInputHub::shared();
         // The game's post effects (HDR, depth of field, FXAA, SMAA), compiled on the PC
         // (tools/compile_post_effects.ps1, post_effect.h); the zip import puts them here.
