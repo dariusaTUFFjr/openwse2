@@ -42,6 +42,8 @@
     <string name="settings_ui_text_scale">UI text scale</string>
     <string name="settings_game_language">Game language</string>
     <string name="settings_game_language_supporting">Detected from the install\'s languages/ folder</string>
+    <string name="settings_base_fonts">Ignore the mod\'s font</string>
+    <string name="settings_base_fonts_supporting">Turn on if a mod\'s menu text is blank or unreadable</string>
     <string name="settings_game_language_partial">The game\'s text will stay in English: languages/%1$s has no translation files. Copy a full translation into the Warband folder, then rescan</string>
 
     <string name="settings_adv_presentation_title">Advanced presentation &amp; thermal</string>

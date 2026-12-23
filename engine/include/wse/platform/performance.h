@@ -409,6 +409,7 @@ struct PerformanceSettings {
     UiAspectMode ui_aspect = UiAspectMode::Ratio4x3;
     float ui_scale = 1.0f;
     std::string language = "en";
+    bool base_fonts_enabled = false;  // the game's own font instead of the module's
     bool thermal_throttling_enabled = true;
     bool lod_bias_scaling_enabled = true;
     float max_lod_bias = 1.5f;
@@ -648,6 +649,7 @@ inline std::string fmt_float(float v) {
              std::pair{"lod_bias_scaling_enabled", &s.lod_bias_scaling_enabled},
              std::pair{"gyro_aim_enabled", &s.gyro_aim_enabled},
              std::pair{"pinch_zoom_enabled", &s.pinch_zoom_enabled},
+             std::pair{"base_fonts_enabled", &s.base_fonts_enabled},
          }) {
         if (auto it = raw.find(key); it != raw.end() && !parse_bool_exact(it->second, *field)) {
             if (error_out != nullptr) {
@@ -691,6 +693,7 @@ inline std::string fmt_float(float v) {
     entries["ui_aspect"] = std::string(ui_aspect_mode_key(s.ui_aspect));
     entries["ui_scale"] = perf_detail::fmt_float(s.ui_scale);
     entries["language"] = s.language;
+    entries["base_fonts_enabled"] = s.base_fonts_enabled ? "true" : "false";
     entries["thermal_throttling_enabled"] = s.thermal_throttling_enabled ? "true" : "false";
     entries["lod_bias_scaling_enabled"] = s.lod_bias_scaling_enabled ? "true" : "false";
     entries["max_lod_bias"] = perf_detail::fmt_float(s.max_lod_bias);

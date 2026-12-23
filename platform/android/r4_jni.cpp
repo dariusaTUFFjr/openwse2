@@ -1371,6 +1371,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         report("textures on demand: " + what + "\n");
     }
 
+    bool base_fonts = false;
+    std::string game_language = "en";
     // Sync the launcher's chosen game language (`filesDir/config/performance.json`) into the
     // writable install overlay (`install/language.txt`), which WSE2 1.1.5.8 reads at startup.
     // Only written when the launcher's choice changed since the last start, so a language picked in
@@ -1385,6 +1387,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                 report("language: failed to read config/performance.json (" + perf_err + ")\n");
             }
         } else {
+            base_fonts = perf.base_fonts_enabled;
             constexpr std::string_view kSyncedPath = "config/game_language_synced.txt";
             std::string last_synced;
             (void)config_vfs.read_text(kSyncedPath, last_synced);
@@ -1426,6 +1429,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                     if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
                 }
             }
+            if (!eff_lang.empty()) game_language = eff_lang;
             const std::uint32_t acp = wse::recomp::shim::ansi_code_page_for_language(eff_lang);
             wse::recomp::shim::set_active_ansi_code_page(acp);
             report("language: effective='" + (eff_lang.empty() ? std::string("en") : eff_lang) +
@@ -1525,6 +1529,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     o.user = &user;
     o.so_dir = (work / "so").string();
     o.module = module_name.empty() ? std::string("Native") : module_name;
+    o.base_fonts = base_fonts;
+    o.language = game_language;
     o.jobs = static_cast<unsigned>(jobs < 1 ? 1 : jobs);
     o.opt = 2;
     o.quiet = false;

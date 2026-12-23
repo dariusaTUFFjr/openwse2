@@ -500,14 +500,15 @@ private:
         case 1: case 2: case 3: case 4: case 5: case 10: case 11: case 12: case 13: case 18: case 19: case 34:
         case 35: case 88: case 91: case 92:
             return written;
-        case 6: case 7: case 14: case 15: case 32: case 37: case 41: case 45: return 0x1U;
+        case 6: case 7: case 14: case 15: case 32: case 37: case 41: case 45: case 78: case 79: return 0x1U;
         case 8: case 33: return 0x7U;
+        case 16: return 0xBU;
         case 36: return 0x7U | written;
         case 90: return n < 2 ? 0x3U : 0x1U;
-        case 66: case 79: case 95: case 77: case 93: {
+        case 66: case 95: case 93: {
             const std::uint32_t s = sv.size() > 1 ? sv[1].num % 16U : 0U;
             const bool flat = (s_.samplers[s] == 0 || s_.samplers[s] == 2) && ((s_.shadow_samplers >> s) & 1U) == 0U;
-            const bool w = o.opcode == 79 || o.opcode == 95 || (o.opcode == 66 && (o.controls & 3U) != 0U);
+            const bool w = o.opcode == 95 || (o.opcode == 66 && (o.controls & 3U) != 0U);
             return (flat ? 0x3U : 0x7U) | (n == 0 && w ? 0x8U : 0U);
         }
         default: return 0xFU;
@@ -623,6 +624,16 @@ private:
         case 13: if (!need(2)) break; write(d, "vec4(greaterThanEqual(" + src(sv[0]) + ", " + src(sv[1]) + "))"); return true;  // sge
         case 14: if (!need(1)) break; write(d, "vec4(exp2(" + scalar(sv[0]) + "))"); return true;            // exp
         case 15: if (!need(1)) break; write(d, "vec4(log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38)))"); return true;  // log
+        case 16: {                                                                                             // lit
+            if (!need(1)) break;
+            const std::string a = src(sv[0]);
+            write(d, "vec4(1.0, max(" + a + ".x, 0.0), (" + a + ".x > 0.0 && " + a + ".y > 0.0) ? pow(" + a + ".y, clamp(" + a +
+                         ".w, -127.9961, 127.9961)) : 0.0, 1.0)");
+            return true;
+        }
+        // Older mods' shaders use the partial-precision forms; shader model 2 defines them as exp and log.
+        case 78: if (!need(1)) break; write(d, "vec4(exp2(" + scalar(sv[0]) + "))"); return true;            // expp
+        case 79: if (!need(1)) break; write(d, "vec4(log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38)))"); return true;  // logp
         case 18: if (!need(3)) break; write(d, "mix(" + src(sv[2]) + ", " + src(sv[1]) + ", " + src(sv[0]) + ")"); return true;  // lrp
         case 19: if (!need(1)) break; write(d, "fract(" + src(sv[0]) + ")"); return true;                    // frc
         case 32: if (!need(2)) break; write(d, "vec4(exp2(" + scalar(sv[1]) + " * log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38))))"); return true;  // pow
@@ -662,14 +673,14 @@ private:
             write(d, e);
             return true;
         }
-        case 79: case 95: {                                                                                    // texldl
+        case 95: {                                                                                    // texldl
             if (!need(2)) break;
             const std::string e = sample(sv[0], sv[1], 0, 1, {});
             if (e.empty()) return fail("bad sampler");
             write(d, e);
             return true;
         }
-        case 77: case 93: {                                                                                    // texldd
+        case 93: {                                                                                    // texldd
             if (!need(4)) break;
             const std::string e = sample(sv[0], sv[1], 0, 2, {sv[2], sv[3]});
             if (e.empty()) return fail("bad sampler");

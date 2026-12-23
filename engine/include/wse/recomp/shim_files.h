@@ -80,6 +80,9 @@ struct FilesConfig {
     std::string install_dir = "C:\\WSE2";
     std::string user_profile = "C:\\Users\\Player";
     bool console = false;  // give the process standard handles that write to `on_console`
+    // Read the install's own font instead of a module's (`base_font_rel`), for this game language.
+    bool base_fonts = false;
+    std::string language = "en";
 };
 
 namespace files_detail {
@@ -117,6 +120,21 @@ inline std::string utf8_to_ansi(const std::string& s) {
         out.push_back(b < 0 ? '?' : static_cast<char>(b));
     }
     return out;
+}
+// The install's font file to use for a module's one (`rel`: install-relative, '/' separators), or
+// "" when `rel` is not a module's font.dds / font_data.xml or the install has no font. A translated
+// module often ships a font without the language's letters, which leaves its menus blank. The atlas
+// and its letter table must match, so both come from the language's folder or both from the root.
+inline std::string base_font_rel(platform::Vfs& install, const std::string& language, const std::string& rel) {
+    const std::string up = upper_utf8(rel);
+    const std::string name = up.substr(up.find_last_of('/') + 1);
+    const bool atlas = name == "FONT.DDS";
+    if ((!atlas && name != "FONT_DATA.XML") || up.rfind("MODULES/", 0) != 0) return {};
+    for (const std::string& dir : {"languages/" + language + "/", std::string()}) {
+        const std::string dds = "Textures/" + dir + "font.dds", xml = "Data/" + dir + "font_data.xml";
+        if (install.is_file(dds) && install.is_file(xml)) return atlas ? dds : xml;
+    }
+    return {};
 }
 // Win32 wildcard match ('*', '?'; case-insensitive; "*.*" matches every name, a trailing '.'
 // matches names without an extension).
@@ -632,6 +650,13 @@ private:
         std::string rel = canon->size() > best->prefix.size() ? canon->substr(best->prefix.size() + 1) : "";
         for (char& c : rel) {
             if (c == '\\') c = '/';
+        }
+        if (cfg_.base_fonts && best->lower != nullptr) {
+            if (const std::string font = files_detail::base_font_rel(*best->lower, cfg_.language, rel); !font.empty()) {
+                rel = font;
+                out.guest = best->prefix + "\\" + font;
+                std::replace(out.guest.begin(), out.guest.end(), '/', '\\');
+            }
         }
         out.rel = rel;
         return true;
@@ -1149,6 +1174,9 @@ private:
             }
         }
         auto add_entry = [&](const std::string& name, bool is_directory) {
+            // A name outside the narrow API's code page (a Chinese or Russian readme in a module)
+            // would reach the game with '?' in it; opening that aborts the CRT. Leave it out.
+            if (!wide && files_detail::utf8_to_ansi(name).find('?') != std::string::npos) return;
             std::uint64_t size = 0;
             if (!is_directory) {
                 Location child = l;

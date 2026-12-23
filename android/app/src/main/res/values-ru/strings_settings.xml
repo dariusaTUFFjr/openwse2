@@ -42,6 +42,8 @@
     <string name="settings_ui_text_scale">Масштаб текста UI</string>
     <string name="settings_game_language">Язык игры</string>
     <string name="settings_game_language_supporting">Определяется из папки languages/ установленной игры</string>
+    <string name="settings_base_fonts">Не использовать шрифт мода</string>
+    <string name="settings_base_fonts_supporting">Включите, если текст меню в моде не виден или не читается</string>
     <string name="settings_game_language_partial">Текст игры останется английским: в languages/%1$s нет файлов перевода. Скопируйте полный русификатор (перевод) в папку Warband и пересканируйте её</string>
 
     <string name="settings_adv_presentation_title">Вывод кадров и термоконтроль</string>

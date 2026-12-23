@@ -2986,7 +2986,7 @@ const char* const kNames[] = {
     "ChangeTimerQueueTimer", "DeleteTimerQueueTimer", "GetACP", "GetOEMCP", "MultiByteToWideChar",
     "WideCharToMultiByte", "LCMapStringEx", "CompareStringEx", "GetLocaleInfoEx", "FormatMessageA", "LocalFree",
     "GetProcessHeap", "HeapAlloc", "HeapFree", "HeapSize", "HeapReAlloc", "HeapValidate", "VirtualAlloc", "VirtualQuery", "VirtualFree",
-    "CreateFileA", "ReadFile", "WriteFile", "DeleteFileA", "GetFileAttributesA", "FindFirstFileA", "FindNextFileA",
+    "CreateFileA", "ReadFile", "WriteFile", "DeleteFileA", "GetFileAttributesA", "FindFirstFileA", "FindNextFileA", "FindFirstFileW", "FindNextFileW",
     "FindClose", "GetCurrentDirectoryA", "GetTempPathA", "CreateDirectoryA"};
 
 std::uint64_t slot(const char* name) {
@@ -4002,6 +4002,36 @@ void test_files() {
         const bool deleted = call(s, "FindFirstFileA", {va(old), va(fd1)}) == sh::kInvalidHandleValue;
         expect(found && missing && deleted,
                "files: FindFirstFile on an exact name gives the on-disk spelling and size; missing and deleted names fail");
+    }
+
+    // A name the narrow API cannot spell is left out of its listing; the wide API still gives it.
+    {
+        alignas(4) std::uint8_t fd1[592] = {};
+        (void)install.write_text("Modules/Mixed/a.txt", "a");
+        (void)install.write_text("Modules/Mixed/\xE8\xAF\xB4\xE6\x98\x8E.txt", "b");
+        const char all[] = "C:\\WSE2\\Modules\\Mixed\\*.txt";
+        const std::uint64_t fh = call(s, "FindFirstFileA", {va(all), va(fd1)});
+        const bool only_a = fh != ~0ULL && std::string(reinterpret_cast<const char*>(fd1 + 44)) == "a.txt" &&
+                            call(s, "FindNextFileA", {fh, va(fd1)}) == 0;
+        const char16_t wall[] = u"C:\\WSE2\\Modules\\Mixed\\*.txt";
+        const std::uint64_t wh = call(s, "FindFirstFileW", {va(wall), va(fd1)});
+        expect(only_a && wh != ~0ULL && call(s, "FindNextFileW", {wh, va(fd1)}) == 1,
+               "files: a narrow listing leaves out names outside the code page, a wide one keeps them");
+    }
+
+    // The install's font for a module's one: the language's pair, else the root pair.
+    {
+        const auto font = [&](const char* lang, const char* rel) { return sh::files_detail::base_font_rel(install, lang, rel); };
+        const bool none = font("cns", "Modules/X/Textures/font.dds").empty();
+        for (const char* p : {"Textures/font.dds", "Data/font_data.xml", "Textures/languages/cns/font.dds",
+                              "Data/languages/cns/font_data.xml", "Textures/languages/ru/font.dds"}) {
+            (void)install.write_text(p, "x");
+        }
+        expect(none && font("cns", "modules/X/textures/FONT.dds") == "Textures/languages/cns/font.dds" &&
+                   font("cns", "Modules/X/Data/languages/cns/font_data.xml") == "Data/languages/cns/font_data.xml" &&
+                   font("ru", "Modules/X/Textures/font.dds") == "Textures/font.dds" &&
+                   font("cns", "Textures/font.dds").empty() && font("cns", "Modules/X/Textures/a.dds").empty(),
+               "files: a module's font maps to the install's matching pair");
     }
 
     // Ancestors of mounts are read-only directories that list the mounts below them.
@@ -9767,6 +9797,16 @@ int run_recomp_suite(const char* fixture_path) {
                    cmp_sh.glsl.find("((wse_cmp_spec & 256u) != 0u) ? (u.c[1]) : (u.c[2])") != std::string::npos &&
                    cmp_sh.glsl.find("greaterThanEqual((-(u.c[5]).xxxx), vec4(0.0))") != std::string::npos,
                "d3d9sh: cmp on a constant becomes a wse_cmp_spec select");
+
+        // vs_2_0: expp r0, c0.x; logp r1, c0.y; lit r2, c1 (older mods' shaders).
+        const std::vector<std::uint32_t> old_vs = {0xFFFE0200U, 0x0200004EU, 0x800F0000U, 0xA0000000U, 0x0200004FU,
+                                                   0x800F0001U, 0xA0550000U, 0x02000010U, 0x800F0002U, 0xA0E40001U,
+                                                   0x02000001U, 0xC00F0000U, 0x80E40002U, 0x0000FFFFU};
+        d3d9sh::Shader old_sh;
+        const bool old_ok = d3d9sh::translate(std::span<const std::uint32_t>(old_vs), old_sh);
+        expect(old_ok && old_sh.glsl.find("exp2(") != std::string::npos && old_sh.glsl.find("log2(") != std::string::npos &&
+                   old_sh.glsl.find("pow((u.c[1]).y, clamp((u.c[1]).w, ") != std::string::npos,
+               "d3d9sh: expp, logp and lit translate");
 
         // ps_2_x: if b3; mov oC0, c1; endif -> a wse_bool_mask specialization, no u.b[] read.
         const std::vector<std::uint32_t> if_ps = {0xFFFF0201U, 0x01000028U, 0xE0E40803U, 0x02000001U, 0x800F0800U,

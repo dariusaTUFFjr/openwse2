@@ -62,16 +62,20 @@ namespace wse::platform {
 namespace {
 
 // Counts what the driver allocates through the callbacks below. Each block has a header before the
-// aligned pointer: where malloc's block starts, its size and scope.
+// aligned pointer: where malloc's block starts, its size and scope. Mesa (seen with lavapipe) may
+// free a pointer it never got here, so the mark tells ours apart and others are left alone; it also
+// takes null for an empty request as out of memory (both found by the OpenWSE2-CN fork).
 struct DriverAllocHeader {
     void* base;
     std::size_t size;
     std::uint32_t scope;
+    std::uint32_t mark;
 };
+constexpr std::uint32_t kDriverAllocMark = 0x57534541U;
 std::atomic<std::int64_t> g_driver_bytes[5];
 
 void* VKAPI_CALL driver_alloc(void*, std::size_t size, std::size_t alignment, VkSystemAllocationScope scope) {
-    if (size == 0U) return nullptr;
+    size = std::max<std::size_t>(size, 1U);
     const std::size_t align = std::max<std::size_t>(alignment, alignof(DriverAllocHeader));
     void* base = std::malloc(size + align + sizeof(DriverAllocHeader));
     if (base == nullptr) return nullptr;
@@ -79,7 +83,7 @@ void* VKAPI_CALL driver_alloc(void*, std::size_t size, std::size_t alignment, Vk
     const std::uintptr_t user = (first + align - 1U) & ~static_cast<std::uintptr_t>(align - 1U);
     const std::uint32_t sc = static_cast<std::uint32_t>(scope) < 5U ? static_cast<std::uint32_t>(scope) : 1U;
     auto* h = reinterpret_cast<DriverAllocHeader*>(user - sizeof(DriverAllocHeader));
-    *h = DriverAllocHeader{base, size, sc};
+    *h = DriverAllocHeader{base, size, sc, kDriverAllocMark};
     g_driver_bytes[sc].fetch_add(static_cast<std::int64_t>(size), std::memory_order_relaxed);
     return reinterpret_cast<void*>(user);
 }
@@ -87,6 +91,8 @@ void* VKAPI_CALL driver_alloc(void*, std::size_t size, std::size_t alignment, Vk
 void VKAPI_CALL driver_free(void*, void* p) {
     if (p == nullptr) return;
     auto* h = reinterpret_cast<DriverAllocHeader*>(reinterpret_cast<std::uintptr_t>(p) - sizeof(DriverAllocHeader));
+    if (h->mark != kDriverAllocMark) return;
+    h->mark = 0U;
     g_driver_bytes[h->scope].fetch_sub(static_cast<std::int64_t>(h->size), std::memory_order_relaxed);
     std::free(h->base);
 }
@@ -99,6 +105,7 @@ void* VKAPI_CALL driver_realloc(void* user, void* p, std::size_t size, std::size
         return nullptr;
     }
     auto* h = reinterpret_cast<DriverAllocHeader*>(reinterpret_cast<std::uintptr_t>(p) - sizeof(DriverAllocHeader));
+    if (h->mark != kDriverAllocMark) return nullptr;
     void* out = driver_alloc(user, size, alignment, scope);
     if (out == nullptr) return nullptr;  // the old block stays valid, as the spec asks
     std::memcpy(out, p, std::min(size, h->size));

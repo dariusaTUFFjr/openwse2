@@ -61,7 +61,8 @@ data class PerformanceUiState(
     val uiScalePercent: Int,
     val gyroAimEnabled: Boolean,
     val pinchZoomEnabled: Boolean,
-    val language: String
+    val language: String,
+    val baseFontsEnabled: Boolean = false
 ) {
     companion object {
         fun fromJson(rawJson: String): PerformanceUiState {
@@ -105,7 +106,8 @@ data class PerformanceUiState(
                 uiScalePercent = uiScalePct,
                 gyroAimEnabled = parseBoolSetting(obj, "gyro_aim_enabled", false),
                 pinchZoomEnabled = parseBoolSetting(obj, "pinch_zoom_enabled", true),
-                language = language
+                language = language,
+                baseFontsEnabled = parseBoolSetting(obj, "base_fonts_enabled", false)
             )
         }
 

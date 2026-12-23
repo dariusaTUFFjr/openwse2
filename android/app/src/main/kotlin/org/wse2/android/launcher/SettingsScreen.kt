@@ -77,6 +77,7 @@ fun SettingsScreen(
     onMaxTextureSizeChange: (Int) -> Unit,
     onThermalThrottlingChange: (Boolean) -> Unit,
     onLodBiasScalingChange: (Boolean) -> Unit,
+    onBaseFontsChange: (Boolean) -> Unit,
     onUiAspectChange: (String) -> Unit,
     onUiScaleChange: (Int) -> Unit,
     onGyroAimChange: (Boolean) -> Unit,
@@ -159,6 +160,7 @@ fun SettingsScreen(
                     onMaxTextureSizeChange = onMaxTextureSizeChange,
                     onThermalThrottlingChange = onThermalThrottlingChange,
                     onLodBiasScalingChange = onLodBiasScalingChange,
+                    onBaseFontsChange = onBaseFontsChange,
                     onUiAspectChange = onUiAspectChange,
                     onUiScaleChange = onUiScaleChange,
                     onLanguageChange = onLanguageChange
@@ -228,6 +230,7 @@ private fun PerformanceSettingsSection(
     onMaxTextureSizeChange: (Int) -> Unit,
     onThermalThrottlingChange: (Boolean) -> Unit,
     onLodBiasScalingChange: (Boolean) -> Unit,
+    onBaseFontsChange: (Boolean) -> Unit,
     onUiAspectChange: (String) -> Unit,
     onUiScaleChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit
@@ -391,6 +394,14 @@ private fun PerformanceSettingsSection(
             } else {
                 stringResource(R.string.settings_game_language_supporting)
             }
+        )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = stringResource(R.string.settings_base_fonts),
+            supporting = stringResource(R.string.settings_base_fonts_supporting),
+            checked = perf.baseFontsEnabled,
+            enabled = enabled,
+            onCheckedChange = onBaseFontsChange
         )
     }
 
@@ -1098,6 +1109,7 @@ private fun PreviewSettingsDark() {
                 onMaxTextureSizeChange = {},
                 onThermalThrottlingChange = {},
                 onLodBiasScalingChange = {},
+                onBaseFontsChange = {},
                 onUiAspectChange = {},
                 onUiScaleChange = {},
                 onGyroAimChange = {},
@@ -1121,6 +1133,7 @@ private fun PreviewSettingsRglGraphics() {
                 onMaxTextureSizeChange = {},
                 onThermalThrottlingChange = {},
                 onLodBiasScalingChange = {},
+                onBaseFontsChange = {},
                 onUiAspectChange = {},
                 onUiScaleChange = {},
                 onGyroAimChange = {},

@@ -42,6 +42,8 @@
     <string name="settings_ui_text_scale">Escala do texto da UI</string>
     <string name="settings_game_language">Idioma do jogo</string>
     <string name="settings_game_language_supporting">Detetado na pasta languages/ da instalação</string>
+    <string name="settings_base_fonts">Ignorar o tipo de letra do mod</string>
+    <string name="settings_base_fonts_supporting">Ative se o texto dos menus de um mod estiver vazio ou ilegível</string>
     <string name="settings_game_language_partial">Os textos do jogo ficarão em inglês: languages/%1$s não tem ficheiros de tradução. Copie uma tradução completa para a pasta do Warband e volte a analisar</string>
 
     <string name="settings_adv_presentation_title">Apresentação avançada e controlo térmico</string>

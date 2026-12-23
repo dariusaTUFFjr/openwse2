@@ -1367,6 +1367,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         commitSettingsChange(next, json, refreshGraphics = false)
     }
 
+    fun setBaseFonts(enabled: Boolean) {
+        val prev = lastCommittedSettings ?: return
+        if (enabled == prev.baseFontsEnabled) {
+            return
+        }
+        val next = prev.copy(baseFontsEnabled = enabled)
+        val json = JSONObject().put("base_fonts_enabled", enabled.toString()).toString()
+        commitSettingsChange(next, json, refreshGraphics = false)
+    }
+
     fun setUiAspect(uiAspectKey: String) {
         val prev = lastCommittedSettings ?: return
         if (uiAspectKey !in UI_ASPECT_KEYS || uiAspectKey == prev.uiAspectKey) {

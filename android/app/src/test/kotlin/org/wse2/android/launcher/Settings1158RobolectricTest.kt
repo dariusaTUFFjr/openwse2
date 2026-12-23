@@ -55,6 +55,7 @@ class Settings1158RobolectricTest {
                         onMaxTextureSizeChange = {},
                         onThermalThrottlingChange = {},
                         onLodBiasScalingChange = {},
+                        onBaseFontsChange = {},
                         onUiAspectChange = {},
                         onUiScaleChange = {},
                         onGyroAimChange = {},

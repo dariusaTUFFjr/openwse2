@@ -237,6 +237,7 @@ class LauncherScreenshotTest {
                 onMaxTextureSizeChange = {},
                 onThermalThrottlingChange = {},
                 onLodBiasScalingChange = {},
+                onBaseFontsChange = {},
                 onUiAspectChange = {},
                 onUiScaleChange = {},
                 onGyroAimChange = {},

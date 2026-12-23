@@ -1921,6 +1921,9 @@ int run_startup(StartupOptions& o) {
     shim::FilesConfig files_cfg;
     files_cfg.install = o.install;
     files_cfg.user = o.user;
+    files_cfg.base_fonts = o.base_fonts;
+    files_cfg.language = o.language;
+    if (o.base_fonts) out("fonts: the game's own font instead of the module's (language %s)\n", o.language.c_str());
     static shim::Files files(rt, kern, files_cfg);
     g_files = &files;
     static shim::Advapi advapi(rt, o.user);
@@ -1942,13 +1945,16 @@ int run_startup(StartupOptions& o) {
     // D3DX reads texture headers: a guest path in the install ("C:\WSE2\..." or relative).
     platform::Vfs* install_vfs = o.install;
     platform::Vfs* user_vfs = o.user;
-    d3d9.read_file = [install_vfs, user_vfs](const std::string& path, std::vector<std::uint8_t>& bytes) {
+    d3d9.read_file = [install_vfs, user_vfs, base_fonts = o.base_fonts, language = o.language](const std::string& path, std::vector<std::uint8_t>& bytes) {
         std::string p = path;
         static const std::string kRoot = "c:\\wse2\\";
         std::string low = p;
         for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (low.rfind(kRoot, 0) == 0) p = p.substr(kRoot.size());
         for (char& c : p) c = c == '\\' ? '/' : c;
+        if (base_fonts) {
+            if (std::string font = shim::files_detail::base_font_rel(*install_vfs, language, p); !font.empty()) p = std::move(font);
+        }
         return install_vfs->read_file(p, bytes) || user_vfs->read_file(p, bytes);
     };
     d3d9.on_first_call = [quiet](const std::string& m) {

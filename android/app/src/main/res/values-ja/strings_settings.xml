@@ -42,6 +42,8 @@
     <string name="settings_ui_text_scale">UIテキスト倍率</string>
     <string name="settings_game_language">ゲーム言語</string>
     <string name="settings_game_language_supporting">インストール先の languages/ フォルダから検出されます</string>
+    <string name="settings_base_fonts">MODのフォントを使わない</string>
+    <string name="settings_base_fonts_supporting">MODのメニューの文字が表示されない、または読めないときにオンにします</string>
     <string name="settings_game_language_partial">ゲームのテキストは英語のままです。languages/%1$s に翻訳ファイルがありません。完全な翻訳を Warband フォルダにコピーして再スキャンしてください</string>
 
     <string name="settings_adv_presentation_title">高度な画面出力と発熱制御</string>
