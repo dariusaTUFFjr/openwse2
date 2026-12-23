@@ -4825,6 +4825,76 @@ void test_r5a_vulkan_d3d9_backend() {
                            up_a8_rgb && up_a8_a && up_l8_rgb && up_l8_a,
                        "R8_UNORM A8/L8 RTs (system): monochrome stays R8 (.r==.a), colored/blended promotes to RGBA8 matching A8R8G8B8, uploaded A8/L8 swizzles intact");
 
+                // Many small A8 targets in one frame (the shadows under soldiers) share a render pass, each
+                // in a tile of its own; a frame after one with none draws each in its own pass. Same pictures.
+                {
+                    constexpr std::uint32_t kPics = 20U;
+                    for (std::uint32_t i = 0; i < kPics; ++i) {
+                        bk.create_texture(1000U + i, 0, 64, 64, 1, 1, 28, 1U);
+                        bk.create_surface(1100U + i, 64, 64, 28, 1U, 1000U + i, 0, 0);
+                    }
+                    const auto draw_pics = [&](std::uint32_t shift) {
+                        for (std::uint32_t i = 0; i < kPics; ++i) {
+                            const std::uint32_t k = (i + shift) % kPics;
+                            D3d9DrawState s = st;
+                            s.render_target = 1100U + i;
+                            s.rs[7] = 0U;
+                            s.rs[14] = 0U;
+                            s.ps = 106;
+                            s.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                            bk.clear(s, 1, k == 5U ? 0x40404040U : 0U, 1.0F, 0, {});
+                            s.viewport = {k, 2U * k, 21U + 2U * k, 60U - 2U * k, 0.0F, 1.0F};
+                            if (k == 3U) {  // clipped
+                                s.rs[174] = 1U;
+                                s.scissor = {7, 9, 20, 200};
+                            }
+                            bk.draw_indexed(s, 4, 0, 0, 4, 0, k % 2U + 1U);
+                            if (k == 7U) {  // part of it cleared again
+                                s.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                                const std::array<wse::recomp::D3d9Rect, 1> part{{{10, 20, 30, 40}}};
+                                bk.clear(s, 1, 0U, 1.0F, 0, part);
+                            }
+                            if (k == 9U) {  // drawn into again after another one, without a clear
+                                D3d9DrawState again = s;
+                                again.render_target = 1100U + (i + kPics - 1U) % kPics;
+                                again.viewport = {50, 50, 9, 9, 0.0F, 1.0F};
+                                bk.draw_indexed(again, 4, 0, 0, 4, 0, 2);
+                            }
+                        }
+                    };
+                    const auto see = [&](bool draw, std::uint32_t shift, std::uint32_t pic) {
+                        if (draw) draw_pics(shift);
+                        D3d9DrawState probe = st;
+                        probe.textures[0] = 1000U + pic;
+                        bk.clear(probe, 3, 0xFF000000U, 1.0F, 0, {});
+                        bk.draw_indexed(probe, 4, 0, 0, 4, 0, 2);
+                        if (!bk.present(&rgba, &rw, &rh)) rgba.clear();
+                        return rgba;
+                    };
+                    bool same = true, drawn = true, differ = false;
+                    std::vector<std::vector<std::uint8_t>> own, tiled;
+                    const auto passes = [&] { return bk.draw_stats().render_passes; };
+                    (void)see(false, 0U, 0U);
+                    std::uint64_t own_passes = passes();
+                    own.push_back(see(true, 0U, 0U));
+                    own_passes = passes() - own_passes;
+                    for (std::uint32_t i = 1; i < kPics; ++i) own.push_back(see(false, 0U, i));
+                    (void)see(true, 3U, 0U);  // other pictures, so the next frame uses tiles
+                    std::uint64_t tiled_passes = passes();
+                    tiled.push_back(see(true, 0U, 0U));
+                    tiled_passes = passes() - tiled_passes;
+                    for (std::uint32_t i = 1; i < kPics; ++i) tiled.push_back(see(false, 0U, i));
+                    for (std::uint32_t i = 0; i < kPics; ++i) {
+                        same = same && own[i] == tiled[i];
+                        std::size_t white = 0U;
+                        for (std::size_t px = 0; px < own[i].size(); px += 4U) white += own[i][px] > 200U ? 1U : 0U;
+                        drawn = drawn && white > 20U && white < 4000U;
+                        differ = differ || own[i] != own[0];
+                    }
+                    expect(same && drawn && differ && own_passes > kPics && tiled_passes < 8U,
+                           "small shadow targets (system): one pass with tiles draws what a pass for each draws");
+                }
+
                 // Compact UBO packing + unmapped DEVICE_LOCAL telemetry check:
                 // Issue 512 draws with distinct VS/PS constants and verify final pixel matches exact constant
                 // and DEVICE_LOCAL image memory is excluded from vk_host_visible.

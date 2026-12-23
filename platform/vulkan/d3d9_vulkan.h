@@ -74,7 +74,9 @@ struct VulkanD3d9Config {
     // 32 = three frames in flight, 64 = GPU time per render pass (the "gpu passes:" lines),
     // 128 = the game's drawing loops do not read ahead, 256 = post effects load the picture they
     // draw over, 512 = they clear it to magenta instead of black (any seen means they do not
-    // cover it). On Android the property `debug.wse2.perfmode` overrides it (adb shell setprop).
+    // cover it), 1024 = the small shadows under soldiers are not drawn (a test: how much they cost),
+    // 2048 = each of them in a render pass of its own. On Android the property
+    // `debug.wse2.perfmode` overrides it (adb shell setprop).
     std::string perf_mode_file;
     std::uint32_t perf_mode = 0U;  // the number to start with
     std::function<void(std::uint32_t mode)> on_perf_mode{};  // called when the file changes it

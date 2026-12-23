@@ -1467,6 +1467,7 @@ struct VulkanD3d9Backend::Impl {
         bool no_shadow = false;  // perf test (perf mode bit 1): shadow-map reads are 1 (lit)
         bool kills = false;      // texkill or a depth write: never in the depth pre-pass
         bool monochrome_out = false;  // writes equal RGBA channels (e.g. render_character_shadow)
+        bool reads_position = false;  // pixel shader: reads where on the target it draws
         bool passes_position = false;  // vertex shader: the output position is the input position
         std::uint16_t sampler_mask = 0U;  // bit i set iff info.samplers[i] != 0
         bool valid = false;
@@ -1571,6 +1572,19 @@ struct VulkanD3d9Backend::Impl {
     VkFormat rp_depth_fmt = VK_FORMAT_UNDEFINED;
     std::uint32_t rp_samples = 1U;
     std::uint32_t rp_width = 0, rp_height = 0;
+    std::int32_t rp_x = 0, rp_y = 0;  // where the target is in the pass's image (a tile of `tile_sheet`)
+    // The small shadows under soldiers: a picture per soldier, 20 and more in some battle frames,
+    // each a render pass of its own in D3D9. They are drawn into the tiles of one image in one pass
+    // and copied to their textures when it ends (`end_render_pass_locked`).
+    static constexpr std::uint32_t kTilesPerSide = 4U;
+    static constexpr std::uint32_t kMaxTileSize = 512U;
+    static constexpr std::uint32_t kMinTilesPerFrame = 3U;  // fewer in the frame before: not worth the copies
+    SurfaceObj tile_sheet{};
+    std::vector<std::uint64_t> tiles;  // the open pass's tiles, in order: their textures (empty: an ordinary pass)
+    float tile_clear = 0.0F;           // what the open pass cleared them to
+    bool tiles_parked = false;         // the open pass is between two tiles: no target is being drawn into
+    std::uint64_t tile_frame = 0U;     // the frame `tiles_now` counts
+    std::uint32_t tiles_now = 0U, tiles_before = 0U;
     struct FbEntry {
         VkImageView color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
         std::uint32_t width = 0, height = 0;
@@ -3385,6 +3399,7 @@ struct VulkanD3d9Backend::Impl {
                 destroy_surface_gpu(s);
             }
             surfaces.clear();
+            destroy_surface_gpu(tile_sheet);
             for (auto& [id, buf] : buffers) {
                 (void)id;
                 destroy_buffer_gpu(buf);
@@ -3881,6 +3896,10 @@ struct VulkanD3d9Backend::Impl {
     // pool until the pools are reset, every `kRetiredViewsPerPoolReset` views.
     void retire_texture_image_locked(TextureObj& t) {
         if (t.img == VK_NULL_HANDLE) return;
+        if (!tiles.empty() && t.render_target) {  // may be one of them
+            flush_pending_draw();
+            end_render_pass_locked();
+        }
         if (!t.render_target) {
             RetiredBuf rb{};
             rb.mem = t.mem;
@@ -6408,6 +6427,7 @@ void main() {
         }
         vk.cmd_end_render_pass(frame_cmd);
         render_pass_active = false;
+        if (!tiles.empty()) copy_tiles_out();
         mark_pass_end();
     }
 
@@ -7114,11 +7134,162 @@ void main() {
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
+    // The texture of render target `id` when it is a small picture that can be a tile, else null.
+    TextureObj* tile_texture(std::uint64_t id, std::uint64_t* tex_id = nullptr) {
+        if (id == 0U) return nullptr;
+        const auto it = surfaces.find(id);
+        if (it == surfaces.end() || it->second.parent_tex == 0U || it->second.depth) return nullptr;
+        const auto tex = textures.find(it->second.parent_tex);
+        if (tex == textures.end()) return nullptr;
+        TextureObj& t = tex->second;
+        if (!t.render_target || t.img == VK_NULL_HANDLE || t.kind != 0 || t.levels != 1U ||
+            t.vk_fmt != VK_FORMAT_R8_UNORM || t.width != t.height || t.width > kMaxTileSize) {
+            return nullptr;
+        }
+        if (tex_id != nullptr) *tex_id = tex->first;
+        return &t;
+    }
+
+    [[nodiscard]] bool is_open_tile(std::uint64_t tex) const noexcept {
+        return std::find(tiles.begin(), tiles.end(), tex) != tiles.end();
+    }
+
+    // Makes `active_rt`, which has a clear pending, the next tile, opening the tiles' pass for the
+    // first one. False: draw it in a pass of its own.
+    bool begin_tile(bool need_depth) {
+        std::uint64_t id = 0U;
+        TextureObj* t = tile_texture(active_rt, &id);
+        if (t == nullptr || !pending_clear_color) return false;
+        if (tile_frame != frame_index) {
+            // Up to two on: a frame submitted in two parts counts twice.
+            tiles_before = frame_index - tile_frame <= 2U ? tiles_now : 0U;
+            tiles_now = 0U;
+            tile_frame = frame_index;
+        }
+        ++tiles_now;
+        if ((perf_mode & (2U | 2048U)) != 0U || need_depth || pending_clear_depth ||
+            (active_ds != 0U && active_ds != wse::recomp::kNoDepthStencil) || vk.cmd_copy_image == nullptr ||
+            tiles_before < kMinTilesPerFrame) {
+            return false;
+        }
+        if (render_pass_active) {
+            if (tiles.size() >= kTilesPerSide * kTilesPerSide || t->width * kTilesPerSide != tile_sheet.width ||
+                clear_color_val[0] != tile_clear || is_open_tile(id)) {
+                return false;
+            }
+        } else {
+            const std::uint32_t side = t->width * kTilesPerSide;
+            if (tile_sheet.img == VK_NULL_HANDLE || tile_sheet.width != side) {
+                if (tile_sheet.img != VK_NULL_HANDLE) retire_surface_gpu(tile_sheet, false);
+                tile_sheet.width = tile_sheet.height = side;
+                tile_sheet.vk_fmt = VK_FORMAT_R8_UNORM;
+                if (!create_surface_image(tile_sheet) || !ensure_frame_recording()) return false;
+            }
+            const VkRenderPass rp = get_render_pass({tile_sheet.vk_fmt, VK_FORMAT_UNDEFINED, true, false, 1U});
+            const Target sheet{tile_sheet.img, tile_sheet.view, tile_sheet.vk_fmt, side, side};
+            const VkFramebuffer fb = rp != VK_NULL_HANDLE ? target_framebuffer(sheet, nullptr) : VK_NULL_HANDLE;
+            if (fb == VK_NULL_HANDLE) return false;
+            // After the copies out of it (the pass discards what it holds).
+            image_barrier(tile_sheet.img, VK_IMAGE_ASPECT_COLOR_BIT, 1U, 1U, VK_IMAGE_LAYOUT_UNDEFINED,
+                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U,
+                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+            tile_clear = clear_color_val[0];
+            VkClearValue cv{};
+            std::copy(clear_color_val.begin(), clear_color_val.end(), cv.color.float32);
+            VkRenderPassBeginInfo rpbi{};
+            rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            rpbi.renderPass = rp;
+            rpbi.framebuffer = fb;
+            rpbi.renderArea = {{0, 0}, {side, side}};
+            rpbi.clearValueCount = 1U;
+            rpbi.pClearValues = &cv;
+            mark_pass_start(pass_key(PassKind::Target, side, side));
+            vk.cmd_begin_render_pass(frame_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            ++draw_stats.render_passes;
+            render_pass_active = true;
+            rp_color_fmt = tile_sheet.vk_fmt;
+            rp_saturate = false;
+            rp_depth_fmt = VK_FORMAT_UNDEFINED;
+            rp_samples = 1U;
+        }
+        const auto n = static_cast<std::uint32_t>(tiles.size());
+        rp_width = rp_height = t->width;
+        rp_x = static_cast<std::int32_t>(n % kTilesPerSide * t->width);
+        rp_y = static_cast<std::int32_t>(n / kTilesPerSide * t->width);
+        tiles.push_back(id);
+        tiles_parked = false;
+        pending_clear_color = false;
+        bound_pipeline = VK_NULL_HANDLE;
+        bound_sampler_set = VK_NULL_HANDLE;
+        return true;
+    }
+
+    // The tiles' pass has ended: each tile to its texture, which is ready to be sampled then.
+    void copy_tiles_out() {
+        const std::vector<std::uint64_t> done = std::exchange(tiles, {});
+        tiles_parked = false;
+        rp_x = rp_y = 0;
+        std::vector<VkImageMemoryBarrier> bars;
+        const auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst) {
+            VkImageMemoryBarrier b{};
+            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.oldLayout = from;
+            b.newLayout = to;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
+            b.srcAccessMask = src;
+            b.dstAccessMask = dst;
+            bars.push_back(b);
+        };
+        barrier(tile_sheet.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        std::vector<std::pair<TextureObj*, std::uint32_t>> out;
+        for (std::uint32_t i = 0; i < done.size(); ++i) {
+            const auto it = textures.find(done[i]);
+            if (it == textures.end() || it->second.img == VK_NULL_HANDLE) continue;
+            out.emplace_back(&it->second, i);
+            barrier(it->second.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0U,
+                    VK_ACCESS_TRANSFER_WRITE_BIT);
+        }
+        vk.cmd_pipeline_barrier(frame_cmd,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                    shader_read_stages,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, nullptr, 0U, nullptr,
+                                static_cast<std::uint32_t>(bars.size()), bars.data());
+        bars.clear();
+        for (const auto& [t, i] : out) {
+            VkImageCopy c{};
+            c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U};
+            c.srcOffset = {static_cast<std::int32_t>(i % kTilesPerSide * t->width),
+                           static_cast<std::int32_t>(i / kTilesPerSide * t->width), 0};
+            c.extent = {t->width, t->height, 1U};
+            vk.cmd_copy_image(frame_cmd, tile_sheet.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->img,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &c);
+            t->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier(t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t->layout, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        }
+        if (!bars.empty()) {
+            vk.cmd_pipeline_barrier(frame_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                    shader_read_stages | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0U, 0U, nullptr,
+                                    0U, nullptr, static_cast<std::uint32_t>(bars.size()), bars.data());
+        }
+        bound_pipeline = VK_NULL_HANDLE;
+        bound_sampler_set = VK_NULL_HANDLE;
+    }
+
     // Points the next render pass at the draw state's targets, closing the current one (and
     // running a pending clear on the old target first) when they change.
     void select_targets(const wse::recomp::D3d9DrawState& st) {
         if (st.render_target == active_rt && st.depth_stencil == active_ds) return;
         flush_pending_draw();
+        if (!tiles.empty() && !tiles_parked && st.depth_stencil == active_ds && tile_texture(st.render_target) != nullptr) {
+            tiles_parked = true;  // likely the next tile: its first clear or draw decides
+            active_rt = st.render_target;
+            return;
+        }
         const bool hold = active_rt == 0U && !render_pass_active && (pending_clear_color || pending_clear_depth) &&
                           st.render_target != 0U;
         if (hold) {
@@ -7127,7 +7298,7 @@ void main() {
             pending_clear_color = false;
             pending_clear_depth = false;
         }
-        if (!render_pass_active && (pending_clear_color || pending_clear_depth)) {
+        if ((!render_pass_active || tiles_parked) && (pending_clear_color || pending_clear_depth)) {
             (void)ensure_render_pass_active(pending_clear_depth);
         }
         end_render_pass_locked();
@@ -7267,7 +7438,9 @@ void main() {
         }
         // Draws and a pending clear of the current target land before the resolve reads it.
         flush_pending_draw();
-        if (!render_pass_active && (pending_clear_color || pending_clear_depth)) (void)ensure_render_pass_active();
+        if ((!render_pass_active || tiles_parked) && (pending_clear_color || pending_clear_depth)) {
+            (void)ensure_render_pass_active();
+        }
         end_render_pass_locked();
         if (!ensure_frame_recording() || *from.layout == VK_IMAGE_LAYOUT_UNDEFINED) return;  // never drawn into
 
@@ -7357,7 +7530,9 @@ void main() {
 
     bool ensure_render_pass_active(bool need_depth = true) {
         if (!ensure_frame_recording()) return false;
-        if (render_pass_active) return true;
+        if (render_pass_active && !tiles_parked) return true;
+        if (begin_tile(need_depth)) return true;
+        end_render_pass_locked();  // tiles, and this target is not one
 
         Target ct{};
         if (!color_target(active_rt, ct)) {
@@ -7487,6 +7662,7 @@ void main() {
         rp_samples = ct.samples;
         rp_width = ct.width;
         rp_height = ct.height;
+        rp_x = rp_y = 0;
         bound_pipeline = VK_NULL_HANDLE;
         bound_sampler_set = VK_NULL_HANDLE;
         return true;
@@ -8042,6 +8218,8 @@ void main() {
             const std::size_t oc_first = g.find("    oC0.");
             const bool single_oc = oc_first != std::string::npos && g.find("    oC0.", oc_first + 1U) == std::string::npos;
             cs.monochrome_out = mono_pat && single_oc;
+            const std::size_t pos = g.find("vPos");  // every pixel shader declares it
+            cs.reads_position = pos != std::string::npos && g.find("vPos", pos + 1U) != std::string::npos;
             // Hoist after computing `cs.kills`: early alpha test is gated by `wse_alpha_func != 0`,
             // so opaque draws (`wse_alpha_func == 0`) must not be marked as killing fragments.
             (void)d3d9sh::hoist_alpha_test_before_shadow(cs.info.glsl);
@@ -8167,6 +8345,7 @@ void main() {
                       std::uint64_t* out_vb_hash = nullptr) {
         if (!gpu_ready) return false;
         select_targets(st);
+        if ((perf_mode & 1024U) != 0U && tile_texture(active_rt) != nullptr) return false;
         if (last_shaders.gen != draw_cache_gen || last_shaders.vs_id != st.vs || last_shaders.ps_id != st.ps) {
             last_shaders.gen = 0U;
             const auto vs_hid = shader_id_to_hash.find(st.vs);
@@ -8265,6 +8444,18 @@ void main() {
             }
         }
         const bool draw_uses_depth = st.rs[7] != 0U || st.rs[14] != 0U;
+        if (!tiles.empty()) {
+            // A tile whose shader reads its position, or a draw that samples one not copied out yet.
+            bool out = ps.reads_position;
+            for (std::uint32_t m = vs.sampler_mask | ps.sampler_mask; m != 0U; m &= m - 1U) {
+                out = out || is_open_tile(st.textures[static_cast<std::size_t>(std::countr_zero(m))]);
+            }
+            if (out) {
+                flush_pending_draw();
+                if (tiles_parked) (void)ensure_render_pass_active(false);  // its pending clear
+                end_render_pass_locked();
+            }
+        }
         if (render_pass_active && rp_depth_fmt == VK_FORMAT_UNDEFINED && draw_uses_depth) {
             Target ct{}, dt{};
             if (color_target(active_rt, ct) && depth_target(active_ds, dt) && dt.width >= ct.width &&
@@ -8440,8 +8631,8 @@ void main() {
         const std::uint32_t vpw = st.viewport.width != 0U ? st.viewport.width : rp_width;
         const std::uint32_t vph = st.viewport.height != 0U ? st.viewport.height : rp_height;
         VkViewport vvp{};
-        vvp.x = static_cast<float>(st.viewport.x);
-        vvp.y = static_cast<float>(st.viewport.y);
+        vvp.x = static_cast<float>(st.viewport.x) + static_cast<float>(rp_x);
+        vvp.y = static_cast<float>(st.viewport.y) + static_cast<float>(rp_y);
         vvp.width = static_cast<float>(vpw);
         vvp.height = static_cast<float>(vph);
         vvp.minDepth = st.viewport.min_z;
@@ -8465,6 +8656,13 @@ void main() {
             sci = {{l, t}, {static_cast<std::uint32_t>(r - l), static_cast<std::uint32_t>(b - t)}};
         } else {
             sci = {{static_cast<std::int32_t>(st.viewport.x), static_cast<std::int32_t>(st.viewport.y)}, {vpw, vph}};
+        }
+        if (!tiles.empty()) {  // within its tile
+            const auto w = static_cast<std::int32_t>(rp_width), hh = static_cast<std::int32_t>(rp_height);
+            const std::int32_t l = std::min(sci.offset.x, w), t = std::min(sci.offset.y, hh);
+            sci.extent = {std::min(sci.extent.width, static_cast<std::uint32_t>(w - l)),
+                          std::min(sci.extent.height, static_cast<std::uint32_t>(hh - t))};
+            sci.offset = {l + rp_x, t + rp_y};
         }
         pre_sci = sci;
         if (!has_bound_sci || std::memcmp(&bound_sci, &sci, sizeof(sci)) != 0) {
@@ -9364,7 +9562,8 @@ void VulkanD3d9Backend::generate_mipmaps(std::uint64_t id) {
     // Flush queued draws and any pending clear on the active render target first (a clear alone
     // may have written mip 0 of `t`, which marks `t.mips_dirty`).
     impl_->flush_pending_draw();
-    if (!impl_->render_pass_active && (impl_->pending_clear_color || impl_->pending_clear_depth)) {
+    if ((!impl_->render_pass_active || impl_->tiles_parked) &&
+        (impl_->pending_clear_color || impl_->pending_clear_depth)) {
         (void)impl_->ensure_render_pass_active();
     }
     impl_->end_render_pass_locked();
@@ -9661,7 +9860,9 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
                            state.viewport.x == 0U && state.viewport.y == 0U &&
                            vpw == tw && vph == th;
 
-    if (!impl_->render_pass_active && full_area && (impl_->active_rt != 0U || !impl_->frame_touched_rt)) {
+    if ((impl_->perf_mode & 1024U) != 0U && impl_->tile_texture(impl_->active_rt) != nullptr) return;
+    if ((!impl_->render_pass_active || impl_->tiles_parked) && full_area &&
+        (impl_->active_rt != 0U || !impl_->frame_touched_rt)) {
         if (clr_c) {
             impl_->clear_color_val = {r, g, b, a};
             impl_->pending_clear_color = true;
@@ -9739,6 +9940,10 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
                 vk_rects.push_back({{{l, t}, {static_cast<std::uint32_t>(ri - l), static_cast<std::uint32_t>(bt - t)}}, 0U, 1U});
             }
         }
+    }
+    for (VkClearRect& cr : vk_rects) {
+        cr.rect.offset.x += impl_->rp_x;
+        cr.rect.offset.y += impl_->rp_y;
     }
     if (!vk_rects.empty()) {
         const auto nr = static_cast<std::uint32_t>(vk_rects.size());
