@@ -3024,14 +3024,17 @@ void test_d3d9_shader_translation() {
                has(v, "vec4 vin0 = ((wse_bgra_mask & 1u) != 0u) ? v0.bgra : v0;") &&
                !has(v, "wse_vin(") && !has(v, "u.posfix.z") &&
                has(v, "clamp(") && has(v, "gl_Position = oPos;") && has(v, "gl_Position.y = -gl_Position.y;") &&
-               has(v, "layout(location = 0) out vec4 out_oT0;"),
+               has(v, "layout(location = 0) out vec4 wse_out0;") && has(v, "vec4[](oT0, ") &&
+               has(v, "layout(constant_id = 6) const uint wse_pack0 = 0u;") && has(v, "layout(constant_id = 16) const uint wse_pack10 = 0u;"),
            "d3d9 shader: vs_2_0 inputs by register, spec-constant BGRA preload, def literal, saturate, position flip, texcoord varying");
     expect(ps_ok && p.pixel && p.samplers[0] == 2 && has(p, "uniform sampler2D s0;") && has(p, "texture(s0, (t0).xy)") &&
                has(p, "layout(constant_id = 0) const int wse_alpha_func = 0;") &&
                has(p, "if (wse_alpha_func != 0)") && has(p, "u.posfix.y") && !has(p, "u.posfix.xy") &&
-               has(p, "layout(constant_id = 3) const uint wse_fog = 0u;") && has(p, "layout(location = 12) in vec4 wse_vfog;") &&
+               has(p, "layout(constant_id = 3) const uint wse_fog = 0u;") && has(p, "layout(location = 1) in vec4 wse_vfog;") &&
                has(p, "if (wse_fog != 0u) oC0.rgb = mix(u.posfix.xzw, oC0.rgb, clamp(wse_vfog.x, 0.0, 1.0));") &&
-               has(p, "discard;") && has(p, "layout(location = 0) in vec4 t0;") && has(p, "layout(location = 0) out vec4 out_oC0;") &&
+               has(p, "discard;") && has(p, "layout(location = 0) in vec4 wse_in0;") &&
+               has(p, "vec4 t0 = vec4(wse_in0.x, wse_in0.y, 0.0, 0.0);") && p.varying_slots == 1U && p.varying_pack[0] == 0x5C5C0100U &&
+               has(p, "layout(location = 0) out vec4 out_oC0;") &&
                has(p, "layout(constant_id = 4) const uint wse_sat = 0u;") &&
                has(p, "out_oC0 = wse_sat != 0u ? clamp(oC0, 0.0, 1.0) : oC0;"),
            "d3d9 shader: ps_2_0 texcoord input links to the vertex output, texld, texkill, spec-constant alpha-test epilogue, colour output clamped for a UNORM target held as float");
@@ -3095,14 +3098,58 @@ void test_d3d9_shader_translation() {
     };
     sh::Shader v_color;
     const bool vs_color_ok = sh::translate(std::span<const std::uint32_t>(vs_color), v_color);
-    expect(vs_color_ok && has(v_color, "layout(location = 10) out vec4 out_oD0;") &&
-               has(v_color, "out_oD0 = clamp(oD0, 0.0, 1.0);") && has(v_skin, "out_o1 = o1;") &&
-               has(v_color, "out_oFog = clamp(oFog, 0.0, 1.0);") &&
+    const std::string ten = "vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), ";
+    expect(vs_color_ok && has(v_color, ("vec4[](" + ten + "clamp(oD0, 0.0, 1.0), vec4(0.0), clamp(oFog, 0.0, 1.0), ").c_str()) &&
+               has(v_skin, ("vec4[](" + ten + "o1, vec4(0.0), vec4(0.0), ").c_str()) &&
                std::any_of(v_color.outputs.begin(), v_color.outputs.end(), [](const sh::Semantic& o) { return o.usage == sh::kFog; }) &&
-               has(v_no_in, "layout(location = 12) out vec4 out_oFog;") &&
                std::none_of(v_no_in.outputs.begin(), v_no_in.outputs.end(), [](const sh::Semantic& o) { return o.usage == sh::kFog; }),
            "d3d9 shader: vs_2_0 colour and fog outputs are clamped to [0, 1] as in D3D9; vs_3_0 outputs are not; "
-           "the fog output is declared always but listed only when written");
+           "the fog output is listed only when written");
+
+    // Varying packing. ps_3_0 inputs: texcoord0 v0.xy, texcoord1 v1.xyz, texcoord2 v2.w, color0 v3.xyzw,
+    // texcoord3 v4 (declared, not read), texcoord4 v5.zx; add r0, v3, v0.xyyy; mad r0.xyz, v1, v2.w, r0;
+    // add r0.xy, r0, v5.zx; mov oC0, r0
+    {
+        const auto swizzle = [](unsigned x, unsigned y, unsigned z, unsigned w) { return (x | y << 2U | z << 4U | w << 6U) << 16U; };
+        const auto in = [](unsigned n) { return 0x90000000U + n; };
+        const std::uint32_t whole = swizzle(0, 1, 2, 3), r0 = 0x80000000U | whole;
+        const std::vector<std::uint32_t> code = {
+            0xFFFF0300U,
+            0x0200001FU, 0x80000005U, 0x900F0000U, 0x0200001FU, 0x80010005U, 0x900F0001U, 0x0200001FU, 0x80020005U, 0x900F0002U,
+            0x0200001FU, 0x8000000AU, 0x900F0003U, 0x0200001FU, 0x80030005U, 0x900F0004U, 0x0200001FU, 0x80040005U, 0x900F0005U,
+            0x03000002U, 0x800F0000U, in(3) | whole, in(0) | swizzle(0, 1, 1, 1),
+            0x04000004U, 0x80070000U, in(1) | whole, in(2) | swizzle(3, 3, 3, 3), r0,
+            0x03000002U, 0x80030000U, r0, in(5) | swizzle(2, 0, 0, 0),
+            0x02000001U, 0x800F0800U, r0,
+            0x0000FFFFU,
+        };
+        sh::Shader s;
+        const bool ok = sh::translate(std::span<const std::uint32_t>(code), s);
+        // 12 components are read: three slots, not the six the shader declares.
+        std::vector<std::uint32_t> placed;
+        for (std::uint32_t slot = 0; slot < s.varying_slots; ++slot) {
+            for (std::uint32_t c = 0; c < 4U; ++c) placed.push_back(s.varying_pack[slot] >> (8U * c) & 0xFFU);
+        }
+        std::sort(placed.begin(), placed.end());
+        const std::vector<std::uint32_t> wanted = {0, 1, 4, 5, 6, 11, 16, 18, 40, 41, 42, 43};
+        std::vector<std::uint32_t> spv;
+        expect(ok && s.varying_slots == 3U && placed == wanted && has(s, "vec4 v4 = vec4(0.0, 0.0, 0.0, 0.0);") &&
+                   create_glslang_shader_compiler()->compile_vulkan_glsl_to_spirv(s.glsl, SpirvStage::Fragment, "main", spv, nullptr, nullptr),
+               "d3d9 shader: the components a pixel shader reads are packed, each once, and the others read 0");
+    }
+
+    // copies_position (d3d9_shader_patch.h): only a vertex shader whose position is its input as it is.
+    {
+        const auto position = [&](std::uint32_t op, std::uint32_t dest, std::uint32_t source) {
+            const std::vector<std::uint32_t> code = {0xFFFE0200U, 0x0200001FU, 0x80000000U, 0x900F0000U, op, dest, source, 0x0000FFFFU};
+            sh::Shader s;
+            return sh::translate(std::span<const std::uint32_t>(code), s) && sh::copies_position(s.glsl, 0);
+        };
+        expect(position(0x02000001U, 0xC00F0000U, 0x90E40000U) && !position(0x02000001U, 0xC00F0000U, 0x90E10000U) &&
+                   !position(0x02000001U, 0xC0070000U, 0x90E40000U) && !position(0x02000001U, 0xC00F0000U, 0x91E40000U) &&
+                   !position(0x02000001U, 0xC00F0000U, 0xA0E40000U) && !sh::copies_position(v.glsl, 0),
+               "d3d9 shader: a position copied from the vertex is told from a swizzled, partial, negated or computed one");
+    }
 
     const auto compiler = create_glslang_shader_compiler();
     std::vector<std::uint32_t> vs_spv, ps_spv, vs_skin_spv, vs_no_in_spv;

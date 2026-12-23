@@ -19,8 +19,8 @@
 //   samplers    set 1, binding = sampler register (sampler2D / samplerCube / sampler3D by dcl).
 //   vertex in   location = input register; `Shader::inputs` lists each register's usage/index
 //               so the device maps the vertex declaration onto it.
-//   varyings    location = link_location(usage, index), the same in both stages, so a vertex
-//               and a pixel shader link by semantic as in D3D9.
+//   varyings    linked by semantic (`link_location`) as in D3D9, but packed: the pixel shader's
+//               `varying_pack` goes to the vertex shader's specialization constants wse_packN.
 //   pixel out   oC0..3 at locations 0..3, oDepth to gl_FragDepth.
 //   position    the vertex shader flips y (D3D9 clip space has y up, Vulkan y down) and adds
 //               `posfix.xy * w` (the device sets it for D3D9's half-pixel offset); depth 0..1 is
@@ -35,14 +35,17 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace wse::recomp::d3d9sh {
@@ -67,6 +70,13 @@ struct CmpCond {
     bool neg = false;
 };
 inline constexpr std::uint32_t kMaxCmpConds = 8U;
+
+// Varyings are packed: Mali stores every location a pixel shader reads as a whole vec4 per vertex,
+// and the soldiers' shaders read 27 components in 9 of them (7 are enough). A component is named by
+// its `link_location` * 4 + its index; four names are one uint. A pixel shader says which component
+// it wants where (`varying_pack`), and the vertex shader puts them there (wse_pack0..).
+inline constexpr std::uint32_t kMaxVaryingSlots = 11U;  // 10 pixel shader inputs, and the fog factor
+inline constexpr std::uint32_t kNoVarying = 92U;        // reads as 0
 
 struct Shader {
     bool pixel = false;
@@ -94,11 +104,14 @@ struct Shader {
     std::uint16_t shadow_samplers = 0U;
     std::array<CmpCond, kMaxCmpConds> cmp_conds{};
     std::uint32_t cmp_count = 0U;
+    // Pixel shader: the vec4s it reads. The fog factor, when fog is on, is alone in the next one.
+    std::array<std::uint32_t, kMaxVaryingSlots> varying_pack{};
+    std::uint32_t varying_slots = 0U;
     std::string glsl;
     std::string error;  // why translation failed
 };
 
-// Where a varying lives, the same in both stages (D3D9 links by usage and index).
+// The number a varying has in both stages (D3D9 links by usage and index).
 [[nodiscard]] inline int link_location(std::uint32_t usage, std::uint32_t index) noexcept {
     switch (usage) {
     case kTexCoord: return index < 10 ? static_cast<int>(index) : -1;
@@ -189,6 +202,7 @@ private:
     std::array<std::string, 256> defs_{};       // def'd float constants (GLSL vec4 literal)
     std::array<std::string, 16> defi_{}, defb_{};
     std::set<std::uint32_t> written_out_;  // output register keys written
+    std::map<std::uint32_t, std::uint32_t> input_reads_;  // pixel shader input (v#, 100 + t#) -> components read
     std::vector<std::pair<std::uint32_t, Semantic>> out_decl_;  // vs3 o# / ps inputs: by register
 
     bool fail(std::string why) {
@@ -480,12 +494,111 @@ private:
         return "texture(" + sname + ", " + uv + ")";
     }
 
+    // The components (before the swizzle) of source `n` that `instruction` uses.
+    std::uint32_t lanes_read(const Op& o, std::size_t n, std::uint32_t written, const std::vector<Param>& sv) const {
+        switch (o.opcode) {
+        case 1: case 2: case 3: case 4: case 5: case 10: case 11: case 12: case 13: case 18: case 19: case 34:
+        case 35: case 88: case 91: case 92:
+            return written;
+        case 6: case 7: case 14: case 15: case 32: case 37: case 41: case 45: return 0x1U;
+        case 8: case 33: return 0x7U;
+        case 36: return 0x7U | written;
+        case 90: return n < 2 ? 0x3U : 0x1U;
+        case 66: case 79: case 95: case 77: case 93: {
+            const std::uint32_t s = sv.size() > 1 ? sv[1].num % 16U : 0U;
+            const bool flat = (s_.samplers[s] == 0 || s_.samplers[s] == 2) && ((s_.shadow_samplers >> s) & 1U) == 0U;
+            const bool w = o.opcode == 79 || o.opcode == 95 || (o.opcode == 66 && (o.controls & 3U) != 0U);
+            return (flat ? 0x3U : 0x7U) | (n == 0 && w ? 0x8U : 0U);
+        }
+        default: return 0xFU;
+        }
+    }
+    void note_input_reads(const Op& o, const Param& d, const std::vector<Param>& sv) {
+        const auto note = [this](const Param& p, std::uint32_t lanes) {
+            if (p.type != kInput && p.type != kAddrOrTexture) return;
+            const std::uint32_t modifier = (p.token >> 24) & 0xFU;
+            if (modifier == 9U) lanes |= 0x4U;   // _dz
+            if (modifier == 10U) lanes |= 0x8U;  // _dw
+            std::uint32_t& reads = input_reads_[p.type == kInput ? p.num : 100U + p.num];
+            for (std::uint32_t c = 0; c < 4U; ++c) {
+                if (((lanes >> c) & 1U) != 0U) reads |= 1U << ((p.token >> (16U + 2U * c)) & 3U);
+            }
+        };
+        const std::uint32_t mask = (d.token >> 16) & 0xFU;
+        if (o.opcode == 65) {  // texkill reads its destination, unswizzled
+            if (d.type == kInput || d.type == kAddrOrTexture) input_reads_[d.type == kInput ? d.num : 100U + d.num] |= 0x7U;
+            return;
+        }
+        for (std::size_t n = 0; n < sv.size(); ++n) note(sv[n], lanes_read(o, n, mask != 0U ? mask : 0xFU, sv));
+    }
+
+    // Fills `varying_pack`. Four components of one input keep a slot of their own, three leave its w
+    // to others, and of the rest pairs stay together where they can. Returns where each component
+    // of each input is, as GLSL.
+    std::map<std::uint32_t, std::array<std::string, 4>> pack_inputs() {
+        std::map<std::uint32_t, std::array<std::string, 4>> where;
+        std::vector<std::array<std::uint32_t, 4>> slots;
+        const auto place = [&](const Semantic& in, std::uint32_t c, std::size_t slot, std::uint32_t at) {
+            if (slot >= slots.size()) slots.resize(slot + 1U, {kNoVarying, kNoVarying, kNoVarying, kNoVarying});
+            slots[slot][at] = static_cast<std::uint32_t>(link_location(in.usage, in.index)) * 4U + c;
+            where[in.reg][c] = "wse_in" + std::to_string(slot) + "." + kComp[at];
+        };
+        struct Loose {
+            const Semantic* in;
+            std::uint32_t c;
+        };
+        std::vector<std::pair<const Semantic*, std::uint32_t>> small;  // inputs with one or two components read
+        std::size_t loose = 0, free_w = 0;
+        for (const Semantic& in : s_.inputs) {
+            for (std::string& s : where[in.reg]) s = "0.0";
+            const std::uint32_t reads = input_reads_[in.reg];
+            const int n = std::popcount(reads);
+            if (n >= 3) {
+                const std::size_t slot = slots.size();
+                for (std::uint32_t c = 0, at = 0; c < 4U; ++c) {
+                    if (((reads >> c) & 1U) != 0U) place(in, c, slot, at++);
+                }
+                free_w += n == 3 ? 1U : 0U;
+            } else if (n > 0) {
+                small.emplace_back(&in, reads);
+                loose += static_cast<std::size_t>(n);
+            }
+        }
+        const std::size_t big = slots.size();
+        const std::size_t more = loose > free_w ? (loose - free_w + 3U) / 4U : 0U;
+        std::vector<Loose> single;
+        std::size_t pairs = 0;
+        for (const auto& [in, reads] : small) {
+            const bool whole = std::popcount(reads) == 2 && pairs < 2U * more;
+            std::uint32_t at = static_cast<std::uint32_t>(pairs % 2U) * 2U;
+            for (std::uint32_t c = 0; c < 4U; ++c) {
+                if (((reads >> c) & 1U) == 0U) continue;
+                if (whole) place(*in, c, big + pairs / 2U, at++);
+                else single.push_back({in, c});
+            }
+            pairs += whole ? 1U : 0U;
+        }
+        for (std::size_t slot = 0; slot < big + more; ++slot) {
+            for (std::uint32_t at = 0; at < 4U && !single.empty(); ++at) {
+                if (slot < slots.size() && slots[slot][at] != kNoVarying) continue;
+                place(*single.front().in, single.front().c, slot, at);
+                single.erase(single.begin());
+            }
+        }
+        s_.varying_slots = static_cast<std::uint32_t>(slots.size());
+        for (std::size_t slot = 0; slot < slots.size() && slot < kMaxVaryingSlots; ++slot) {
+            for (std::uint32_t at = 0; at < 4U; ++at) s_.varying_pack[slot] |= slots[slot][at] << (8U * at);
+        }
+        return where;
+    }
+
     bool instruction(const Op& o) {
         Param d;
         std::vector<Param> sv;
         const bool dst = has_dst(o.opcode);
         if (o.opcode == 31 || o.opcode == 81 || o.opcode == 48 || o.opcode == 47 || o.opcode == 0) return true;
         if (!operands(o, dst, d, sv)) return fail("bad operands");
+        if (s_.pixel) note_input_reads(o, d, sv);
         auto need = [&](std::size_t n) { return sv.size() >= n; };
         auto bin = [&](const char* f) { return std::string(f) + "(" + src(sv[0]) + ", " + src(sv[1]) + ")"; };
         switch (o.opcode) {
@@ -683,8 +796,14 @@ private:
             g += "layout(constant_id = 2) const uint wse_s16_mask = 0u;\n";
             g += "layout(constant_id = 3) const uint wse_s16_2_mask = 0u;\n";
             g += "layout(constant_id = 4) const uint wse_bool_mask = 0u;\n";
-            // Bit = link location the pixel shader reads: the others are not written.
+            // Bit = varying slot the pixel shader reads: the others are not written.
             g += "layout(constant_id = 5) const uint wse_out_mask = 0xFFFFFFFFu;\n";
+            for (std::uint32_t n = 0; n < kMaxVaryingSlots; ++n) {  // what goes in each (`varying_pack`)
+                g += "layout(constant_id = " + std::to_string(6U + n) + ") const uint wse_pack" + std::to_string(n) + " = 0u;\n";
+                g += "layout(location = " + std::to_string(n) + ") out vec4 wse_out" + std::to_string(n) + ";\n";
+            }
+            std::array<std::string, kNoVarying / 4U + 1U> all;  // by link location
+            all.fill("vec4(0.0)");
             for (const Semantic& in : s_.inputs) {
                 const std::string rn = std::to_string(in.reg);
                 g += "layout(location = " + rn + ") in vec4 v" + rn + ";\n";
@@ -714,8 +833,7 @@ private:
                     } else {
                         const int loc = link_location(o.usage, o.index);
                         if (loc < 0) return fail("vertex output with no link location");
-                        g += "layout(location = " + std::to_string(loc) + ") out vec4 out_" + name + ";\n";
-                        epilogue += out_write(loc, "out_" + name, name);
+                        all[static_cast<std::size_t>(loc)] = name;
                     }
                 }
             } else {
@@ -724,31 +842,39 @@ private:
                 for (int n = 0; n < 2; ++n) {
                     prologue += "    vec4 oD" + std::to_string(n) + " = vec4(0.0);\n";
                     if (written_out_.count((kAttrOut << 8) | static_cast<std::uint32_t>(n)) != 0) {
-                        g += "layout(location = " + std::to_string(10 + n) + ") out vec4 out_oD" + std::to_string(n) + ";\n";
                         // D3D9 clamps the vs_1_x/2_x colour outputs to [0, 1] (vs_3_0 outputs are not
                         // clamped). World of Vasnar's map shaders write oD0.w = 2 with no _sat; unclamped,
                         // that alpha blended the ground into the HDR target as 2*src - dst.
-                        epilogue += out_write(10 + n, "out_oD" + std::to_string(n), "clamp(oD" + std::to_string(n) + ", 0.0, 1.0)");
+                        all[10U + static_cast<std::size_t>(n)] = "clamp(oD" + std::to_string(n) + ", 0.0, 1.0)";
                         s_.outputs.push_back(Semantic{static_cast<std::uint32_t>(n), kColor, static_cast<std::uint32_t>(n)});
                     }
                 }
                 for (int n = 0; n < 8; ++n) {
                     prologue += "    vec4 oT" + std::to_string(n) + " = vec4(0.0);\n";
                     if (written_out_.count((kOutput << 8) | static_cast<std::uint32_t>(n)) != 0) {
-                        g += "layout(location = " + std::to_string(n) + ") out vec4 out_oT" + std::to_string(n) + ";\n";
-                        epilogue += out_write(n, "out_oT" + std::to_string(n), "oT" + std::to_string(n));
+                        all[static_cast<std::size_t>(n)] = "oT" + std::to_string(n);
                         s_.outputs.push_back(Semantic{static_cast<std::uint32_t>(n), kTexCoord, static_cast<std::uint32_t>(n)});
                     }
                 }
                 // oFog, clamped to [0, 1] as in D3D9, feeds the fog that D3D9 applies after a ps_1_x/2_x
-                // pixel shader. Declared even when not written, so such a pixel shader's fog input
-                // always has a match; the backend turns fog on only for a vertex shader that writes it.
-                g += "layout(location = 12) out vec4 out_oFog;\n";
+                // pixel shader; the backend turns fog on only for a vertex shader that writes it.
                 if (written_out_.count((kRastOut << 8) | 1U) != 0) {
-                    epilogue += out_write(12, "out_oFog", "clamp(oFog, 0.0, 1.0)");
+                    all[12] = "clamp(oFog, 0.0, 1.0)";
                     s_.outputs.push_back(Semantic{1, kFog, 0});
                 }
                 if (written_out_.count((kRastOut << 8) | 2U) != 0) epilogue += "    gl_PointSize = oPts.x;\n";
+            }
+            epilogue += "    vec4 wse_all[" + std::to_string(all.size()) + "] = vec4[](";
+            for (std::size_t n = 0; n < all.size(); ++n) epilogue += (n != 0 ? ", " : "") + all[n];
+            epilogue += ");\n";
+            for (std::uint32_t n = 0; n < kMaxVaryingSlots; ++n) {
+                const std::string sn = std::to_string(n);
+                epilogue += "    if ((wse_out_mask & " + std::to_string(1U << n) + "u) != 0u) wse_out" + sn + " = vec4(";
+                for (std::uint32_t c = 0; c < 4U; ++c) {
+                    epilogue += std::string(c != 0U ? ", " : "") + "wse_all[(wse_pack" + sn + " >> " + std::to_string(8U * c + 2U) +
+                                "u) & 63u][(wse_pack" + sn + " >> " + std::to_string(8U * c) + "u) & 3u]";
+                }
+                epilogue += ");\n";
             }
             // D3D9 clip space has y up; Vulkan's has y down. posfix: the half-pixel offset.
             epilogue += "    gl_Position.y = -gl_Position.y;\n";
@@ -763,15 +889,21 @@ private:
             // `wse_sat` 1: the render target is a UNORM format held in a float image, so the
             // colour outputs are clamped to [0,1] as D3D9 stores them.
             g += "layout(constant_id = 4) const uint wse_sat = 0u;\n";
+            for (const Semantic& in : s_.inputs) {
+                if (link_location(in.usage, in.index) < 0) return fail("pixel input with no link location");
+            }
+            const auto where = pack_inputs();
+            if (s_.varying_slots >= kMaxVaryingSlots) return fail("too many pixel inputs");
+            for (std::uint32_t n = 0; n < s_.varying_slots; ++n) {
+                g += "layout(location = " + std::to_string(n) + ") in vec4 wse_in" + std::to_string(n) + ";\n";
+            }
             if (s_.major < 3) {
                 g += "layout(constant_id = 3) const uint wse_fog = 0u;\n";
-                g += "layout(location = 12) in vec4 wse_vfog;\n";
+                g += "layout(location = " + std::to_string(s_.varying_slots) + ") in vec4 wse_vfog;\n";
             }
-            for (const Semantic& in : s_.inputs) {
-                const int loc = link_location(in.usage, in.index);
-                if (loc < 0) return fail("pixel input with no link location");
-                const std::string name = in.reg >= 100 ? "t" + std::to_string(in.reg - 100) : "v" + std::to_string(in.reg);
-                g += "layout(location = " + std::to_string(loc) + ") in vec4 " + name + ";\n";
+            for (const auto& [reg, from] : where) {
+                prologue += "    vec4 " + (reg >= 100U ? "t" + std::to_string(reg - 100U) : "v" + std::to_string(reg)) + " = vec4(" +
+                            from[0] + ", " + from[1] + ", " + from[2] + ", " + from[3] + ");\n";
             }
             for (int n = 0; n < 4; ++n) {
                 prologue += "    vec4 oC" + std::to_string(n) + " = vec4(0.0);\n";
@@ -805,11 +937,6 @@ private:
         g += "void main() {\n" + prologue + body_ + epilogue + "}\n";
         s_.glsl = std::move(g);
         return true;
-    }
-
-    // A vertex shader output store, skipped when the pixel shader does not read that location.
-    static std::string out_write(int loc, const std::string& out, const std::string& value) {
-        return "    if ((wse_out_mask & " + std::to_string(1U << loc) + "u) != 0u) " + out + " = " + value + ";\n";
     }
 
     bool uses_sampler(std::uint32_t n) const {

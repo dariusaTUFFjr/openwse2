@@ -3891,6 +3891,7 @@ void test_r5a_vulkan_d3d9_backend() {
             } else {
                 VulkanD3d9Config cfg{};
                 cfg.fxaa = true;
+                cfg.perf_mode = 64U;  // GPU time per pass
                 VulkanD3d9Backend bk(loader, cfg);
                 expect(bk.init(64, 64, 22, 75, &err), "FXAA full-res (system): init");
                 bk.create_shader(1, false, vs_bytes);
@@ -3970,6 +3971,7 @@ void test_r5a_vulkan_d3d9_backend() {
                 expect(false, "Overlay->FXAA transition (system): open real Vulkan device");
             } else {
                 VulkanD3d9Config cfg{};
+                cfg.perf_mode = 64U;  // GPU time per pass
                 cfg.fxaa = false;
                 cfg.sharpness = 0.0F;
                 cfg.build_touch_overlay = [](wse::platform::GeometryFrame& out, std::uint32_t w, std::uint32_t h) {
@@ -4149,6 +4151,95 @@ void test_r5a_vulkan_d3d9_backend() {
                                    near(rgba[lp], 220, 12) && near(rgba[lp + 1], 50, 12) && near(rgba[lp + 2], 20, 12) &&
                                    near(rgba[rp], 20, 12) && near(rgba[rp + 1], 220, 12) && near(rgba[rp + 2], 50, 12);
                 expect(f3_ok, "Direct-map dynamic VB (system): plain busy lock renames and preserves unwritten bytes; READONLY reads live data");
+            }
+        }
+
+        // A quad over the whole target (system), as the post effects draw it: the pass clears instead of
+        // loading the old picture, every pixel is drawn, and a draw that does not cover the target or
+        // depends on what is there still sees the old picture.
+        {
+            auto loader = std::make_shared<VulkanDriverLoader>();
+            std::string err;
+            VulkanDriverProbeResult probe{};
+            if (!loader->load_system(&err) || !loader->probe_and_create_device(probe)) {
+                expect(false, "full-target quad (system): open real Vulkan device");
+            } else {
+                // vs_2_0: dcl_position v0; mov oPos, v0 -- ps_2_0: mov oC0, c0
+                const std::vector<std::uint32_t> vs_copy = {0xFFFE0200U, 0x0200001FU, 0x80000000U, 0x900F0000U,
+                                                            0x02000001U, 0xC00F0000U, 0x90E40000U, 0x0000FFFFU};
+                const std::vector<std::uint32_t> ps_const = {0xFFFF0200U, 0x02000001U, 0x800F0800U, 0xA0E40000U, 0x0000FFFFU};
+                const auto bytes = [](const auto& v) {
+                    return std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(v.data()), v.size() * sizeof(v[0]));
+                };
+                using Strip = std::array<std::array<float, 3>, 4>;
+                const Strip full{{{-1.0F, -1.0F, 0.0F}, {1.0F, -1.0F, 0.0F}, {-1.0F, 1.0F, 0.0F}, {1.0F, 1.0F, 0.0F}}};
+                const Strip half{{{-1.0F, -1.0F, 0.0F}, {0.0F, -1.0F, 0.0F}, {-1.0F, 1.0F, 0.0F}, {0.0F, 1.0F, 0.0F}}};
+                const std::array<wse::recomp::D3d9VertexElement, 1> pos3{{{0, 0, 2, 0, 0, 0}}};
+                struct Seen {
+                    int old = 0, drawn = 0, magenta = 0;
+                    bool operator==(const Seen&) const = default;
+                };
+                // Draws `drawn` over a blue 64x64 picture in green, telling the backend it is `told`.
+                const auto run = [&](std::uint32_t mode, const Strip& drawn, const Strip& told, auto&& tweak) {
+                    VulkanD3d9Config cfg{};
+                    cfg.perf_mode = mode;
+                    VulkanD3d9Backend bk(loader, cfg);
+                    Seen seen;
+                    if (!bk.init(64, 64, 22, 75, &err)) return seen;
+                    bk.create_shader(1, false, bytes(vs_copy));
+                    bk.create_shader(2, true, bytes(ps_const));
+                    bk.create_vertex_decl(3, pos3);
+                    bk.create_buffer(4, false, sizeof(Strip), true, 0);
+                    bk.update_buffer(4, 0, bytes(full), 0x2000U);
+                    bk.create_texture(5, 0, 64, 64, 1, 1, 21, 1U);
+                    bk.create_surface(6, 64, 64, 21, 1U, 5, 0, 0);
+                    D3d9DrawState st;
+                    st.viewport = {0, 0, 64, 64, 0.0F, 1.0F};
+                    bk.clear(st, 1, 0xFF000000U, 1.0F, 0, {});
+                    st.render_target = 6;
+                    st.depth_stencil = wse::recomp::kNoDepthStencil;
+                    st.vs = 1; st.ps = 2; st.decl = 3;
+                    st.streams[0] = {4, 0, sizeof(Strip) / 4U, 1};
+                    st.rs[7] = 0;
+                    st.rs[22] = 1;
+                    st.ps_const.c = {0.0F, 0.0F, 1.0F, 1.0F};
+                    bk.draw_primitive(st, 5, 0, 2);
+                    std::vector<std::uint8_t> px;
+                    std::uint32_t w = 0, h = 0;
+                    (void)bk.read_surface(6, px, w, h);  // ends the pass: the next one has a picture to load
+                    bk.update_buffer(4, 0, bytes(drawn), 0x2000U);
+                    st.ps_const.c = {0.0F, 1.0F, 0.0F, 1.0F};
+                    st.quad_vertices = reinterpret_cast<const std::uint8_t*>(told.data());
+                    tweak(st);
+                    bk.draw_primitive(st, 5, 0, 2);
+                    if (!bk.read_surface(6, px, w, h) || px.size() != 64U * 64U * 4U) return seen;
+                    for (std::size_t i = 0; i < px.size(); i += 4U) {  // B G R A
+                        const bool b = px[i] == 255U, g = px[i + 1U] == 255U, r = px[i + 2U] == 255U;
+                        seen.old += b && !r ? 1 : 0;
+                        seen.drawn += g ? 1 : 0;
+                        seen.magenta += b && r ? 1 : 0;
+                    }
+                    return seen;
+                };
+                const auto plain = [](D3d9DrawState&) {};
+                const Seen all{0, 4096, 0}, left{2048, 2048, 0};
+                expect(run(0U, full, full, plain) == all && run(256U, full, full, plain) == all && run(512U, full, full, plain) == all,
+                       "full-target quad (system): every pixel is drawn, none shows the clear colour");
+                const Seen lied = run(512U, half, full, plain);
+                expect(lied.old == 0 && lied.magenta == 2048 && run(256U, half, full, plain) == left,
+                       "full-target quad (system): the pass clears instead of loading, unless perf mode 256 is on");
+                expect(run(512U, half, half, plain) == left &&
+                           run(512U, half, full, [](D3d9DrawState& s) { s.quad_vertices = nullptr; }) == left &&
+                           run(512U, half, full, [](D3d9DrawState& s) { s.rs[27] = 1U; }) == left &&
+                           run(512U, half, full, [](D3d9DrawState& s) { s.rs[15] = 1U; }) == left &&
+                           run(512U, half, full, [](D3d9DrawState& s) { s.rs[22] = 2U; }) != left &&  // seen from its front
+                           run(512U, half, full, [](D3d9DrawState& s) { s.rs[22] = 3U; }) == Seen{4096, 0, 0} &&  // culled
+                           run(512U, half, full, [](D3d9DrawState& s) { s.textures[3] = 5U; }).old == 2048,
+                       "full-target quad (system): a smaller, blended, alpha tested or culled quad keeps the old picture");
+                expect(run(512U, full, full, [](D3d9DrawState& s) { s.viewport = {0, 0, 32, 64, 0.0F, 1.0F}; }) == left &&
+                           run(512U, full, full, [](D3d9DrawState& s) { s.rs[174] = 1U; s.scissor = {0, 0, 32, 64}; }) == left &&
+                           run(512U, full, full, [](D3d9DrawState& s) { s.rs[168] = 0xAU; }) == Seen{4096, 4096, 0},  // green, alpha
+                       "full-target quad (system): part of the viewport, a scissor or fewer channels keep the old picture");
             }
         }
 

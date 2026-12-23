@@ -545,4 +545,18 @@ inline bool skip_unused_bones(std::string& g) {
     return true;
 }
 
+// Whether a vertex shader's output position is just its input v<reg>: one line writes the position
+// register (oPos, or the o# that gl_Position is taken from), at the top level.
+inline bool copies_position(std::string_view g, std::uint32_t reg) {
+    constexpr std::string_view kFrom = "\n    gl_Position = ";
+    const std::size_t p = g.find(kFrom);
+    if (p == std::string_view::npos || g.find(kFrom, p + 1U) != std::string_view::npos) return false;
+    const std::size_t from = p + kFrom.size();
+    const std::string out(g.substr(from, g.find(';', from) - from));
+    const std::string copy = "\n    " + out + ".xyzw = ((vin" + std::to_string(reg) + ")).xyzw;\n";
+    const std::string any = " " + out + ".";
+    const std::size_t at = g.find(copy);
+    return at != std::string_view::npos && g.find(any) == at + 4U && g.find(any, at + 5U) == std::string_view::npos;
+}
+
 }  // namespace wse::recomp::d3d9sh

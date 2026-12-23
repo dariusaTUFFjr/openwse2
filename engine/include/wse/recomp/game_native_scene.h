@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "wse/recomp/game_native_opt.h"
+#include "wse/recomp/kernel.h"
 
 namespace wse::recomp::game_native::opt {
 
@@ -195,6 +196,26 @@ inline bool finish_entity(CpuState& s, std::uint64_t ent, float dt) {
     return true;
 }
 
+// In a big battle a batch's objects, their skeletons and the bones come from memory one by one: a third
+// of the time these updates take (544 agents, 2026-12-22). Reads the next ones ahead: an object, then
+// its skeleton, then of each bone the line its blending starts with.
+inline void prefetch_objects(std::uint64_t list, std::uint32_t i, std::uint32_t end) noexcept {
+    if (!prefetch_on.load(std::memory_order_relaxed)) return;
+    if (i + 3 < end) {
+        for (const std::uint64_t line : {0xCU, 0xA0U, 0x108U, 0x148U, 0x300U}) prefetch(list_at(list, i + 3) + line);
+    }
+    if (i + 2 < end) {
+        const auto skeleton = ld<std::uint64_t>(list_at(list, i + 2) + 0x108);
+        for (const std::uint64_t line : {std::uint64_t{0}, layout().skel_dt}) prefetch(skeleton + line);
+    }
+    if (i + 1 < end) {
+        const auto skeleton = ld<std::uint64_t>(list_at(list, i + 1) + 0x108);
+        if (skeleton == 0) return;
+        const auto bones = ld<std::uint64_t>(skeleton + 8);
+        for (std::int32_t b = 0; b < std::min(ld<std::int32_t>(skeleton), 32); ++b) prefetch(bones + 0x268ULL * static_cast<std::uint32_t>(b) + 0x258);
+    }
+}
+
 // FrameMoveSkeletonAsync(rcx skeleton), the function of the game's worker tasks: one of our batches
 // instead of a skeleton runs that batch.
 inline void skeleton_async_fn(CpuState* s) {
@@ -208,6 +229,7 @@ inline void skeleton_async_fn(CpuState* s) {
     const std::uint64_t camera = c.scene + 0x480;
     for (std::uint32_t i = c.begin; i < c.end; ++i) {
         const std::uint64_t x = list_at(c.scene + (c.systems ? 0x1A0 : 0xD0), i);
+        if (!c.systems) prefetch_objects(c.scene + 0xD0, i, c.end);
         if (!(c.systems ? call(*s, at.particle_move, {x, 0, x + 0xC4, camera}, 1, c.dt) : step_entity(*s, x, c.dt, camera))) {
             my_chunk = nullptr;
             return;
@@ -331,6 +353,57 @@ inline void scene_move_fn(CpuState* s) {
     if (done) win64_return(*s, 0);
 }
 
+// ---- start-up
+
+// mbStartingWindow::doStep(rcx this), once per shown frame. Step 4 creates one texture a call: 5004
+// of them took 84 s at 60 FPS, 9.5 s of it work (the mod Vasnar, 2026-12-22). Eight a frame here. The
+// last one also sets the shaders up, so it keeps a frame of its own, after the others are created.
+inline void start_step_fn(CpuState* s) {
+    const std::uint64_t window = s->gpr[1], rsp = s->gpr[4];
+    for (int more = 7; more > 0; --more) {
+        const auto next = ld<std::int32_t>(window + 0x8C);
+        if (ld<std::int32_t>(window + 0x88) != 4 || next < 0 || next + 2 >= ld<std::int32_t>(window + 0x90)) break;
+        orig.start_step(s);
+        if (s->unwind_rsp != 0) return;
+        s->gpr[1] = window;  // call it again: its return address is still on the stack
+        s->gpr[4] = rsp;
+    }
+    orig.start_step(s);
+}
+
+// ---- saving
+
+// fread/fwrite(rcx data, rdx size, r8 count, r9 FILE). A save writes its fields one call each and then
+// reads the whole file back one byte a call to check it: about 5 s (Prophesy of Pendor), nearly all
+// of it entering and leaving the file's lock. Here a request that the file's buffer covers whole is
+// one copy under that lock; everything else (an empty or full buffer, the end of the file, errors,
+// stdin/stdout/stderr, a file another thread holds) is the game's own function.
+// FILE: +0 next byte, +8 bytes left in the buffer, +0x18 flags, +0x30 critical section.
+template <bool kWrite>
+inline void file_fn(CpuState* s) {
+    const std::uint64_t data = s->gpr[1], size = s->gpr[2], count = s->gpr[8], file = s->gpr[9];
+    const GuestFn original = kWrite ? orig.write_file : orig.read_file;
+    // A buffer holds at most 2 GB, so neither factor of a request it covers is larger.
+    if (data == 0 || file == 0 || size - 1U >= 0x7FFFFFFFU || count - 1U >= 0x7FFFFFFFU) return original(s);
+    const std::uint64_t bytes = size * count, cs = file + 0x30;
+    auto* const lock = reinterpret_cast<kernel::HostCs*>(static_cast<std::uintptr_t>(ld<std::uint64_t>(cs + kernel::cso::lock_semaphore)));
+    // An owner may be this very thread, which must not try the lock again.
+    if (ld<std::uint64_t>(cs + kernel::cso::debug_info) != ~std::uint64_t{0} || lock == nullptr || lock->owner.load() != 0 || !lock->m.try_lock()) return original(s);
+    const auto next = ld<std::uint64_t>(file);
+    const auto left = ld<std::int32_t>(file + 8);
+    const bool covered = left > 0 && bytes <= static_cast<std::uint64_t>(left) && next != 0 && (ld<std::uint32_t>(file + 0x18) & (kWrite ? 0x108U : 0x10CU)) != 0;
+    if (covered) {
+        auto* const buffer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(next));
+        auto* const other = reinterpret_cast<void*>(static_cast<std::uintptr_t>(data));
+        std::memmove(kWrite ? buffer : other, kWrite ? other : buffer, static_cast<std::size_t>(bytes));
+        st(file + 8, left - static_cast<std::int32_t>(bytes));
+        st(file, next + bytes);
+    }
+    lock->m.unlock();
+    if (!covered) return original(s);
+    win64_return(*s, count);
+}
+
 // ---- install
 
 struct Hook {
@@ -359,7 +432,10 @@ inline constexpr Hook kHooks[] = {
     {"?removeTrigger@mbTriggerManager@@QEAA_NH@Z", &changes_triggers_fn<&Originals::remove_trigger>, &Originals::remove_trigger},
     {"?frameMove@rglScene@@QEAAXM@Z", &scene_move_fn, &Originals::scene_move},
     {"?frameMove@rglParticleSystem@@QEAAXMAEBVrglTransform@@AEBVrglVector4@@@Z", &particle_move_fn, &Originals::particle_move},
-    {"?FrameMoveSkeletonAsync@@YAXPEAVrglSkeleton@@@Z", &skeleton_async_fn, &Originals::skeleton_async}};
+    {"?FrameMoveSkeletonAsync@@YAXPEAVrglSkeleton@@@Z", &skeleton_async_fn, &Originals::skeleton_async},
+    {"?doStep@mbStartingWindow@@QEAA_NXZ", &start_step_fn, &Originals::start_step},
+    {"fread", &file_fn<false>, &Originals::read_file},
+    {"fwrite", &file_fn<true>, &Originals::write_file}};
 inline bool is_hook(std::string_view name) noexcept {
     return std::any_of(std::begin(kHooks), std::end(kHooks), [name](const Hook& h) { return h.name == name; });
 }
@@ -373,6 +449,7 @@ inline constexpr Symbol kSymbols[] = {
     {"?g_timersTotal@@3PA_KA", &Addr::timers},
     {"?s_lodLevels@rglMetaMesh@@2PAMA", &Addr::lod_levels},
     {"?g_taskPool@@3VrglAsyncTaskPool@@A", &Addr::task_pool},
+    {"?g_renderer@@3VrglRenderer@@A", &Addr::renderer},
     {"??_7btNullPairCache@@6B@", &Addr::vt_null_pair_cache},
     {"??_7btDbvtBroadphase@@6B@", &Addr::vt_dbvt_broadphase},
     {"?update@btDbvt@@QEAAXPEAUbtDbvtNode@@AEAUbtDbvtAabbMm@@@Z", &Addr::dbvt_update},

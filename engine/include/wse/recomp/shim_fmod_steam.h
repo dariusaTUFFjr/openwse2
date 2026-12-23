@@ -2013,8 +2013,7 @@ private:
     void worker_loop() {
 #if defined(__linux__)
         (void)pthread_setname_np(pthread_self(), "wse-audio");
-        // all the game's cores, not its creator's (a thread pinned to the fast ones)
-        (void)cpu::pin_thread(0, cpu::game_mask());
+        cpu::unpin_thread(0);  // not its creator's cores (a thread pinned to the fast ones)
         // Android's audio priority (ANDROID_PRIORITY_AUDIO): the mixer's few ms of work run before
         // the game's threads. Refused off Android; the mixer then runs at normal priority.
         (void)setpriority(PRIO_PROCESS, 0, -16);

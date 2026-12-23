@@ -456,6 +456,8 @@ void test_drawing(const Game& g) {
 
         const u64 ctx = make(0x400), material = make(0x100), out = make(64), rend = make(64);
         put_random(ctx, 0x100, -100, 100);
+        st(ctx + l.ctx_list, u64{0});  // no meshes to read ahead
+        st(ctx + l.ctx_list + 8, u64{0});
         put_random(rm + 0x58, 20, -100, 100);
         st(rm + 8, material);
         st(material + 0x58, static_cast<std::uint32_t>(rng()));
@@ -464,6 +466,29 @@ void test_drawing(const Game& g) {
     }
     expect(copied, "setMesh: the original's copy");
     expect(matrix, "getMeshWorldMatrix: the original's matrix");
+
+    // Reading ahead finds its place in the game's lists: the prepare loop's, over several contexts,
+    // and the draw loop's, which leaves entries out.
+    arena_used = 0;
+    std::vector<u64> order;
+    for (const unsigned c : {0U, 1U, 4U, 63U}) {
+        std::vector<u64> list;
+        for (unsigned i = 0; i < 40 + c; ++i) list.push_back(make(0x1240)), st(list.back() + 0x1228, make(0x400));
+        make_list(list, opt::at.renderer + l.renderer_lists + c * 0x360);
+        order.insert(order.end(), list.begin(), list.end());
+    }
+    opt::MeshWalk w;
+    bool followed = !w.follow_prepare(1);
+    for (const u64 rm : order) followed = followed && w.follow_prepare(rm) && w.entry(w.i) == rm;
+    expect(followed && !w.follow_prepare(1) && w.follow_prepare(order[0]), "the prepare loop's lists are followed");
+    const u64 of = opt::at.renderer + l.renderer_lists;
+    bool drawn_in_order = true;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (std::size_t i = 0; i < 40; i += 1U + static_cast<unsigned>(pass) * 5U) drawn_in_order = drawn_in_order && w.follow_draws(of, order[i]) && w.i == i + 1;
+        (void)w.follow_draws(of, 1);  // the end of a pass
+    }
+    expect(drawn_in_order, "the draw loop's list is followed");
+    for (const unsigned c : {0U, 1U, 4U, 63U}) for (const u64 v : {0U, 8U, 16U}) st(opt::at.renderer + l.renderer_lists + c * 0x360 + v, u64{0});
 
     int drawn = 0, wrong = 0;
     for (int i = 0; i < 20000; ++i) {
@@ -875,6 +900,178 @@ void test_scene(const Game& g) {
     expect(!same || (handled == static_cast<u64>(rounds) - 1 && added > 500), "scene: in batches unless it is small (" + std::to_string(handled) + ", " + std::to_string(added) + " emissions)");
 }
 
+// ---- start-up
+
+void text_stub(CpuState* s) { win64_return(*s, s->gpr[2]); }
+void nothing_stub(CpuState* s) { win64_return(*s, 0); }
+void texture_stub(CpuState* s) {
+    note("texture", {s->gpr[2] & 0xFFFFFFFF});
+    win64_return(*s, 0);
+}
+
+void test_start_step(const Game& g) {
+    const u64 step = g.find("?doStep@mbStartingWindow@@QEAA_NXZ");
+    for (const int count : {-1, 1, 2, 3, 8, 9, 10, 17, 100}) {
+        std::vector<std::string> log[2];
+        int frames[2] = {0, 0};
+        std::size_t in_last = 0;
+        bool same = true;
+        std::vector<std::uint8_t> end[2];
+        for (const int k : {0, 1}) {
+            arena_used = 0;
+            const u64 window = make(0x100);
+            st(window + 0x88, 4);
+            st(window + 0x8C, count < 0 ? -1 : 0);  // -1: the step's first call counts the textures, none here
+            st(window + 0x90, std::max(count, 0));
+            events.clear();
+            while (ld<std::int32_t>(window + 0x88) == 4 && frames[k] < 200) {
+                const std::size_t had = events.size();
+                same = same && ((k == 0 ? native(step, {window}) : ours(step, {window})) & 0xFF) == 0;
+                in_last = events.size() - had;
+                ++frames[k];
+            }
+            log[k] = events;
+            end[k] = save();
+        }
+        const int want = count < 2 ? 1 : (count - 1 + 7) / 8 + 1;
+        expect(same && log[0] == log[1] && end[0] == end[1] && frames[0] == std::max(count, 1) && frames[1] == want && in_last == 1,
+               "start-up: " + std::to_string(count) + " textures in order, the last alone, in " + std::to_string(frames[1]) + " frames");
+    }
+}
+
+// ---- saving
+
+// The C runtime below fread and fwrite: the file is bytes from `rng`, a disk that logs.
+int file_locks = 0;
+void lock_stub(CpuState* s) { ++file_locks, win64_return(*s, 0); }
+void errno_stub(CpuState* s) {
+    static std::int32_t value;
+    win64_return(*s, host(&value));
+}
+void refill(u64 file, bool reading) {
+    const auto size = ld<std::int32_t>(file + 0x24);
+    const u64 base = ld<u64>(file + 0x10);
+    for (int i = 0; reading && i < size; ++i) st<std::uint8_t>(base + static_cast<unsigned>(i), static_cast<std::uint8_t>(i * 7 + static_cast<int>(events.size())));
+    st(file, base);
+    st(file + 8, size);
+}
+void filbuf_stub(CpuState* s) {
+    const u64 file = s->gpr[1];
+    note("fill", {});
+    if (events.size() % 9 == 0) {  // the end of the file
+        st(file + 0x18, ld<std::uint32_t>(file + 0x18) | 0x10U);
+        st(file + 8, 0);
+        return win64_return(*s, 0xFFFFFFFFULL);
+    }
+    refill(file, true);
+    const u64 at = ld<u64>(file);
+    st(file, at + 1);
+    st(file + 8, ld<std::int32_t>(file + 8) - 1);
+    win64_return(*s, ld<std::uint8_t>(at));
+}
+void flush_stub(CpuState* s) {
+    note("flush", {ld<u64>(s->gpr[1]) - ld<u64>(s->gpr[1] + 0x10)});
+    st(s->gpr[1], ld<u64>(s->gpr[1] + 0x10));
+    st(s->gpr[1] + 8, 0);
+    win64_return(*s, 0);
+}
+void flsbuf_stub(CpuState* s) {
+    const u64 file = s->gpr[2], c = s->gpr[1] & 0xFF;
+    note("empty", {ld<u64>(file) - ld<u64>(file + 0x10), c});
+    refill(file, false);
+    st(ld<u64>(file), static_cast<std::uint8_t>(c));
+    st(file, ld<u64>(file) + 1);
+    st(file + 8, ld<std::int32_t>(file + 8) - 1);
+    win64_return(*s, c);
+}
+void read_stub(CpuState* s) {
+    note("read", {s->gpr[8] & 0xFFFFFFFF});
+    std::memset(reinterpret_cast<void*>(s->gpr[2]), static_cast<int>(events.size()), s->gpr[8] & 0xFFFFFFFF);
+    win64_return(*s, s->gpr[8] & 0xFFFFFFFF);
+}
+void write_stub(CpuState* s) {
+    note("write", {s->gpr[8] & 0xFFFFFFFF, ld<std::uint8_t>(s->gpr[2])});
+    win64_return(*s, s->gpr[8] & 0xFFFFFFFF);
+}
+
+void test_files(const Game& g) {
+    static kernel::HostCs cs;
+    for (const bool writing : {false, true}) {
+        const u64 fn = g.find(writing ? "fwrite" : "fread");
+        bool same = true, right = true, free = true;
+        int quick = 0;
+        for (int round = 0; round < 4000; ++round) {
+            arena_used = 0;
+            const u64 file = make(0x60), data = make(256);
+            const int size = 1 << pick(3, 7);
+            const u64 base = make(static_cast<std::size_t>(size));
+            for (unsigned i = 0; i < 256; ++i) st(data + i, static_cast<std::uint8_t>(rng()));
+            for (int i = 0; i < size; ++i) st(base + static_cast<unsigned>(i), static_cast<std::uint8_t>(rng()));
+            const int left = chance(10) ? pick(-1, 0) : pick(0, size);
+            st(file, base + static_cast<unsigned>(size - std::max(left, 0)));
+            st(file + 8, left);
+            st(file + 0x10, base);
+            const std::uint32_t kinds[] = {0U, 0x4U, 0x8U, 0x100U};
+            st(file + 0x18, kinds[chance(10) ? 0 : pick(1, 3)] | (writing ? 0x2U : 0x1U) | (chance(5) ? 0x30U : 0U));
+            st(file + 0x1C, 5);
+            st(file + 0x24, size);
+            // The lock: free, another thread's, held under an owner, or not a critical section.
+            const int state = chance(80) ? 0 : pick(1, 3);
+            st(file + 0x30, state == 3 ? u64{0} : ~u64{0});
+            st(file + 0x48, host(&cs));
+            struct Request {
+                u64 data, size, count, file;
+            };
+            std::vector<Request> requests;
+            for (int i = 0; i < 12; ++i) {
+                const u64 at = data + static_cast<unsigned>(pick(0, 15)), of = chance(4) ? 0U : 1ULL << pick(0, 3), n = chance(4) ? 0U : static_cast<unsigned>(chance(80) ? 1 : pick(1, 30));
+                requests.push_back({chance(2) ? 0 : at, of, n, chance(2) ? 0 : file});
+            }
+            if (chance(10)) requests.push_back({data, 1ULL << 63, 2, file});  // more than there is
+            const auto before = save();
+            std::vector<u64> results[2];
+            std::vector<std::string> log[2];
+            std::vector<std::uint8_t> end[2];
+            for (const int k : {0, 1}) {
+                restore(before);
+                events.clear();
+                std::thread other;
+                std::atomic<int> step{0};
+                if (k == 1 && state == 1) {
+                    other = std::thread([&] {
+                        cs.m.lock();
+                        step = 1;
+                        while (step != 2) std::this_thread::yield();
+                        cs.m.unlock();
+                    });
+                    while (step != 1) std::this_thread::yield();
+                }
+                cs.owner = state == 2 ? 7U : 0U;
+                for (const Request& r : requests) {
+                    const auto bytes = r.size * r.count;
+                    const bool covered = r.data != 0 && r.file != 0 && bytes != 0 && r.count < 1000 && (ld<std::uint32_t>(file + 0x18) & (writing ? 0x108U : 0x10CU)) != 0 &&
+                                         static_cast<std::int64_t>(bytes) <= ld<std::int32_t>(file + 8);
+                    file_locks = 0;
+                    results[k].push_back(k == 0 ? native(fn, {r.data, r.size, r.count, r.file}) : ours(fn, {r.data, r.size, r.count, r.file}));
+                    if (k == 1 && covered && state == 0) ++quick, right = right && file_locks == 0;
+                    if (k == 1 && covered && state != 0) right = right && file_locks == 2;
+                }
+                cs.owner = 0;
+                if (other.joinable()) step = 2, other.join();
+                log[k] = events;
+                end[k] = save();
+            }
+            same = same && results[0] == results[1] && log[0] == log[1] && end[0] == end[1];
+            if (cs.m.try_lock()) cs.m.unlock();
+            else free = false;
+        }
+        const std::string what = writing ? "fwrite" : "fread";
+        expect(same, what + ": the original's data, buffer and result");
+        expect(right && quick > 10000, what + ": quick exactly when the buffer covers it and the lock is free (" + std::to_string(quick) + " times)");
+        expect(free, what + ": gives the lock back");
+    }
+}
+
 void test_build(const std::string& exe) {
     Game g;
     if (!load(g, exe)) {
@@ -938,11 +1135,26 @@ void test_build(const std::string& exe) {
         {"?addEntity@rglSceneGrid@@QEAAXPEAVrglEntity@@@Z", &grid_add_stub},
         {"?addTask@rglAsyncTaskPool@@QEAAXP6AXPEAX@Z0@Z", &add_task_stub},
         {"?endBatch@rglAsyncTaskPool@@QEAAXXZ", &end_batch_stub},
-        {"?FrameMoveSkeletonAsync@@YAXPEAVrglSkeleton@@@Z", &skeleton_stub}};
+        {"?FrameMoveSkeletonAsync@@YAXPEAVrglSkeleton@@@Z", &skeleton_stub},
+        {"?initDeviceObjects@rglResourceManager@@QEAAXH@Z", &texture_stub},
+        {"?rglInfo@@YAXPEBDZZ", &nothing_stub},
+        {"?getText@mbLanguageManager@@QEAAAEBVrglString@@AEBV2@@Z", &text_stub},
+        {"??4rglString@@QEAAAEAV0@AEBV0@@Z", &nothing_stub},
+        {"_lock_file", &lock_stub},
+        {"_unlock_file", &lock_stub},
+        {"_errno", &errno_stub},
+        {"_invalid_parameter_noinfo", &nothing_stub},
+        {"_fileno", &nothing_stub},
+        {"_filbuf", &filbuf_stub},
+        {"_flsbuf", &flsbuf_stub},
+        {"_flush", &flush_stub},
+        {"_read_nolock", &read_stub},
+        {"_write", &write_stub}};
     for (const auto& [name, fn] : stubs) g.replace(name, fn);
     const std::pair<const char*, std::function<void()>> parts[] = {
         {"capsules", [&] { test_capsules(g); }}, {"broadphase", [&] { test_broadphase(g); }}, {"drawing", [&] { test_drawing(g); }},
-        {"characters", [&] { test_characters(g); }}, {"scene", [&] { test_scene(g); }}};
+        {"characters", [&] { test_characters(g); }}, {"scene", [&] { test_scene(g); }},
+        {"start", [&] { test_start_step(g); }}, {"files", [&] { test_files(g); }}};
     const char* only = std::getenv("WSE_OPT_ONLY");
     for (const auto& [name, run] : parts) {
         if (only != nullptr && std::strcmp(only, name) != 0) continue;

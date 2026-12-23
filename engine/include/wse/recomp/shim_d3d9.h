@@ -2413,7 +2413,11 @@ inline void D3d9::build_vtables() {
                  up_upload(false, data, static_cast<std::uint32_t>(vbytes), 0U);
                  DeviceState& st = *o.dev_state;
                  apply_sb_op(st, SbOp{SbOpKind::stream, 0U, 0U, stride, kUpVertices});
+                 if (type == 5U && count == 2U) {
+                     st.draw.quad_vertices = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(data));
+                 }
                  backend->draw_primitive(st.draw, type, 0U, count);
+                 st.draw.quad_vertices = nullptr;
              }
              up_unbind(*o.dev_state, false);
              ret(s, 0);

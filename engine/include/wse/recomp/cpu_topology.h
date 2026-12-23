@@ -150,9 +150,19 @@ inline bool pin_thread(long tid, std::uint64_t virtual_mask) {
 #endif
 }
 
-// All the game's virtual processors, as a mask for `pin_thread`.
-inline std::uint64_t game_mask() {
-    return ~std::uint64_t{0} >> (64U - std::min(64U, topology().game_processors));
+// Lets host thread `tid` (0: the calling thread) run on every host core. The game's threads that
+// chose no cores get this, not just the cores of its virtual processors: on the OPPO Reno 11 those
+// are two of the six slow ones, and in battle its workers and the audio mixer waited for each other
+// there while the other four had almost nothing to do.
+inline void unpin_thread(long tid) {
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = 0; i < CPU_SETSIZE; ++i) CPU_SET(i, &set);
+    (void)sched_setaffinity(static_cast<pid_t>(tid), sizeof(set), &set);
+#else
+    (void)tid;
+#endif
 }
 
 // The calling host thread's id for `pin_thread` (0 where there is none).

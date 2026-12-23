@@ -126,9 +126,9 @@ constexpr double kGpuLimitedWaitMs = 1.0;
 // frame so far (long loads that never present would otherwise grow it without bound).
 constexpr VkDeviceSize kInitialStagingBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr VkDeviceSize kStagingFlushBytes = 64ULL * 1024ULL * 1024ULL;
-// Frames of one slot in a row that must use under a quarter of a grown staging ring before it
-// shrinks back (about 4 s at 60 FPS with two slots).
-constexpr std::uint32_t kStagingShrinkFrames = 120U;
+// How long a grown ring's frames must use under a quarter of it before it shrinks back. Time, not
+// frames: right after a battle loads, memory is shortest and the frames are slowest.
+constexpr std::chrono::seconds kRingShrinkAfter{4};
 // D3DLOCK_* flags passed to `update_buffer` / `lock_buffer`.
 constexpr std::uint32_t kLockReadOnly = 0x10U;
 constexpr std::uint32_t kLockNoOverwrite = 0x1000U;
@@ -1251,7 +1251,12 @@ struct VulkanD3d9Backend::Impl {
         VkDeviceSize cap = 0;
         VkDeviceSize cursor = 0;
         VkDeviceSize flushed = 0;  // ubo_ring: end offset already flushed to GPU memory
-        std::uint32_t quiet = 0;  // staging: frames in a row that used under a quarter of `cap`
+        // Since when every frame used under a quarter of `cap` (zero: the last one used more).
+        std::chrono::steady_clock::time_point quiet_since{};
+        bool quiet_long(std::chrono::steady_clock::time_point now) {
+            if (quiet_since == std::chrono::steady_clock::time_point{}) quiet_since = now;
+            return now - quiet_since >= kRingShrinkAfter;
+        }
     };
     RingBuf ubo_ring{};
     RingBuf dyn_geom_ring{};
@@ -1291,10 +1296,7 @@ struct VulkanD3d9Backend::Impl {
     std::uint32_t census_frames = 0U;       // frames whose queries were read
     bool census_precise = false;
 
-    // Perf modes (`VulkanD3d9Config::perf_mode_file`, read every 60 frames): bit 1 shadow-map reads
-    // skipped (a test), bit 2 depth pre-pass, bit 4 blending off where it is ONE, ZERO, ADD, bit 8
-    // unused bones read too (`skip_unused_bones` off), bit 16 half of each skinned mesh (a test),
-    // bit 32 three frames in flight and five swapchain images (`three_frames`).
+    // Perf modes: the bits of `VulkanD3d9Config::perf_mode_file` (read every 60 frames).
     std::uint32_t perf_mode = 0U;
     std::uint32_t perf_poll = 0U;
     std::uint64_t pre_draw_count = 0U;  // depth pre-pass draws since the last pass summary
@@ -1465,6 +1467,7 @@ struct VulkanD3d9Backend::Impl {
         bool no_shadow = false;  // perf test (perf mode bit 1): shadow-map reads are 1 (lit)
         bool kills = false;      // texkill or a depth write: never in the depth pre-pass
         bool monochrome_out = false;  // writes equal RGBA channels (e.g. render_character_shadow)
+        bool passes_position = false;  // vertex shader: the output position is the input position
         std::uint16_t sampler_mask = 0U;  // bit i set iff info.samplers[i] != 0
         bool valid = false;
     };
@@ -3274,6 +3277,7 @@ struct VulkanD3d9Backend::Impl {
 
     Impl(std::shared_ptr<VulkanDriverLoader> ldr, VulkanD3d9Config cfg)
         : loader(std::move(ldr)), config(std::move(cfg)) {
+        perf_mode = config.perf_mode;
 #ifdef __ANDROID__
         if (config.native_window != nullptr) {
             active_window = static_cast<ANativeWindow*>(config.native_window);
@@ -3466,7 +3470,7 @@ struct VulkanD3d9Backend::Impl {
         r.cap = 0;
         r.cursor = 0;
         r.flushed = 0;
-        r.quiet = 0;
+        r.quiet_since = {};
     }
 
     void free_retired() noexcept {
@@ -3750,26 +3754,27 @@ struct VulkanD3d9Backend::Impl {
             s.occ_n = 0U;
         }
         // Shrink grown UBO and dynamic-geometry rings back to their initial sizes after
-        // `kStagingShrinkFrames` quiet frames (the GPU finished this slot's work above, so
+        // `kRingShrinkAfter` of quiet frames (the GPU finished this slot's work above, so
         // `ubo_desc_set` can be updated in place without allocating from `ubo_desc_pool`).
+        const auto ring_now = std::chrono::steady_clock::now();
         if (ubo_ring.cap > kInitialUboRingBytes && ubo_ring.cursor < ubo_ring.cap / 4U) {
-            if (++ubo_ring.quiet >= kStagingShrinkFrames) {
+            if (ubo_ring.quiet_long(ring_now)) {
                 RingBuf shrunk{};
                 if (create_host_ring(shrunk, kInitialUboRingBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) {
                     destroy_ring(ubo_ring);
                     ubo_ring = shrunk;
                     update_ubo_desc_set(ubo_desc_set, ubo_ring.buf);
                 } else {
-                    ubo_ring.quiet = 0U;
+                    ubo_ring.quiet_since = {};
                 }
             }
         } else {
-            ubo_ring.quiet = 0U;
+            ubo_ring.quiet_since = {};
         }
         ubo_ring.cursor = 0U;
         ubo_ring.flushed = 0U;
         if (dyn_geom_ring.cap > kInitialDynGeomBytes && dyn_geom_ring.cursor < dyn_geom_ring.cap / 4U) {
-            if (++dyn_geom_ring.quiet >= kStagingShrinkFrames) {
+            if (dyn_geom_ring.quiet_long(ring_now)) {
                 RingBuf shrunk{};
                 if (create_host_ring(shrunk, kInitialDynGeomBytes,
                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
@@ -3777,21 +3782,21 @@ struct VulkanD3d9Backend::Impl {
                     destroy_ring(dyn_geom_ring);
                     dyn_geom_ring = shrunk;
                 } else {
-                    dyn_geom_ring.quiet = 0U;
+                    dyn_geom_ring.quiet_since = {};
                 }
             }
         } else {
-            dyn_geom_ring.quiet = 0U;
+            dyn_geom_ring.quiet_since = {};
         }
         dyn_geom_ring.cursor = 0U;
         // A staging ring a loading burst grew (doubling up to 64 MiB per slot, 128 MiB in all)
         // was kept for the rest of the run. Once this slot's frames used under a quarter of it
-        // for `kStagingShrinkFrames` frames in a row, it goes (the GPU finished this slot's work
-        // above) and the next upload makes a ring of the first size again.
+        // for `kRingShrinkAfter`, it goes (the GPU finished this slot's work above) and the next
+        // upload makes a ring of the first size again.
         if (stage_ring.cap > kInitialStagingBytes && stage_ring.cursor < stage_ring.cap / 4U) {
-            if (++stage_ring.quiet >= kStagingShrinkFrames) destroy_ring(stage_ring);
+            if (stage_ring.quiet_long(ring_now)) destroy_ring(stage_ring);
         } else {
-            stage_ring.quiet = 0U;
+            stage_ring.quiet_since = {};
         }
         stage_ring.cursor = 0U;
     }
@@ -6338,6 +6343,7 @@ void main() {
                 if (((m ^ perf_mode) & 32U) != 0U) sc_dirty = true;  // another number of images
 #endif
                 perf_mode = m;
+                if (config.on_perf_mode) config.on_perf_mode(m);
                 ++draw_cache_gen;
             }
         }
@@ -6357,12 +6363,14 @@ void main() {
         return true;
     }
 
-    // Marks the start of a render pass for the "gpu passes:" line: BOTTOM_OF_PIPE records when
-    // prior work/copies finish, so `start - prev_end` isolates inter-pass gaps and `end - start`
-    // measures pass work. Call outside a render pass, just before beginning one.
+    // Marks the start of a render pass for the "gpu passes:" line (only in perf mode 64: a battle has
+    // 20-30 passes, and Mali may finish the work before each of these writes before it goes on).
+    // BOTTOM_OF_PIPE records when prior work/copies finish, so `start - prev_end` isolates inter-pass
+    // gaps and `end - start` measures pass work. Call outside a render pass, just before beginning one.
     void mark_pass_start(std::uint32_t key) {
         FrameSlot& s = slots[cur_slot];
-        if (!frame_has_start_ts || s.query_pool == VK_NULL_HANDLE || s.pass_ts_n >= kMaxPassTimestamps) {
+        if ((perf_mode & 64U) == 0U || !frame_has_start_ts || s.query_pool == VK_NULL_HANDLE ||
+            s.pass_ts_n >= kMaxPassTimestamps) {
             pass_ts_open = false;
             return;
         }
@@ -7306,6 +7314,47 @@ void main() {
         }
     }
 
+    // Whether the quad `st.quad_vertices` writes every pixel of the target, whatever was in it: the
+    // post effects draw one over each of their targets without a Clear, and the pass that opens for
+    // it then clears instead of loading the old picture (on Mali a full-screen draw of its own).
+    bool covers_target(const wse::recomp::D3d9DrawState& st, const CompiledShader& vs, const CompiledShader& ps,
+                       const VertexDeclObj* decl) {
+        if (!vs.passes_position || ps.kills || decl == nullptr) return false;
+        // No alpha test, blending, depth test or scissor; solid, all four channels.
+        if (st.rs[15] != 0U || st.rs[27] != 0U || st.rs[7] != 0U || st.rs[174] != 0U || st.rs[8] != 3U ||
+            (st.rs[168] & 0xFU) != 0xFU) {
+            return false;
+        }
+        Target t{};
+        if (!color_target(active_rt, t) || t.samples != 1U) return false;
+        const auto full = [](std::uint32_t at, std::uint32_t size, std::uint32_t target) {
+            return at == 0U && (size == 0U || size == target);
+        };
+        if (!full(st.viewport.x, st.viewport.width, t.width) || !full(st.viewport.y, st.viewport.height, t.height)) return false;
+        if (const auto sit = surfaces.find(active_rt); sit != surfaces.end() && sit->second.parent_tex != 0U) {
+            for (const std::uint64_t tex : st.textures) {
+                if (tex == sit->second.parent_tex) return false;
+            }
+        }
+        const D3d9VertexElement* pos = nullptr;
+        for (const D3d9VertexElement& e : decl->elems) {
+            if (e.stream == 0U && e.usage == d3d9sh::kPosition && e.usage_index == 0U) pos = &e;
+        }
+        if (pos == nullptr || pos->type != 2U || std::uint32_t{pos->offset} + 12U > st.streams[0].stride) return false;  // FLOAT3
+        std::array<std::array<float, 3>, 4> v{};
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            std::memcpy(v[i].data(), st.quad_vertices + i * st.streams[0].stride + pos->offset, sizeof(v[i]));
+            if (std::fabs(v[i][0]) != 1.0F || std::fabs(v[i][1]) != 1.0F || !(v[i][2] >= 0.0F && v[i][2] <= 1.0F)) return false;
+        }
+        // The strip's diagonals: vertices 0 and 3, 1 and 2.
+        if (v[0][0] != -v[3][0] || v[0][1] != -v[3][1] || v[1][0] != -v[2][0] || v[1][1] != -v[2][1] ||
+            (v[0][0] == v[1][0] && v[0][1] == v[1][1]) || (v[0][0] == v[2][0] && v[0][1] == v[2][1])) {
+            return false;
+        }
+        const float turn = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[1][1] - v[0][1]) * (v[2][0] - v[0][0]);
+        return st.rs[22] == 1U || (st.rs[22] == 2U && turn > 0.0F) || (st.rs[22] == 3U && turn < 0.0F);
+    }
+
     bool ensure_render_pass_active(bool need_depth = true) {
         if (!ensure_frame_recording()) return false;
         if (render_pass_active) return true;
@@ -7724,26 +7773,24 @@ void main() {
                             const VertexDeclObj* decl) {
         if (const auto it = pipeline_cache_map.find(key); it != pipeline_cache_map.end()) return it->second;
 
-        // wse_out_mask: the link locations this pixel shader reads (vertex outputs it does not
-        // read are not written).
-        std::uint32_t ps_reads = 0U;
-        for (const d3d9sh::Semantic& in : ps.info.inputs) {
-            const int loc = d3d9sh::link_location(in.usage, in.index);
-            if (loc >= 0 && loc < 32) ps_reads |= 1U << loc;
+        // wse_out_mask: the varying slots this pixel shader reads (the vertex shader leaves the others
+        // out), then wse_packN: what goes in each.
+        std::uint32_t slots = ps.info.varying_slots;
+        std::array<std::uint32_t, 6U + d3d9sh::kMaxVaryingSlots> vs_spec_vals{
+            key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask, key.vs_bool_mask};
+        std::copy_n(ps.info.varying_pack.begin(), slots, vs_spec_vals.begin() + 6);
+        if (key.ps_fog != 0U) {
+            const std::uint32_t fog_x = 4U * static_cast<std::uint32_t>(d3d9sh::link_location(d3d9sh::kFog, 0));
+            vs_spec_vals[6U + slots++] = fog_x * 0x01010101U;
         }
-        if (key.ps_fog != 0U) ps_reads |= 1U << d3d9sh::link_location(d3d9sh::kFog, 0);
-        if (key.all_bones != 0U) ps_reads |= 0x80000000U;  // see `skip_unused_bones`
-        const std::array<std::uint32_t, 6> vs_spec_vals{
-            key.bgra_swz_mask, key.u8_fix_mask, key.s16_fix_mask, key.s16_2_fix_mask, key.vs_bool_mask, ps_reads};
-        const std::array<VkSpecializationMapEntry, 6> vs_spec_entries{{
-            {0U, 0U, sizeof(std::uint32_t)},
-            {1U, 4U, sizeof(std::uint32_t)},
-            {2U, 8U, sizeof(std::uint32_t)},
-            {3U, 12U, sizeof(std::uint32_t)},
-            {4U, 16U, sizeof(std::uint32_t)},
-            {5U, 20U, sizeof(std::uint32_t)},
-        }};
-        const VkSpecializationInfo vs_spec_info{6U, vs_spec_entries.data(), sizeof(vs_spec_vals), vs_spec_vals.data()};
+        vs_spec_vals[5] = (1U << slots) - 1U;
+        if (key.all_bones != 0U) vs_spec_vals[5] |= 0x80000000U;  // see `skip_unused_bones`
+        std::array<VkSpecializationMapEntry, vs_spec_vals.size()> vs_spec_entries{};
+        for (std::uint32_t i = 0; i < vs_spec_entries.size(); ++i) {
+            vs_spec_entries[i] = {i, i * 4U, sizeof(std::uint32_t)};
+        }
+        const VkSpecializationInfo vs_spec_info{static_cast<std::uint32_t>(vs_spec_entries.size()), vs_spec_entries.data(),
+                                                sizeof(vs_spec_vals), vs_spec_vals.data()};
 
         const std::array<std::uint32_t, 5> ps_spec_vals{static_cast<std::uint32_t>(key.alpha_func), key.ps_bool_mask,
                                                         key.ps_cmp_spec, key.ps_fog, key.ps_sat};
@@ -7974,7 +8021,13 @@ void main() {
         }
         if (cs.no_shadow) strip_shadow_reads(cs.info.glsl, cs.shadow_samplers);
         if (cs.is_pixel) (void)d3d9sh::skip_empty_character_shadow(cs.info.glsl);
-        if (!cs.is_pixel) (void)d3d9sh::skip_unused_bones(cs.info.glsl);
+        if (!cs.is_pixel) {
+            (void)d3d9sh::skip_unused_bones(cs.info.glsl);
+            for (const d3d9sh::Semantic& in : cs.info.inputs) {
+                if (in.usage != d3d9sh::kPosition || in.index != 0U) continue;
+                cs.passes_position = d3d9sh::copies_position(cs.info.glsl, in.reg);
+            }
+        }
         if (cs.is_pixel) {
             const std::string& g = cs.info.glsl;
             cs.kills = g.find("0.0) discard;") != std::string::npos ||
@@ -8219,6 +8272,15 @@ void main() {
                 flush_pending_draw();
                 end_render_pass_locked();
             }
+        }
+        if (!render_pass_active && !pending_clear_color && st.quad_vertices != nullptr && (perf_mode & 256U) == 0U &&
+            covers_target(st, vs, ps, decl)) {
+            const std::array<float, 4> old = clear_color_val;
+            clear_color_val = (perf_mode & 512U) != 0U ? std::array<float, 4>{1.0F, 0.0F, 1.0F, 1.0F} : std::array<float, 4>{};
+            pending_clear_color = true;
+            const bool open = ensure_render_pass_active(draw_uses_depth);
+            clear_color_val = old;
+            if (!open) return false;
         }
         if (!ensure_render_pass_active(draw_uses_depth)) return false;
         if (active_rt != 0U && rp_color_fmt == VK_FORMAT_R8_UNORM) mark_r8_target_drawn(active_rt, true);

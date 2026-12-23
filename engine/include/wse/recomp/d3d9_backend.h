@@ -270,6 +270,9 @@ struct D3d9DrawState {
     std::uint64_t sampler_gen = 0;
     std::uint64_t pipeline_gen = 0;
     std::uint16_t stream_mask = 0;  // bit s set iff streams[s].buffer != 0 (valid when pipeline_gen != 0)
+    // During a DrawPrimitiveUP of a strip of two triangles: its four vertices (stream 0), so the
+    // backend can tell a quad that covers the whole target. Null for every other draw.
+    const std::uint8_t* quad_vertices = nullptr;
 
     D3d9DrawState() { reset_defaults(); }
 
@@ -306,6 +309,7 @@ struct D3d9DrawState {
         ps_const = {};
         vs_const_gen = ps_const_gen = sampler_gen = pipeline_gen = 0;
         stream_mask = 0;
+        quad_vertices = nullptr;
     }
 };
 

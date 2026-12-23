@@ -56,6 +56,7 @@
 #include "report_file.h"
 #include "saf_jni_util.h"
 #include "wse/recomp/cpu_topology.h"
+#include "wse/recomp/game_native_opt.h"
 #include "wse/recomp/wait_stats.h"
 #include "wse/asset/audio_codecs.h"
 #include "wse/platform/caching_vfs.h"
@@ -1731,6 +1732,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
     cfg.max_texture_size = static_cast<std::uint32_t>(std::max<jint>(0, max_texture_size));
     cfg.perf_mode_file = (work / "perfmode").string();  // perf test modes, see VulkanD3d9Config
+    cfg.on_perf_mode = [](std::uint32_t mode) { wse::recomp::game_native::opt::prefetch_on = (mode & 128U) == 0U; };
     // Diagnostics, `<work>/drawcensus.enable`: pixels, draws and triangles per kind of draw.
     {
         std::error_code cec;

@@ -123,6 +123,38 @@ inline void save_xmm6_15(const CpuState* s, std::uint64_t entry_rsp) noexcept {
 // The uninitialised [rsp+0xc] float every w is copied from (0xb8-byte frame).
 inline std::uint32_t stack_w(std::uint64_t entry_rsp) noexcept { return ld32(entry_rsp - 0xACU); }
 
+// Four floats at a time, in the same order of operations as `dot3`. One operation per function: the
+// compiler may then not join a multiply and an add into one with a single rounding.
+using Vec4 = float __attribute__((vector_size(16)));
+inline Vec4 ld4(std::uint64_t a) noexcept {
+    Vec4 v;
+    std::memcpy(&v, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(a)), 16);
+    return v;
+}
+inline void st4(std::uint64_t a, Vec4 v, float w) noexcept {
+    v[3] = w;
+    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(a)), &v, 16);
+}
+inline Vec4 add4(Vec4 a, Vec4 b) noexcept { return a + b; }
+inline Vec4 mul4(Vec4 a, float b) noexcept { return a * b; }
+inline Vec4 rotate4(Vec4 a0, Vec4 a1, Vec4 a2, Vec4 b) noexcept {
+    return add4(add4(mul4(a0, b[0]), mul4(a1, b[1])), mul4(a2, b[2]));
+}
+// Whether x, y or z of a result is NaN, given the sum of all of them (infinities of both signs
+// give NaN there too, which only costs time: the caller then takes the exact way).
+inline bool nan_xyz(Vec4 sum) noexcept { return is_nan(sum[0] + sum[1] + sum[2]); }
+
+// Whether the result (64 bytes at `r`) and the two inputs overlap neither each other nor the stack
+// frame [entry_rsp - 0xB8, entry_rsp + 0x20): the order of loads and stores is then free.
+inline bool apart(std::uint64_t r, std::uint64_t a, std::uint64_t b, std::uint64_t entry_rsp) noexcept {
+    const auto clear_of = [](std::uint64_t x, std::uint64_t nx, std::uint64_t y, std::uint64_t ny) {
+        return x + nx <= y || y + ny <= x;
+    };
+    const std::uint64_t frame = entry_rsp - 0xB8U;
+    return clear_of(r, 64U, a, 64U) && clear_of(r, 64U, b, 64U) && clear_of(r, 64U, frame, 0xD8U) &&
+           clear_of(a, 64U, frame, 0xD8U) && clear_of(b, 64U, frame, 0xD8U);
+}
+
 }  // namespace transform_detail
 
 // rglTransform::transformToParent (VA 0x1402B7330), a leaf: rcx = this (A), rdx = the result
@@ -136,6 +168,25 @@ inline std::uint32_t stack_w(std::uint64_t entry_rsp) noexcept { return ld32(ent
 inline void transform_to_parent(const CpuState* s, std::uint64_t r, std::uint64_t a, std::uint64_t b,
                                 std::uint64_t entry_rsp) noexcept {
     using namespace transform_detail;
+    if (apart(r, a, b, entry_rsp)) {
+        const Vec4 a0 = ld4(a), a1 = ld4(a + 16U), a2 = ld4(a + 32U);
+        const Vec4 r0 = rotate4(a0, a1, a2, ld4(b));
+        const Vec4 r1 = rotate4(a0, a1, a2, ld4(b + 16U));
+        const Vec4 r2 = rotate4(a0, a1, a2, ld4(b + 32U));
+        const Vec4 r3 = add4(rotate4(a0, a1, a2, ld4(b + 48U)), ld4(a + 48U));
+        if (!nan_xyz(add4(add4(r0, r1), add4(r2, r3)))) {
+            save_xmm6_15(s, entry_rsp);
+            const float w = ldf(entry_rsp - 0xACU);
+            stf(entry_rsp + 0x08, r3[0]);  // home slots
+            stf(entry_rsp + 0x10, r3[1]);
+            stf(entry_rsp + 0x18, r3[2]);
+            st4(r, r0, w);
+            st4(r + 16U, r1, w);
+            st4(r + 32U, r2, w);
+            st4(r + 48U, r3, w);
+            return;
+        }
+    }
     save_xmm6_15(s, entry_rsp);
     float av[15];
     for (int i = 0; i < 15; ++i) av[i] = ldf(a + 4U * i);
@@ -191,6 +242,25 @@ inline void transform_to_parent(const CpuState* s, std::uint64_t r, std::uint64_
 inline void transform_rotation_to_parent(const CpuState* s, std::uint64_t r, std::uint64_t a, std::uint64_t b,
                                          std::uint64_t entry_rsp, std::uint64_t zero) noexcept {
     using namespace transform_detail;
+    if (apart(r, a, b, entry_rsp) && (r + 64U <= zero || zero + 16U <= r)) {
+        const Vec4 a0 = ld4(a), a1 = ld4(a + 16U), a2 = ld4(a + 32U);
+        const Vec4 r0 = rotate4(a0, a1, a2, ld4(b));
+        const Vec4 r1 = rotate4(a0, a1, a2, ld4(b + 16U));
+        const Vec4 r2 = rotate4(a0, a1, a2, ld4(b + 32U));
+        if (!nan_xyz(add4(add4(r0, r1), r2))) {
+            save_xmm6_15(s, entry_rsp);
+            const float w = ldf(entry_rsp - 0xACU);
+            stf(entry_rsp + 0x08, r2[0]);  // home slots
+            stf(entry_rsp + 0x10, r2[1]);
+            stf(entry_rsp + 0x18, r2[2]);
+            st4(r, r0, w);
+            st4(r + 16U, r1, w);
+            st4(r + 32U, r2, w);
+            const Vec4 z = ld4(zero);
+            st4(r + 48U, z, z[3]);
+            return;
+        }
+    }
     save_xmm6_15(s, entry_rsp);
     float av[11];
     for (int i = 0; i < 11; ++i) av[i] = ldf(a + 4U * i);

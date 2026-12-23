@@ -10,6 +10,7 @@
 //   characters team relations, the target search and its filter, the per-team counts, footsteps.
 //   triggers   which of the special (negative) check intervals a trigger list has is remembered.
 //   scene      `game_native_scene.h`: the per-object update on the game's own worker threads.
+//   saving     the C runtime's fread and fwrite, which a save calls millions of times.
 // Function and data addresses come from the PDB by name; a build whose names are not all there gets
 // none of this. Every result is what the game's own code computes; the one deliberate difference is
 // the larger boxes in the ray cast tree, which only decide what gets the exact test afterwards.
@@ -41,7 +42,7 @@ using misc_detail::st;
 
 // Addresses, from the PDB.
 struct Addr {
-    std::uint64_t mission, timers, lod_levels, task_pool;
+    std::uint64_t mission, timers, lod_levels, task_pool, renderer;
     std::uint64_t vt_null_pair_cache, vt_dbvt_broadphase;
     std::uint64_t dbvt_update, compute_planes, shadow_transform, entity_render, skeleton_render, map_contains, map_at, can_see;
     std::uint64_t cfg_moveable, cfg_edit, cfg_threaded, cfg_particles, cfg_forced_particles, cfg_particle_interval, cfg_particle_degrade;
@@ -56,10 +57,11 @@ struct Layout {
     std::uint64_t agent_stride, rand_seed, physics_world;
     std::uint64_t skel_channels, skel_frozen, skel_dt, skel_transform, skel_camera;
     std::uint64_t ctx_texture, ctx_camera, ctx_visibility;
+    std::uint64_t renderer_lists, ctx_list;  // a render context's list of render meshes, from g_renderer / the context
     std::uint64_t rm_shift;  // rglRenderMesh fields from +0x14, and 1.1.5.8's extra rglMesh field
 };
-inline constexpr Layout kLayout1156{0x9620, 0x140618D54ULL, 0x140658C38ULL, 0x58, 0x70, 0x8C, 0x90, 0xD0, 0x40, 0x90, 0x224, 0};
-inline constexpr Layout kLayout1158{0x9640, 0x140630D84ULL, 0x140670ED8ULL, 0x80, 0x98, 0xB4, 0xB8, 0xF8, 0x48, 0x98, 0x22C, 4};
+inline constexpr Layout kLayout1156{0x9620, 0x140618D54ULL, 0x140658C38ULL, 0x58, 0x70, 0x8C, 0x90, 0xD0, 0x40, 0x90, 0x224, 0x5C8, 0x238, 0};
+inline constexpr Layout kLayout1158{0x9640, 0x140630D84ULL, 0x140670ED8ULL, 0x80, 0x98, 0xB4, 0xB8, 0xF8, 0x48, 0x98, 0x22C, 0x5E0, 0x240, 4};
 inline const Layout& layout() noexcept { return &game_build::current() == &game_build::kV1156 ? kLayout1156 : kLayout1158; }
 
 struct Vec {
@@ -97,6 +99,8 @@ struct Originals {
     GuestFn agent_relation, agent_statuses, filter_agent, best_agent, walking;
     GuestFn read_triggers, add_trigger, remove_trigger;
     GuestFn scene_move, particle_move, skeleton_async;
+    GuestFn start_step;
+    GuestFn read_file, write_file;
 };
 inline Originals orig{};
 
@@ -209,6 +213,59 @@ inline void sort_fn(CpuState* s) {
     win64_return(*s, 0);
 }
 
+// The drawing thread goes through its lists of render meshes in order, and in a big battle nearly
+// every one, and its mesh, comes from memory: 4.3 of the 7.3 ms it takes to prepare a frame, while
+// the game thread waits, and 2.8 ms of the drawing (544 agents, 2026-12-22). `set_mesh_fn` and
+// `world_matrix_fn` read a few lines of later entries ahead of time. A few only: six per entry
+// stalled in `game_native_party.h`.
+struct MeshWalk {
+    std::uint64_t list = 0, i = 0;  // a list {begin, end} and the entry expected next
+    [[nodiscard]] std::uint64_t entry(std::uint64_t n) const noexcept {
+        const auto begin = ld<std::uint64_t>(list);
+        return n < (ld<std::uint64_t>(list + 8) - begin) / 8 ? ld<std::uint64_t>(begin + 8 * n) : 0;
+    }
+    // setMesh is called for every entry of every context's list, in order. True: `i` is at `rm`.
+    bool follow_prepare(std::uint64_t rm) noexcept {
+        if (list != 0 && entry(++i) == rm) return true;
+        for (std::uint64_t c = 0; at.renderer != 0 && c < 64; ++c) {
+            *this = {at.renderer + layout().renderer_lists + c * 0x360, 0};
+            if (entry(0) == rm) return true;
+        }
+        list = 0;
+        return false;
+    }
+    // getMeshWorldMatrix is called once per draw of the list: entries drawn as instances of an
+    // earlier one, or left out of this pass, are skipped.
+    bool follow_draws(std::uint64_t of, std::uint64_t rm) noexcept {
+        if (list != of) *this = {of, 0};
+        for (std::uint64_t n = i; n < i + 16; ++n) {
+            if (entry(n) != rm) continue;
+            i = n + 1;
+            return true;
+        }
+        i = 0;
+        return false;
+    }
+};
+inline std::atomic<bool> prefetch_on{true};  // the perf switch turns it off to compare
+inline void prefetch(std::uint64_t a) noexcept { __builtin_prefetch(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(a))); }
+inline void prefetch_prepare(std::uint64_t rm) noexcept {
+    static thread_local MeshWalk w;
+    if (!prefetch_on.load(std::memory_order_relaxed) || !w.follow_prepare(rm)) return;
+    if (const std::uint64_t far = w.entry(w.i + 16); far != 0) prefetch(far + 0x1228);
+    if (const std::uint64_t near = w.entry(w.i + 8); near != 0) {
+        const auto mesh = ld<std::uint64_t>(near + 0x1228);
+        for (const std::uint64_t line : {0x355U, 0x60U, 0x1F8U, 0x24CU}) prefetch(mesh + line);
+    }
+}
+inline void prefetch_draws(std::uint64_t ctx, std::uint64_t rm) noexcept {
+    static thread_local MeshWalk w;
+    if (!prefetch_on.load(std::memory_order_relaxed) || !w.follow_draws(ctx + layout().ctx_list, rm)) return;
+    if (const std::uint64_t next = w.entry(w.i + 3); next != 0) {
+        for (const std::uint64_t line : {0x1230U, 0x8U, 0x90U, 0x1100U}) prefetch(next + line);
+    }
+}
+
 // rglRenderMesh::setMesh(rcx render mesh, rdx mesh).
 inline void set_mesh(std::uint64_t d, std::uint64_t m) noexcept {
     const std::uint64_t k = layout().rm_shift;
@@ -264,6 +321,7 @@ inline void set_mesh(std::uint64_t d, std::uint64_t m) noexcept {
     c4(d + 0x1220, m + 0x198);
 }
 inline void set_mesh_fn(CpuState* s) {
+    prefetch_prepare(s->gpr[1]);
     set_mesh(s->gpr[1], s->gpr[2]);
     win64_return(*s, 0);
 }
@@ -287,6 +345,7 @@ inline bool mesh_world_matrix(std::uint64_t ctx, std::uint64_t rm, std::uint64_t
     return true;
 }
 inline void world_matrix_fn(CpuState* s) {
+    prefetch_draws(s->gpr[2], s->gpr[8]);
     if (mesh_world_matrix(s->gpr[2], s->gpr[8], s->gpr[9])) win64_return(*s, 0);
     else orig.world_matrix(s);
 }

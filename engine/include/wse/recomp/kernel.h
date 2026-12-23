@@ -974,7 +974,7 @@ private:
         if (c->owner.load() == tid) {
             ++c->recursion;
         } else {
-            {
+            if (!c->m.try_lock()) {  // free nearly always: timing the wait costs two clock reads
                 const wait_stats::ScopedWait timed(wait_stats::Kind::EnterCriticalSection);
                 c->m.lock();
             }

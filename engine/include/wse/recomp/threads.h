@@ -145,6 +145,11 @@ private:
         win64_return(s, handle);
     }
 
+    // The CPU sets a thread chose (a mask of virtual processors), or every core for none.
+    static void select_cores(long host_tid, std::uint64_t cpu_sets) {
+        if (cpu_sets == 0 || !cpu::pin_thread(host_tid, cpu_sets)) cpu::unpin_thread(host_tid);
+    }
+
     void run(std::shared_ptr<kernel::Object> obj, std::uint64_t start, std::uint64_t param, std::uint64_t top) {
         teb::GuestThread* guest = nullptr;
         long host_tid = 0;
@@ -161,7 +166,7 @@ private:
             // Without this, threads made by a thread pinned to the fast cores (WSE2's main thread,
             // Bullet's ConcRT workers) all crowd onto those. Under the lock, so that a
             // SetThreadSelectedCpuSets from now on comes after.
-            (void)cpu::pin_thread(0, obj->cpu_sets != 0 ? obj->cpu_sets : cpu::game_mask());
+            select_cores(0, obj->cpu_sets);
         }
         char name[16]{};
         std::snprintf(name, sizeof(name), "g%llx", static_cast<unsigned long long>(start & 0xFFFFFFFFFULL));
@@ -333,11 +338,11 @@ private:
                 win64_return(s, 1);
                 return;
             }
-            (void)cpu::pin_thread(o->host_tid, mask != 0 ? mask : cpu::game_mask());
+            select_cores(o->host_tid, mask);
             win64_return(s, 1);
             return;
         }
-        (void)cpu::pin_thread(0, mask != 0 ? mask : cpu::game_mask());
+        select_cores(0, mask);
         win64_return(s, 1);
     }
 

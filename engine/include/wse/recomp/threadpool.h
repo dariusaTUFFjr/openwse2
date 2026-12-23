@@ -175,8 +175,7 @@ private:
         }
         teb::GuestThread* g = &guest;
         hosts_.push_back(Host{HostThread([this, item, g, top, done] {
-                                  // all the game's cores, not its creator's (`threads.h`)
-                                  (void)cpu::pin_thread(0, cpu::game_mask());
+                                  cpu::unpin_thread(0);  // not its creator's cores (`threads.h`)
                                   worker(item, *g, top);
                                   *done = true;
                               }),
