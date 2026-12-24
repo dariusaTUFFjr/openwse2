@@ -261,6 +261,8 @@
     <string name="pad_visual_mod_not_set">Nicht belegt</string>
     <string name="pad_visual_mod_new_badge">NEU</string>
     <string name="pad_visual_mod_empty_note">Zusätzliche Mod-Tasten, die beim Spielen erkannt werden, erscheinen hier unbelegt, damit du sie einer Taste oder Kombo (wie Steuerkreuz ↑ + X) zuweisen kannst. Du kannst auch jede PC-Taste manuell hinzufügen.</string>
+    <string name="controls_add_button">Eigene Taste hinzufügen</string>
+    <string name="controls_inspector_key">PC-Taste: %1$s</string>
     <string name="pad_visual_mod_add_button">Mod-PC-Taste hinzufügen…</string>
     <string name="pad_visual_mod_add_title">Mod-Tastenbelegung hinzufügen</string>
     <string name="pad_visual_mod_add_name_label">Aktionsname (optional)</string>

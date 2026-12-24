@@ -410,6 +410,35 @@ class Wave2To4UnitTest {
     }
 
     @Test
+    fun controlsEditorAddsChangesAndDeletesUserButtons() {
+        val theme = ControlsEditorCodec.THEME_PRESETS.first()
+        val base = ControlsEditorCodec.defaultButtons()
+        assertTrue(ControlsEditorCodec.canAddUserButton(base, EditorScene.BATTLE))
+        assertFalse(ControlsEditorCodec.canAddUserButton(base, EditorScene.CHEATS))
+        val first = ControlsEditorCodec.newUserButton(base, EditorScene.BATTLE, "", 0x0E)
+        assertEquals("Backspace", first.label)
+        val second = ControlsEditorCodec.newUserButton(base + first, EditorScene.CAMPAIGN_MAP, "兵力", 0x30, needCtrl = true)
+        assertEquals("Ctrl+B", second.keyDescription)
+
+        val json = ControlsEditorCodec.serializeLayout(base + first.copy(nx = 0.5f) + second, theme)
+        val (parsed, _) = ControlsEditorCodec.parseLayout(json)
+        val p1 = parsed.first { it.id == first.id }
+        val p2 = parsed.first { it.id == second.id }
+        assertEquals(0x0E, p1.dikCode)
+        assertEquals(0.5f, p1.nx, 0.001f)
+        assertEquals(EditorScene.BATTLE, p1.scene)
+        assertEquals("兵力", p2.label)
+        assertEquals(EditorScene.CAMPAIGN_MAP, p2.scene)
+        assertTrue(p2.needCtrl && !p2.needShift && !p2.needAlt)
+
+        // Deleting one keeps it deleted, though the old file still lists it.
+        val after = ControlsEditorCodec.serializeLayout(parsed.filter { it.id != first.id }, theme, existingJson = json)
+        val ids = ControlsEditorCodec.parseLayout(after).first.map { it.id }
+        assertFalse(ids.contains(first.id))
+        assertTrue(ids.contains(second.id))
+    }
+
+    @Test
     fun touchIconCatalogExposesAllBuiltInIconsIncludingOldIcons() {
         val keys = TouchIconCatalog.ALL.map { it.key }
         assertEquals(79 + TouchIconExtras.ICONS.size, keys.size)

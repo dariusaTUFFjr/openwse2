@@ -280,8 +280,18 @@ object ModKeybindCatalog {
         0x3B to "F1", 0x3C to "F2", 0x3D to "F3", 0x3E to "F4",
         0x3F to "F5", 0x40 to "F6", 0x41 to "F7", 0x42 to "F8",
         0x43 to "F9", 0x44 to "F10", 0x57 to "F11", 0x58 to "F12",
-        0xC7 to "Home", 0xCF to "End", 0xD2 to "Insert", 0xD3 to "Del"
+        0xC7 to "Home", 0xCF to "End", 0xD2 to "Insert", 0xD3 to "Del",
+        0xC9 to "Page Up", 0xD1 to "Page Down",
+        0xC8 to "↑", 0xD0 to "↓", 0xCB to "←", 0xCD to "→",
+        0x1D to "Ctrl", 0x2A to "Shift", 0x38 to "Alt", 0x3A to "Caps Lock",
+        0x52 to "Num 0", 0x4F to "Num 1", 0x50 to "Num 2", 0x51 to "Num 3", 0x4B to "Num 4",
+        0x4C to "Num 5", 0x4D to "Num 6", 0x47 to "Num 7", 0x48 to "Num 8", 0x49 to "Num 9",
+        0x4E to "Num +", 0x4A to "Num -", 0x37 to "Num *", 0xB5 to "Num /", 0x53 to "Num .",
+        0x9C to "Num Enter"
     )
+
+    /** Every key a touch button can press. */
+    val ALL_KEYS: List<Pair<Int, String>> = DIK_NAMES.toList()
 
     fun dikKeyName(dik: Int): String = DIK_NAMES[dik] ?: "Key 0x${dik.toString(16).uppercase()}"
 }

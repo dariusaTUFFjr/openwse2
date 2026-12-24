@@ -262,6 +262,8 @@
     <string name="pad_visual_mod_not_set">Не задано</string>
     <string name="pad_visual_mod_new_badge">НОВОЕ</string>
     <string name="pad_visual_mod_empty_note">Дополнительные клавиши модов, обнаруженные во время игры, появятся здесь без привязки, чтобы вы могли назначить их на кнопку или комбинацию (например, Крестовина ↑ + X). Также можно вручную добавить любую клавишу ПК.</string>
+    <string name="controls_add_button">Добавить свою кнопку</string>
+    <string name="controls_inspector_key">Клавиша: %1$s</string>
     <string name="pad_visual_mod_add_button">Добавить клавишу ПК для мода…</string>
     <string name="pad_visual_mod_add_title">Добавить бинд мода</string>
     <string name="pad_visual_mod_add_name_label">Название действия (необязательно)</string>

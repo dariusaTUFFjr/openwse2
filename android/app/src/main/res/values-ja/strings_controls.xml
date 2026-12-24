@@ -261,6 +261,8 @@
     <string name="pad_visual_mod_not_set">未設定</string>
     <string name="pad_visual_mod_new_badge">新着</string>
     <string name="pad_visual_mod_empty_note">プレイ中に検出された追加のMODキーは未割り当ての状態でここに表示され、ボタンやコンボ（例: 十字キー ↑ + X）に割り当てられます。任意のPCキーを手動で追加することもできます。</string>
+    <string name="controls_add_button">カスタムボタンを追加</string>
+    <string name="controls_inspector_key">キー: %1$s</string>
     <string name="pad_visual_mod_add_button">MOD用PCキーを追加…</string>
     <string name="pad_visual_mod_add_title">MODキーを追加</string>
     <string name="pad_visual_mod_add_name_label">アクション名（任意）</string>

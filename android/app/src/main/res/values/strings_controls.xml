@@ -264,6 +264,8 @@
     <string name="pad_visual_mod_not_set">Not set</string>
     <string name="pad_visual_mod_new_badge">NEW</string>
     <string name="pad_visual_mod_empty_note">Extra mod keybinds detected when you play will appear here unbound so you can assign them to a button or combo (like D-pad ↑ + X). You can also add any PC key manually.</string>
+    <string name="controls_add_button">Add custom button</string>
+    <string name="controls_inspector_key">Key: %1$s</string>
     <string name="pad_visual_mod_add_button">Add mod PC key…</string>
     <string name="pad_visual_mod_add_title">Add mod keybind</string>
     <string name="pad_visual_mod_add_name_label">Action name (optional)</string>

@@ -131,8 +131,23 @@ data class EditableTouchButton(
     val visible: Boolean = true,
     val customIcon: Boolean = false,
     val customFillHex: String? = null,
-    val customRimHex: String? = null
-)
+    val customRimHex: String? = null,
+    // Only for buttons the player added: the key (DirectInput code) and its modifiers.
+    val dikCode: Int = 0,
+    val needCtrl: Boolean = false,
+    val needShift: Boolean = false,
+    val needAlt: Boolean = false
+) {
+    val isUserButton: Boolean get() = dikCode != 0
+
+    val keyDescription: String
+        get() = buildString {
+            if (needCtrl) append("Ctrl+")
+            if (needShift) append("Shift+")
+            if (needAlt) append("Alt+")
+            append(ModKeybindCatalog.dikKeyName(dikCode))
+        }
+}
 
 data class TouchThemeSpec(
     val name: String = "Iron & Gold",
@@ -297,11 +312,96 @@ object ControlsEditorCodec {
             )
         }
 
+    // Buttons the player adds, each with a key of their choice. The engine reads them from the same
+    // JSON (`sync_user_buttons_locked` in `input_hub.h`): ids start with this prefix.
+    const val USER_BUTTON_PREFIX: String = "user_key_"
+    const val MAX_USER_BUTTONS: Int = 12
+    private val USER_BUTTON_SCENES: Map<EditorScene, String> = mapOf(
+        EditorScene.BATTLE to "battle",
+        EditorScene.ORDERS to "orders",
+        EditorScene.CAMPAIGN_MAP to "campaign_map",
+        EditorScene.TRADE to "trade",
+        EditorScene.PARTY to "party"
+    )
+
+    fun canAddUserButton(buttons: List<EditableTouchButton>, scene: EditorScene): Boolean =
+        scene in USER_BUTTON_SCENES && buttons.count { it.isUserButton } < MAX_USER_BUTTONS
+
+    fun newUserButton(
+        buttons: List<EditableTouchButton>,
+        scene: EditorScene,
+        name: String,
+        dikCode: Int,
+        needCtrl: Boolean = false,
+        needShift: Boolean = false,
+        needAlt: Boolean = false
+    ): EditableTouchButton {
+        val used = buttons.map { it.id }.toSet()
+        val n = generateSequence(1) { it + 1 }.first { "$USER_BUTTON_PREFIX$it" !in used }
+        return userButton(n, scene, dikCode, needCtrl, needShift, needAlt).let { b ->
+            val label = name.trim().take(18).ifEmpty { b.defaultLabel }
+            b.copy(label = label)
+        }
+    }
+
+    private fun userButton(
+        n: Int,
+        scene: EditorScene,
+        dikCode: Int,
+        needCtrl: Boolean,
+        needShift: Boolean,
+        needAlt: Boolean
+    ): EditableTouchButton {
+        val b = EditableTouchButton(
+            id = "$USER_BUTTON_PREFIX$n",
+            defaultLabel = "",
+            label = "",
+            scene = scene,
+            defaultIcon = "star",
+            icon = "star",
+            nx = 0.36f + ((n - 1) % 5) * 0.07f,
+            ny = 0.30f + ((n - 1) / 5 % 3) * 0.16f,
+            sizeShort = 0.100f,
+            dikCode = dikCode,
+            needCtrl = needCtrl,
+            needShift = needShift,
+            needAlt = needAlt
+        )
+        val key = b.keyDescription.take(18)
+        return b.copy(defaultLabel = key, label = key)
+    }
+
+    private fun userButtonsFromJson(rawJson: String?): List<EditableTouchButton> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return try {
+            val meta = JSONObject(rawJson).optJSONObject("meta") ?: return emptyList()
+            val out = ArrayList<EditableTouchButton>()
+            for (id in meta.keys()) {
+                val n = id.removePrefix(USER_BUTTON_PREFIX).toIntOrNull() ?: continue
+                if (!id.startsWith(USER_BUTTON_PREFIX) || n < 1) continue
+                val m = meta.optJSONObject(id) ?: continue
+                val dik = m.optInt("dik", 0)
+                if (dik !in 1..255) continue
+                val scene = USER_BUTTON_SCENES.entries.firstOrNull { it.value == m.optString("scene") }?.key
+                    ?: EditorScene.BATTLE
+                out.add(
+                    userButton(
+                        n, scene, dik,
+                        m.optInt("ctrl", 0) != 0, m.optInt("shift", 0) != 0, m.optInt("alt", 0) != 0
+                    )
+                )
+            }
+            out.sortedBy { it.id.removePrefix(USER_BUTTON_PREFIX).toInt() }.take(MAX_USER_BUTTONS)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun parseLayout(
         rawJson: String?,
         detectedModItems: List<ModKeybindDef> = emptyList()
     ): Pair<List<EditableTouchButton>, TouchThemeSpec> {
-        val base = (defaultButtons() + modButtonsFromCatalog(detectedModItems)).toMutableList()
+        val base = (defaultButtons() + modButtonsFromCatalog(detectedModItems) + userButtonsFromJson(rawJson)).toMutableList()
         var theme = TouchThemeSpec()
         if (rawJson.isNullOrBlank()) return base to theme
         return try {
@@ -370,14 +470,15 @@ object ControlsEditorCodec {
                     val keys = prevBtns.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        btns.put(k, prevBtns.get(k))
+                        // The player's own buttons all come from `buttons`; a deleted one stays deleted.
+                        if (!k.startsWith(USER_BUTTON_PREFIX)) btns.put(k, prevBtns.get(k))
                     }
                 }
                 prev.optJSONObject("meta")?.let { prevMeta ->
                     val keys = prevMeta.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        meta.put(k, prevMeta.get(k))
+                        if (!k.startsWith(USER_BUTTON_PREFIX)) meta.put(k, prevMeta.get(k))
                     }
                 }
             } catch (_: Throwable) {
@@ -395,6 +496,12 @@ object ControlsEditorCodec {
             val m = JSONObject()
                 .put("label", b.label.ifBlank { b.defaultLabel })
                 .put("icon", b.icon.ifBlank { b.defaultIcon })
+            if (b.isUserButton) {
+                m.put("dik", b.dikCode).put("scene", USER_BUTTON_SCENES[b.scene] ?: "battle")
+                if (b.needCtrl) m.put("ctrl", 1)
+                if (b.needShift) m.put("shift", 1)
+                if (b.needAlt) m.put("alt", 1)
+            }
             if (b.customIcon) m.put("custom_icon", 1)
             if (!b.customFillHex.isNullOrBlank()) m.put("fill", b.customFillHex)
             if (!b.customRimHex.isNullOrBlank()) m.put("rim", b.customRimHex)
@@ -570,6 +677,8 @@ fun ControlsEditorScreen(
     var wheelPreviewMode by rememberSaveable { mutableStateOf(WheelPreviewMode.OFF) }
     var wheelPreviewWedge by rememberSaveable { mutableIntStateOf(0) }
     var showResetDialog by remember { mutableStateOf(false) }
+    var showAddButtonDialog by remember { mutableStateOf(false) }
+    var showChangeKeyDialog by remember { mutableStateOf(false) }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
     // Reload custom button PNG bitmaps off the UI thread whenever user picks a new external image.
@@ -807,6 +916,13 @@ fun ControlsEditorScreen(
                         }
                     }
 
+                    if (ControlsEditorCodec.canAddUserButton(buttons, selectedScene)) {
+                        WseSecondaryButton(
+                            text = stringResource(R.string.controls_add_button),
+                            onClick = { showAddButtonDialog = true }
+                        )
+                    }
+
                     // Progressive disclosure: Per-button inspector appears when any button on the canvas is tapped!
                     if (selectedButton != null) {
                         ButtonInspectorCard(
@@ -822,6 +938,13 @@ fun ControlsEditorScreen(
                                 buttons = buttons.map {
                                     if (it.id == selectedButton.id) it.copy(customIcon = false) else it
                                 }
+                            },
+                            onChangeKey = { showChangeKeyDialog = true },
+                            onDelete = {
+                                ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, selectedButton.id)
+                                customIconBitmaps = customIconBitmaps - selectedButton.id
+                                buttons = buttons.filter { it.id != selectedButton.id }
+                                selectedButtonId = null
                             },
                             onClose = { selectedButtonId = null }
                         )
@@ -1117,6 +1240,57 @@ fun ControlsEditorScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (showAddButtonDialog) {
+        AddModKeybindDialog(
+            title = stringResource(R.string.controls_add_button),
+            keys = ModKeybindCatalog.ALL_KEYS,
+            initial = ModKeybindDef(id = "", label = "", dikCode = 0x0E),
+            unnamedLabel = { "" }, // the button is then named after its key and modifiers
+            onAdd = { def ->
+                showAddButtonDialog = false
+                val added = ControlsEditorCodec.newUserButton(
+                    buttons, selectedScene, def.label, def.dikCode, def.needCtrl, def.needShift, def.needAlt
+                )
+                buttons = buttons + added
+                selectedButtonId = added.id
+            },
+            onDismiss = { showAddButtonDialog = false }
+        )
+    }
+
+    val keyButton = selectedButton
+    if (showChangeKeyDialog && keyButton != null && keyButton.isUserButton) {
+        AddModKeybindDialog(
+            title = keyButton.label.ifBlank { keyButton.defaultLabel },
+            keys = ModKeybindCatalog.ALL_KEYS,
+            initial = ModKeybindDef(
+                id = "",
+                label = "",
+                dikCode = keyButton.dikCode,
+                needCtrl = keyButton.needCtrl,
+                needShift = keyButton.needShift,
+                needAlt = keyButton.needAlt
+            ),
+            askName = false,
+            onAdd = { def ->
+                showChangeKeyDialog = false
+                val changed = keyButton.copy(
+                    dikCode = def.dikCode,
+                    needCtrl = def.needCtrl,
+                    needShift = def.needShift,
+                    needAlt = def.needAlt
+                )
+                val key = changed.keyDescription.take(18)
+                // A button still named after its key follows the new key.
+                val label = if (keyButton.label == keyButton.defaultLabel) key else keyButton.label
+                buttons = buttons.map {
+                    if (it.id == keyButton.id) changed.copy(defaultLabel = key, label = label) else it
+                }
+            },
+            onDismiss = { showChangeKeyDialog = false }
+        )
     }
 
     if (showResetDialog) {
@@ -1522,6 +1696,8 @@ private fun ButtonInspectorCard(
     onUpdate: (EditableTouchButton) -> Unit,
     onPickExternalImage: () -> Unit,
     onClearExternalImage: () -> Unit,
+    onChangeKey: () -> Unit,
+    onDelete: () -> Unit,
     onClose: () -> Unit
 ) {
     val colors = LocalWseColors.current
@@ -1553,6 +1729,21 @@ private fun ButtonInspectorCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (button.isUserButton) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WseSecondaryButton(
+                        text = stringResource(R.string.controls_inspector_key, button.keyDescription),
+                        onClick = onChangeKey,
+                        modifier = Modifier.weight(1f)
+                    )
+                    WseTextButton(text = stringResource(R.string.common_delete), onClick = onDelete)
+                }
+            }
 
             SwitchListItem(
                 headline = stringResource(R.string.controls_inspector_visible),

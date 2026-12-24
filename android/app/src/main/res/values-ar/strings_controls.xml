@@ -36,6 +36,8 @@
     <string name="pad_visual_mod_not_set">غير محدد</string>
     <string name="pad_visual_mod_new_badge">جديد</string>
     <string name="pad_visual_mod_empty_note">ستظهر اختصارات التعديلات الإضافية المكتشفة أثناء اللعب هنا غير مربوطة لتتمكن من تعيينها لزر أو تركيبة (مثل D-pad ↑ + X). يمكنك أيضاً إضافة أي مفتاح حاسوب يدوياً.</string>
+    <string name="controls_add_button">إضافة زر مخصص</string>
+    <string name="controls_inspector_key">المفتاح: %1$s</string>
     <string name="pad_visual_mod_add_button">إضافة مفتاح حاسوب للتعديل…</string>
     <string name="pad_visual_mod_add_title">إضافة اختصار تعديل</string>
     <string name="pad_visual_mod_add_name_label">اسم الإجراء (اختياري)</string>

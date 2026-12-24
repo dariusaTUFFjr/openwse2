@@ -8356,6 +8356,58 @@ void test_r6_input_shims_and_adaptive_touch() {
             expect(has_mod_menu(), "R6 Minimal Battle HUD: one detected mod button shows the Mods toggle");
         }
 
+        // Buttons the player adds in the controls editor, with a key of their choice (issue 19).
+        {
+            RecompInputHub uk;
+            uk.set_screen_size(2412, 1080);
+            uk.set_surface_size(2412, 1080);
+            uk.on_show_cursor(false);
+            const std::size_t before = uk.visible_buttons_snapshot().size();
+            const std::string layout =
+                R"({"version":2,"buttons":{"user_key_1":[0.5,0.3,0.1,1],"user_key_2":[0.6,0.3,0.1,1],)"
+                R"("user_key_3":[0.4,0.3,0.1,1]},"meta":{"attack":{"label":"a \"user_key_9\": b"},)"
+                R"("user_key_1":{"label":"Troops","icon":"star","dik":14,"scene":"battle"},)"
+                R"("user_key_2":{"label":"Combo","icon":"star","dik":48,"scene":"battle","ctrl":1},)"
+                R"("user_key_3":{"label":"Map","icon":"star","dik":50,"scene":"campaign_map"},)"
+                R"("user_key_4":{"label":"No key"}}})";
+            expect(uk.import_layout_json(layout), "User touch buttons: layout imports");
+            auto find = [&uk](std::string_view id) {
+                for (const auto& b : uk.visible_buttons_snapshot()) {
+                    if (b.id == id) return b;
+                }
+                return TouchButtonSpec{};
+            };
+            expect(uk.visible_buttons_snapshot().size() == before + 2U,
+                   "User touch buttons: only the battle ones show in battle, and one without a key is skipped");
+            expect(find("user_key_1").label == "Troops" && find("user_key_1").dik_code == dik::kBackspace,
+                   "User touch buttons: name and key come from the layout");
+            std::uint8_t ks[256]{};
+            uk.on_touch_event(5, 0, 0.5F * 2412.0F, 0.3F * 1080.0F);
+            uk.fill_dinput_keyboard_state(ks, sizeof(ks));
+            expect(ks[dik::kBackspace] == 0x80U, "User touch buttons: a press holds Backspace");
+            uk.on_touch_event(5, 1, 0.5F * 2412.0F, 0.3F * 1080.0F);
+            uk.fill_dinput_keyboard_state(ks, sizeof(ks));
+            expect(ks[dik::kBackspace] == 0U, "User touch buttons: lifting the finger releases it");
+            uk.on_touch_event(6, 0, 0.6F * 2412.0F, 0.3F * 1080.0F);
+            uk.fill_dinput_keyboard_state(ks, sizeof(ks));
+            expect(ks[48] == 0x80U && ks[dik::kLCtrl] == 0x80U, "User touch buttons: Ctrl combination");
+            // A layout that no longer lists the held button releases its keys.
+            const std::string saved = uk.export_layout_json();
+            uk.import_layout_json(R"({"version":2,"buttons":{},"meta":{}})");
+            uk.fill_dinput_keyboard_state(ks, sizeof(ks));
+            expect(ks[48] == 0U && ks[dik::kLCtrl] == 0U && uk.visible_buttons_snapshot().size() == before,
+                   "User touch buttons: removing a held button releases its keys");
+            uk.on_touch_event(6, 1, 0.6F * 2412.0F, 0.3F * 1080.0F);
+            uk.import_layout_json(saved);
+            expect(uk.export_layout_json() == saved && find("user_key_2").need_ctrl,
+                   "User touch buttons: the in-game layout editor keeps them");
+            uk.apply_detected_mod_controls(wse::platform::DetectedModControls{});
+            expect(find("user_key_1").dik_code == dik::kBackspace,
+                   "User touch buttons: still there after mod detection");
+            uk.reset_layout_to_defaults();
+            expect(uk.visible_buttons_snapshot().size() == before, "User touch buttons: reset removes them");
+        }
+
         // Orders button: hold & flick up -> Charge! macro (F1 then F3).
         for (const auto& b : battle_vis) {
             if (b.id == "orders") {

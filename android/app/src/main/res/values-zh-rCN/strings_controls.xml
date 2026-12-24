@@ -262,6 +262,8 @@
     <string name="pad_visual_mod_not_set">未设置</string>
     <string name="pad_visual_mod_new_badge">新</string>
     <string name="pad_visual_mod_empty_note">游玩时检测到的额外 Mod 按键会以未绑定状态显示在这里，方便你将其分配给单键或组合键（如方向键 ↑ + X）。你也可以手动添加任意 PC 按键。</string>
+    <string name="controls_add_button">添加自定义按键</string>
+    <string name="controls_inspector_key">键位：%1$s</string>
     <string name="pad_visual_mod_add_button">添加 Mod PC 按键…</string>
     <string name="pad_visual_mod_add_title">添加 Mod 按键</string>
     <string name="pad_visual_mod_add_name_label">操作名称（可选）</string>

@@ -588,6 +588,7 @@ struct TouchButtonSpec {
     bool need_alt = false;  // Alt modifier (e.g. Ctrl+Alt+F4)
     bool is_cheat = false;  // Shown only when `cfg_.cheats_enabled` and cheat strip is open
     bool any_scene = false; // Shown in every scene (e.g. Cheats toggle / Console)
+    bool is_user = false;   // Added by the player in the controls editor, with a key of their choice
     bool custom_icon = false;      // User-picked external image overlaid by Android UI
     bool has_custom_color = false; // Per-button color override (otherwise follows `cfg_.theme`)
     float custom_fill_r = 0.10F, custom_fill_g = 0.11F, custom_fill_b = 0.13F;
@@ -1040,6 +1041,14 @@ public:
             append_json_escaped(out, b.label);
             out += ",\"icon\":";
             append_json_escaped(out, wse::platform::touch_icon_name(b.icon));
+            if (b.is_user) {
+                out += ",\"dik\":" + std::to_string(static_cast<unsigned>(b.dik_code));
+                out += ",\"scene\":";
+                append_json_escaped(out, user_button_scene_name(b.scene));
+                if (b.need_ctrl) out += ",\"ctrl\":1";
+                if (b.need_shift) out += ",\"shift\":1";
+                if (b.need_alt) out += ",\"alt\":1";
+            }
             if (b.custom_icon) {
                 out += ",\"custom_icon\":1";
             }
@@ -1080,8 +1089,87 @@ public:
         return import_layout_json_locked(json);
     }
 
+    // Buttons the player added in the controls editor. Their ids start with this prefix and their
+    // `"meta"` entry also holds the key (`"dik"`), its modifiers and the scene.
+    static constexpr std::string_view kUserButtonPrefix = "user_key_";
+    static constexpr std::size_t kMaxUserButtons = 12U;
+
+    [[nodiscard]] static std::string_view user_button_scene_name(TouchScene s) noexcept {
+        switch (s) {
+        case TouchScene::orders: return "orders";
+        case TouchScene::campaign_map: return "campaign_map";
+        case TouchScene::trade: return "trade";
+        case TouchScene::party: return "party";
+        default: return "battle";
+        }
+    }
+
+    [[nodiscard]] static TouchScene user_button_scene(std::string_view name) noexcept {
+        for (const TouchScene s : {TouchScene::orders, TouchScene::campaign_map, TouchScene::trade, TouchScene::party}) {
+            if (name == user_button_scene_name(s)) return s;
+        }
+        return TouchScene::battle;
+    }
+
+    // Replaces the player's own buttons with the ones in `json` (none if it lists none). They sit at
+    // the end of `buttons_`, so the other buttons keep their indices.
+    void sync_user_buttons_locked(std::string_view json) {
+        if (user_start_index_ < buttons_.size()) {
+            for (std::size_t i = user_start_index_; i < buttons_.size(); ++i) {
+                if (buttons_[i].pressed) set_key_locked(buttons_[i].dik_code, false);
+            }
+            const int first = static_cast<int>(user_start_index_);
+            touches_.erase(std::remove_if(touches_.begin(), touches_.end(),
+                                          [first](const ActiveTouch& t) { return t.button_index >= first; }),
+                           touches_.end());
+            buttons_.resize(user_start_index_);
+            recompute_modifiers_locked();
+        }
+        std::size_t pos = json.find("\"meta\"");
+        if (pos == std::string_view::npos) return;
+        const std::string needle = "\"" + std::string(kUserButtonPrefix);
+        while (buttons_.size() - user_start_index_ < kMaxUserButtons &&
+               (pos = json.find(needle, pos)) != std::string_view::npos) {
+            const std::size_t id_begin = pos + 1U;
+            const std::size_t id_end = json.find('"', id_begin);
+            if (id_end == std::string_view::npos) return;
+            pos = id_end + 1U;
+            if (json[id_begin - 2U] == '\\') continue;  // inside a label
+            std::size_t open = pos;
+            while (open < json.size() && (json[open] == ':' || json[open] == ' ' || json[open] == '\n' ||
+                                          json[open] == '\r' || json[open] == '\t')) {
+                ++open;
+            }
+            if (open >= json.size() || json[open] != '{') continue;
+            const std::size_t close = find_json_object_end(json, open);
+            if (close == std::string_view::npos) return;
+            const std::string_view entry = json.substr(open + 1U, close - open - 1U);
+            pos = close + 1U;
+            const int dik_code = extract_json_int_field(entry, "dik", 0);
+            if (dik_code <= 0 || dik_code > 255) continue;
+            TouchButtonSpec b{};
+            b.id = std::string(json.substr(id_begin, id_end - id_begin));
+            const bool duplicate = std::any_of(buttons_.begin(), buttons_.end(),
+                                               [&b](const TouchButtonSpec& other) { return other.id == b.id; });
+            if (duplicate) continue;
+            b.label = "Key";
+            b.scene = user_button_scene(extract_json_string_field(entry, "scene"));
+            b.icon = wse::platform::TouchIconId::star;
+            b.action = OverlayActionKind::key_hold;
+            b.dik_code = static_cast<std::uint8_t>(dik_code);
+            b.need_ctrl = extract_json_int_field(entry, "ctrl", 0) != 0;
+            b.need_shift = extract_json_int_field(entry, "shift", 0) != 0;
+            b.need_alt = extract_json_int_field(entry, "alt", 0) != 0;
+            b.ny = 0.30F;
+            b.size_short = 0.100F;
+            b.is_user = true;
+            buttons_.push_back(std::move(b));
+        }
+    }
+
     bool import_layout_json_locked(std::string_view json) {
         std::size_t applied = 0U;
+        sync_user_buttons_locked(json);
 
         auto find_button = [&](std::string_view id) -> TouchButtonSpec* {
             std::string_view mapped = id;
@@ -4318,6 +4406,7 @@ private:
             ex_btn.is_extra = true;
             buttons_.push_back(std::move(ex_btn));
         }
+        user_start_index_ = buttons_.size();
     }
 
     mutable std::mutex m_;
@@ -4380,6 +4469,7 @@ private:
 
     std::vector<TouchButtonSpec> buttons_;
     std::size_t extra_start_index_ = 0U;
+    std::size_t user_start_index_ = 0U;  // the player's own buttons, after all others
     std::vector<ActiveTouch> touches_;
     int stick_pointer_ = -1;
     float stick_dx_ = 0.0F;

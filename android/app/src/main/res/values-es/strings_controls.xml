@@ -261,6 +261,8 @@
     <string name="pad_visual_mod_not_set">Sin asignar</string>
     <string name="pad_visual_mod_new_badge">NUEVO</string>
     <string name="pad_visual_mod_empty_note">Las teclas adicionales de mods detectadas al jugar aparecerán aquí sin asignar para que puedas vincularlas a un botón o combo (como Cruceta ↑ + X). También puedes añadir cualquier tecla de PC manualmente.</string>
+    <string name="controls_add_button">Añadir botón personalizado</string>
+    <string name="controls_inspector_key">Tecla: %1$s</string>
     <string name="pad_visual_mod_add_button">Añadir tecla de PC de mod…</string>
     <string name="pad_visual_mod_add_title">Añadir tecla de mod</string>
     <string name="pad_visual_mod_add_name_label">Nombre de la acción (opcional)</string>

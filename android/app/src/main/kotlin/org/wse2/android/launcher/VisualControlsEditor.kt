@@ -901,22 +901,27 @@ private fun PadChordPill(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddModKeybindDialog(
+internal fun AddModKeybindDialog(
     onAdd: (ModKeybindDef) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    title: String = stringResource(R.string.pad_visual_mod_add_title),
+    keys: List<Pair<Int, String>> = ModKeybindCatalog.COMMON_MOD_KEYS,
+    initial: ModKeybindDef? = null,
+    askName: Boolean = true,
+    unnamedLabel: (keyName: String) -> String = { "Mod key ($it)" }
 ) {
     val colors = LocalWseColors.current
     var name by remember { mutableStateOf("") }
-    var selectedDik by remember { mutableIntStateOf(ModKeybindCatalog.COMMON_MOD_KEYS.first().first) }
-    var needCtrl by remember { mutableStateOf(false) }
-    var needShift by remember { mutableStateOf(false) }
-    var needAlt by remember { mutableStateOf(false) }
+    var selectedDik by remember { mutableIntStateOf(initial?.dikCode ?: keys.first().first) }
+    var needCtrl by remember { mutableStateOf(initial?.needCtrl ?: false) }
+    var needShift by remember { mutableStateOf(initial?.needShift ?: false) }
+    var needAlt by remember { mutableStateOf(initial?.needAlt ?: false) }
 
     WseContentDialog(
-        title = stringResource(R.string.pad_visual_mod_add_title),
+        title = title,
         confirm = WseDialogAction(stringResource(R.string.common_done)) {
             val keyName = ModKeybindCatalog.dikKeyName(selectedDik)
-            val label = name.trim().ifEmpty { "Mod key ($keyName)" }
+            val label = name.trim().ifEmpty { unnamedLabel(keyName) }
             val modMask = (if (needCtrl) 1 else 0) or (if (needShift) 2 else 0) or (if (needAlt) 4 else 0)
             val id = "user_dik_${selectedDik}_${modMask}_${System.currentTimeMillis() % 100000}"
             onAdd(
@@ -941,14 +946,16 @@ private fun AddModKeybindDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { if (it.length <= 28) name = it },
-                label = { Text(stringResource(R.string.pad_visual_mod_add_name_label)) },
-                placeholder = { Text(stringResource(R.string.pad_visual_mod_add_name_hint)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (askName) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 28) name = it },
+                    label = { Text(stringResource(R.string.pad_visual_mod_add_name_label)) },
+                    placeholder = { Text(stringResource(R.string.pad_visual_mod_add_name_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Text(
                 text = stringResource(R.string.pad_visual_mod_add_pick_key),
                 style = MaterialTheme.typography.labelMedium,
@@ -959,7 +966,7 @@ private fun AddModKeybindDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ModKeybindCatalog.COMMON_MOD_KEYS.forEach { (dik, label) ->
+                keys.forEach { (dik, label) ->
                     val sel = selectedDik == dik
                     Box(
                         modifier = Modifier
