@@ -1548,7 +1548,10 @@ public:
 
     void set_inferred_scene(TouchScene s) {
         const std::lock_guard<std::mutex> lock(m_);
+        const bool left_battle_screen = battle_screen_open_locked() && s != TouchScene::battle;
         last_inferred_scene_ = s;
+        // The cursor stayed inside the window over the battle; a menu may take it out again.
+        if (left_battle_screen && parks_cursor_locked()) park_frames_ = kParkCursorFrames;
         if (s != TouchScene::battle && s != TouchScene::orders) {
             inferred_ui_scene_ = s;
         }
@@ -2085,7 +2088,23 @@ public:
             // left corner: in a conversation the whole left side above the middle, the area past
             // the top edge included, counts as the character's face, which shows the relation box
             // and opens the notes on a click (`mbConversationWindow::frameMove`, `0x140087600`).
-            if (park_frames_ > 0) {
+            // Not over a battle: while a presentation shows the cursor there, the game turns the
+            // camera for as long as the cursor is within 1% of an edge or past it
+            // (`mbTacticalWindow::updateControls`, `0x14022cc6c` in 1.1.5.8). It stays inside.
+            if (battle_screen_open_locked() && input_mode_ == ActiveInputMode::touch) {
+                if (tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 0U) {
+                    park_frames_ = 0;
+                    const int margin_x = screen_w_ / 32;
+                    const int margin_y = screen_h_ / 32;
+                    const int cx = std::clamp(cursor_x_, margin_x, screen_w_ - 1 - margin_x);
+                    const int cy = std::clamp(cursor_y_, margin_y, screen_h_ - 1 - margin_y);
+                    if (cx != cursor_x_ || cy != cursor_y_) {
+                        cursor_x_ = cx;
+                        cursor_y_ = cy;
+                        queued_msgs.push_back({0x0200U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
+                    }
+                }
+            } else if (park_frames_ > 0) {
                 if (tap_phase_ != TapPhase::idle || count_cursor_touches_locked() != 0U || !parks_cursor_locked()) {
                     if (tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 0U) park_frames_ = 0;
                 } else if (--park_frames_ == 0) {
@@ -2563,7 +2582,13 @@ private:
             return scene_ == TouchScene::battle && detected_mod_count_ > 0U;
         }
         if (b.is_extra) {
-            return scene_ == TouchScene::battle && mods_expanded_;
+            return mods_expanded_ && (scene_ == TouchScene::battle ||
+                                      (b.id == "mod_tactical_map" && battle_screen_open_locked()));
+        }
+        // The key that opened a screen over the battle often closes it too, so the player's own
+        // battle buttons stay (Backspace opens and closes the troop overview).
+        if (b.is_user && b.scene == TouchScene::battle && battle_screen_open_locked()) {
+            return true;
         }
         if (b.scene != scene_) {
             return false;
@@ -4490,6 +4515,11 @@ private:
     int park_frames_ = 0;
     bool item_held_ = false;
     static constexpr int kParkCursorFrames = 3;
+    // A mod's or the game's own presentation is open over a running battle and shows the cursor.
+    [[nodiscard]] bool battle_screen_open_locked() const noexcept {
+        return cursor_visible_ && last_inferred_scene_ == TouchScene::battle && !force_cursor_mode_ &&
+               !manual_scene_override_;
+    }
     // Screens where the cursor only points at menu items (not battle, orders or the world map).
     [[nodiscard]] bool parks_cursor_locked() const noexcept {
         return input_mode_ == ActiveInputMode::touch && cursor_visible_ &&

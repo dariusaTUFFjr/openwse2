@@ -183,8 +183,8 @@ android {
         applicationId = "org.wse2.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.1.21"
+        versionCode = 23
+        versionName = "0.1.22"
         buildConfigField("String", "GIT_COMMIT", "\"$appGitCommit\"")
 
         ndk {

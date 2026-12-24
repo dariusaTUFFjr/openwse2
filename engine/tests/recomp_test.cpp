@@ -8404,6 +8404,44 @@ void test_r6_input_shims_and_adaptive_touch() {
             uk.apply_detected_mod_controls(wse::platform::DetectedModControls{});
             expect(find("user_key_1").dik_code == dik::kBackspace,
                    "User touch buttons: still there after mod detection");
+
+            // Backspace opens the troop overview: the game shows the cursor over the battle.
+            const auto cursor_inside = [&uk] {
+                int cx = 0;
+                int cy = 0;
+                uk.get_cursor_pos(cx, cy, false);
+                return cx > 2412 / 50 && cx < 2412 - 2412 / 50 && cy > 1080 / 50 && cy < 1080 - 1080 / 50;
+            };
+            const auto ticks = [&uk](int n) {
+                for (int i = 0; i < n; ++i) uk.tick_frame();
+            };
+            uk.set_inferred_scene(TouchScene::campaign_map);
+            uk.set_inferred_scene(TouchScene::battle);
+            uk.on_show_cursor(false);
+            uk.set_inferred_scene(TouchScene::battle);
+            uk.on_show_cursor(true);
+            ticks(2);
+            uk.set_inferred_scene(TouchScene::battle);
+            ticks(10);
+            expect(cursor_inside(), "Battle screen: opening it leaves the cursor off the edges, so the camera stays");
+            uk.on_touch_event(7, 0, 3.0F, 1077.0F);
+            ticks(4);
+            uk.on_touch_event(7, 1, 3.0F, 1077.0F);
+            ticks(12);
+            expect(cursor_inside(), "Battle screen: a tap in the corner does not leave the cursor there");
+            expect(find("user_key_1").dik_code == dik::kBackspace && find("attack").id.empty(),
+                   "Battle screen: the player's own battle buttons stay, the others hide");
+            uk.on_touch_event(8, 0, 0.5F * 2412.0F, 0.3F * 1080.0F);
+            uk.fill_dinput_keyboard_state(ks, sizeof(ks));
+            expect(ks[dik::kBackspace] == 0x80U, "Battle screen: Backspace can be pressed again to close it");
+            uk.on_touch_event(8, 1, 0.5F * 2412.0F, 0.3F * 1080.0F);
+            uk.set_inferred_scene(TouchScene::screens);
+            ticks(10);
+            expect(!cursor_inside() && find("user_key_1").id.empty(),
+                   "Battle screen: a real menu still parks the cursor outside and hides battle buttons");
+            uk.on_show_cursor(false);
+            expect(find("attack").id == "attack", "Battle screen: the battle buttons come back");
+
             uk.reset_layout_to_defaults();
             expect(uk.visible_buttons_snapshot().size() == before, "User touch buttons: reset removes them");
         }
