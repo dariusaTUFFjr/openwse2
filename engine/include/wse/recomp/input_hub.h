@@ -2090,7 +2090,7 @@ public:
             // and opens the notes on a click (`mbConversationWindow::frameMove`, `0x140087600`).
             // Not over a battle: while a presentation shows the cursor there, the game turns the
             // camera for as long as the cursor is within 1% of an edge or past it
-            // (`mbTacticalWindow::updateControls`, `0x14022cc6c` in 1.1.5.8). It stays inside.
+            // (`mbTacticalWindow::updateControls`, read in 1.1.5.8). It stays inside.
             if (battle_screen_open_locked() && input_mode_ == ActiveInputMode::touch) {
                 if (tap_phase_ == TapPhase::idle && count_cursor_touches_locked() == 0U) {
                     park_frames_ = 0;
