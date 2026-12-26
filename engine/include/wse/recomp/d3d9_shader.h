@@ -701,7 +701,8 @@ private:
         }
         case 40: {                                                                                             // if b#
             if (!need(1)) break;
-            line("if (" + reg_name(sv[0], false) + ") {");
+            // Modifier 13 is NOT (`if !b#`): a shader's "else if" (issue 22, the snow on far hills).
+            line(std::string(((sv[0].token >> 24) & 0xFU) == 13U ? "if (!" : "if (") + reg_name(sv[0], false) + ") {");
             ++indent_;
             block_kinds_.push_back(0);
             return true;

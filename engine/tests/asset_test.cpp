@@ -3138,6 +3138,21 @@ void test_d3d9_shader_translation() {
                "d3d9 shader: the components a pixel shader reads are packed, each once, and the others read 0");
     }
 
+    // `if !b1` (source modifier 13): Viking Conquest's far hills pick their winter texture inside one (issue 22).
+    {
+        const auto branch = [](std::uint32_t condition) {
+            const std::vector<std::uint32_t> code = {
+                0xFFFF0300U, 0x02000001U, 0x800F0000U, 0xA0E40000U, 0x01000028U, condition,
+                0x02000001U, 0x800F0000U, 0xA0E40001U, 0x0000002BU, 0x02000001U, 0x800F0800U, 0x80E40000U, 0x0000FFFFU};
+            sh::Shader s;
+            return sh::translate(std::span<const std::uint32_t>(code), s) ? s.glsl : std::string{};
+        };
+        const std::string plain = branch(0xE0E40801U), negated = branch(0xEDE40801U);
+        expect(plain.find("if (((wse_bool_mask & 2u) != 0u)) {") != std::string::npos &&
+                   negated.find("if (!((wse_bool_mask & 2u) != 0u)) {") != std::string::npos,
+               "d3d9 shader: `if !b#` runs its block when the bool constant is false");
+    }
+
     // copies_position (d3d9_shader_patch.h): only a vertex shader whose position is its input as it is.
     {
         const auto position = [&](std::uint32_t op, std::uint32_t dest, std::uint32_t source) {
