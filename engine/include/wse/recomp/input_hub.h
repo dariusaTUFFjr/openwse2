@@ -693,6 +693,7 @@ public:
             relative_cursor_read_ = false;
             touches_.clear();
             stick_pointer_ = -1;
+            stick_lost_ = false;
             update_stick_keys_locked(0.0F, 0.0F);
             attack_slide_active_ = false;
             zoom_active_ = false;
@@ -787,6 +788,7 @@ public:
         if (enabled) {
             touches_.clear();
             stick_pointer_ = -1;
+            stick_lost_ = false;
             update_stick_keys_locked(0.0F, 0.0F);
         }
     }
@@ -2687,6 +2689,54 @@ private:
         set_key_locked(dik::kD, dx > kDead);
     }
 
+    // The stick follows a finger at this place, also outside its circle.
+    void move_stick_locked(float x_px, float y_px) {
+        const float w = static_cast<float>(screen_w_);
+        const float h = static_cast<float>(screen_h_);
+        const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
+        const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
+        const float norm = std::max(std::min(w, h) * 0.135F * cfg_.button_scale * aspect_button_scale(uw, uh), 1.0F);
+        float vx = (x_px - stick_center_px_x(w)) / norm;
+        float vy = (y_px - stick_center_px_y(h)) / norm;
+        const float len = std::sqrt(vx * vx + vy * vy);
+        if (len > 1.0F) {
+            vx /= len;
+            vy /= len;
+        }
+        update_stick_keys_locked(vx, vy);
+    }
+
+    // A new touch so soon and so near is the thumb that just left the stick, not a new gesture.
+    static constexpr std::uint32_t kStickBackMs = 150U;
+    [[nodiscard]] bool stick_back_locked(float x_px, float y_px, float short_side) const {
+        if (!stick_lost_ || stick_pointer_ >= 0 || (scene_ != TouchScene::battle && scene_ != TouchScene::orders) ||
+            now_ms_locked() - stick_lost_ms_ > kStickBackMs) {
+            return false;
+        }
+        const float dx = x_px - stick_lost_x_;
+        const float dy = y_px - stick_lost_y_;
+        const float reach = short_side * 0.10F;
+        if (dx * dx + dy * dy > reach * reach) return false;
+        // A button there wins, unless the thumb was already over it while it held the stick.
+        const std::size_t button = button_at_locked(x_px, y_px);
+        return button == buttons_.size() || button == button_at_locked(stick_lost_x_, stick_lost_y_);
+    }
+
+    // The button a touch at this place presses; `buttons_.size()` for none.
+    [[nodiscard]] std::size_t button_at_locked(float x_px, float y_px) const {
+        std::size_t i = 0U;
+        for (; i < buttons_.size(); ++i) {
+            const TouchButtonSpec& b = buttons_[i];
+            if (!is_button_visible_locked(b) || !b.enabled) continue;
+            float bx = 0.0F, by = 0.0F, br = 0.0F;
+            button_pixel_circle_locked(b, static_cast<float>(screen_w_), static_cast<float>(screen_h_), bx, by, br);
+            const float dx = x_px - bx;
+            const float dy = y_px - by;
+            if (dx * dx + dy * dy <= (br * 1.15F) * (br * 1.15F)) break;
+        }
+        return i;
+    }
+
     void set_map_pan_key_locked(bool& flag, std::uint8_t dik_code, bool down) {
         if (flag == down) return;
         flag = down;
@@ -2737,6 +2787,16 @@ private:
         t.pointer_id = pointer_id;
         t.start_x = t.last_x = x_px;
         t.start_y = t.last_y = y_px;
+
+        // The screen can lose a pressed thumb for a moment. Pushed past the stick's circle, it would
+        // come back as a camera touch (issue 23): walking stopped and the same push looked up.
+        if (cfg_.show_touch_controls && stick_back_locked(x_px, y_px, short_side)) {
+            stick_pointer_ = pointer_id;
+            t.is_stick = true;
+            touches_.push_back(t);
+            move_stick_locked(x_px, y_px);
+            return;
+        }
 
         // 1. Hit-test visible & enabled touch buttons first (when touch overlay is shown).
         if (cfg_.show_touch_controls) {
@@ -2909,19 +2969,7 @@ private:
         const float short_side = std::min(w, h);
 
         if (t->is_stick) {
-            const float sx = stick_center_px_x(w);
-            const float sy = stick_center_px_y(h);
-            const float uw = w * (1.0F - safe_area_.left - safe_area_.right);
-            const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
-            const float norm = std::max(short_side * 0.135F * cfg_.button_scale * aspect_button_scale(uw, uh), 1.0F);
-            float vx = (x_px - sx) / norm;
-            float vy = (y_px - sy) / norm;
-            const float len = std::sqrt(vx * vx + vy * vy);
-            if (len > 1.0F) {
-                vx /= len;
-                vy /= len;
-            }
-            update_stick_keys_locked(vx, vy);
+            move_stick_locked(x_px, y_px);
             return;
         }
 
@@ -3076,6 +3124,10 @@ private:
 
             if (t.is_stick) {
                 stick_pointer_ = -1;
+                stick_lost_ = !canceled;
+                stick_lost_ms_ = now_ms_locked();
+                stick_lost_x_ = t.last_x;
+                stick_lost_y_ = t.last_y;
                 update_stick_keys_locked(0.0F, 0.0F);
                 return;
             }
@@ -4497,6 +4549,10 @@ private:
     std::size_t user_start_index_ = 0U;  // the player's own buttons, after all others
     std::vector<ActiveTouch> touches_;
     int stick_pointer_ = -1;
+    bool stick_lost_ = false;  // where and when the last finger left the stick (`stick_back_locked`)
+    std::uint32_t stick_lost_ms_ = 0U;
+    float stick_lost_x_ = 0.0F;
+    float stick_lost_y_ = 0.0F;
     float stick_dx_ = 0.0F;
     float stick_dy_ = 0.0F;
     bool attack_slide_active_ = false;

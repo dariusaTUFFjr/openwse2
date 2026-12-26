@@ -8442,6 +8442,80 @@ void test_r6_input_shims_and_adaptive_touch() {
             uk.on_show_cursor(false);
             expect(find("attack").id == "attack", "Battle screen: the battle buttons come back");
 
+            // Issue 23: the screen loses a thumb pushed past the stick for a moment.
+            {
+                RecompInputHub st;
+                st.set_screen_size(2338, 1080);
+                st.set_surface_size(2338, 1080);
+                st.on_show_cursor(false);
+                st.set_inferred_scene(TouchScene::battle);
+                st.tick_frame();
+                const float sx = 316.0F;
+                const float sy = 778.0F;
+                const auto walking = [&st](int& look) {
+                    std::uint8_t k[256]{};
+                    std::int32_t m[5]{};
+                    st.tick_frame();
+                    st.fill_dinput_keyboard_state(k, sizeof(k));
+                    st.fill_dinput_mouse_state(m, sizeof(m));
+                    look = m[1];
+                    return k[dik::kW] != 0U;
+                };
+                int look = 0;
+                st.on_touch_event(1, 0, sx, sy);
+                st.on_touch_event(1, 2, sx, sy - 220.0F);
+                expect(walking(look) && look == 0, "Stick: pushed past its circle it still walks");
+                st.on_touch_event(1, 1, sx, sy - 220.0F);
+                expect(!walking(look), "Stick: letting go stops at once");
+                st.on_touch_event(1, 0, sx + 5.0F, sy - 225.0F);
+                st.on_touch_event(1, 2, sx + 5.0F, sy - 290.0F);
+                expect(walking(look) && look == 0, "Stick: a thumb the screen lost for a moment keeps walking, the camera stays");
+                st.on_touch_event(2, 0, 1700.0F, 500.0F);
+                st.on_touch_event(2, 2, 1700.0F, 440.0F);
+                expect(walking(look) && look < 0, "Stick: the other thumb still turns the camera");
+                st.on_touch_event(2, 1, 1700.0F, 440.0F);
+                st.on_touch_event(1, 1, sx, sy - 290.0F);
+                st.on_touch_event(3, 0, sx + 300.0F, sy - 290.0F);
+                st.on_touch_event(3, 2, sx + 300.0F, sy - 350.0F);
+                expect(!walking(look) && look < 0, "Stick: a new touch further away is still a camera touch");
+                st.on_touch_event(3, 1, sx + 300.0F, sy - 350.0F);
+                st.on_touch_event(1, 0, sx, sy);
+                st.on_touch_event(1, 2, sx, sy - 220.0F);
+                st.on_touch_event(1, 1, sx, sy - 220.0F);
+                (void)walking(look);
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                st.on_touch_event(1, 0, sx, sy - 220.0F);
+                st.on_touch_event(1, 2, sx, sy - 280.0F);
+                expect(!walking(look) && look < 0, "Stick: a touch there later on is a camera touch again");
+                st.on_touch_event(1, 1, sx, sy - 280.0F);
+
+                // A button just above the place still takes a quick tap; a thumb that was over it stays the stick.
+                expect(st.import_layout_json(R"({"version":2,"buttons":{"user_key_1":[0.135165,0.46,0.06,1]},)"
+                                             R"("meta":{"user_key_1":{"label":"Troops","icon":"star","dik":14,"scene":"battle"}}})"),
+                       "Stick: layout with a button nearby");
+                const float by = 0.46F * 1080.0F;
+                const auto held = [&st](std::uint8_t key) {
+                    std::uint8_t k[256]{};
+                    st.fill_dinput_keyboard_state(k, sizeof(k));
+                    return k[key] != 0U;
+                };
+                st.on_touch_event(1, 0, sx, sy);
+                st.on_touch_event(1, 2, sx, by + 90.0F);
+                st.on_touch_event(1, 1, sx, by + 90.0F);
+                st.on_touch_event(2, 0, sx, by);
+                expect(held(dik::kBackspace) && !held(dik::kW), "Stick: a quick tap on a button nearby presses the button");
+                st.on_touch_event(2, 1, sx, by);
+                st.on_touch_event(1, 0, sx, sy);
+                st.on_touch_event(1, 2, sx, by + 10.0F);
+                st.on_touch_event(1, 1, sx, by + 10.0F);
+                st.on_touch_event(1, 0, sx, by);
+                expect(held(dik::kW) && !held(dik::kBackspace), "Stick: a lost thumb that was over a button keeps walking");
+                st.on_touch_event(1, 1, sx, by);
+                st.release_all();
+                st.on_touch_event(1, 0, sx, by + 90.0F);
+                expect(!held(dik::kW), "Stick: nothing to come back to after a release of everything");
+            }
+
             uk.reset_layout_to_defaults();
             expect(uk.visible_buttons_snapshot().size() == before, "User touch buttons: reset removes them");
         }
