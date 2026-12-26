@@ -416,6 +416,75 @@ void test_broadphase(Game& g) {
     std::printf("      broadphase tree updates: %d instead of %d\n", done(1), done(0));
 }
 
+// The search of the overlapping pairs: two equal worlds, one through the game's functions and one through
+// ours. What the game does to a found pair is its own code in both, with an algorithm and a dispatcher that
+// write down who freed what.
+std::vector<u64> freed;
+void algorithm_gone(CpuState* s) {
+    freed.push_back(ld<u64>(s->gpr[1] + 8));
+    win64_return(*s, 0);
+}
+void algorithm_freed(CpuState* s) {
+    freed.push_back(~ld<u64>(s->gpr[2] + 8));
+    win64_return(*s, 0);
+}
+void test_pairs(Game& g) {
+    arena_used = 0;
+    const u64 clean = g.find(opt::kVirtualHooks[0].name), remove = g.find(opt::kVirtualHooks[1].name);
+    const u64 make_cache = g.find("??0btHashedOverlappingPairCache@@QEAA@XZ");
+    const u64 add = g.find("?addOverlappingPair@btHashedOverlappingPairCache@@UEAAPEAUbtBroadphasePair@@PEAUbtBroadphaseProxy@@0@Z");
+    expect(make_cache != 0 && add != 0 && g.rt->find(clean) == opt::kVirtualHooks[0].fn && g.rt->find(remove) == opt::kVirtualHooks[1].fn, "pairs: installed");
+    expect(!opt::is_hook(opt::kVirtualHooks[0].name) && !opt::is_hook(opt::kVirtualHooks[1].name), "pairs: prepared games stay as they are");
+    if (make_cache == 0 || add == 0) return;
+    const u64 algorithm_vt = make(64), dispatcher_vt = make(0x100), dispatcher = make(16);
+    st(algorithm_vt, g.island(&algorithm_gone));
+    st(dispatcher_vt + 0x70, g.island(&algorithm_freed));
+    st(dispatcher, dispatcher_vt);
+    constexpr int kBodies = 300;
+    std::vector<u64> body;
+    for (int i = 0; i < kBodies; ++i) {
+        body.push_back(make(0x60));
+        st(body.back() + 8, 1), st(body.back() + 0xC, 1), st(body.back() + 0x10, i + 1);  // group, mask, id
+    }
+    u64 cache[2];
+    for (u64& c : cache) c = make(0x100), (void)native(make_cache, {c});
+    bool same = true;
+    int found = 0, most = 0;
+    u64 serial = 0;
+    for (int round = 0; round < 3000 && same; ++round) {
+        for (int k = pick(0, 12); k > 0; --k) {
+            const int a = pick(0, kBodies - 1), b = pick(0, kBodies - 1);
+            if (a == b) continue;
+            const bool with_algorithm = chance(60);
+            ++serial;
+            for (const u64 c : cache) {
+                const u64 pair = native(add, {c, body[static_cast<std::size_t>(a)], body[static_cast<std::size_t>(b)]});
+                if (!with_algorithm || pair == 0 || ld<u64>(pair + 0x10) != 0) continue;
+                const u64 algorithm = make(16);
+                st(algorithm, algorithm_vt), st(algorithm + 8, serial);
+                st(pair + 0x10, algorithm);
+            }
+        }
+        const u64 who = body[static_cast<std::size_t>(pick(0, kBodies - 1))], va = chance(75) ? clean : remove, to = chance(95) ? dispatcher : 0;
+        std::vector<u64> log[2];
+        freed.clear(), (void)native(va, {cache[0], who, to}), log[0] = freed;
+        freed.clear(), (void)ours(va, {cache[1], who, to}), log[1] = freed;
+        found += log[0].empty() ? 0 : 1;
+        const auto n = ld<std::int32_t>(cache[0] + 0xC);
+        most = std::max(most, n);
+        same = log[0] == log[1] && n == ld<std::int32_t>(cache[1] + 0xC);
+        for (int i = 0; same && i < n; ++i) {
+            const u64 at = 0x20U * static_cast<unsigned>(i), p = ld<u64>(cache[0] + 0x18) + at, q = ld<u64>(cache[1] + 0x18) + at;
+            const u64 x = ld<u64>(p + 0x10), y = ld<u64>(q + 0x10);
+            same = ld<u64>(p) == ld<u64>(q) && ld<u64>(p + 8) == ld<u64>(q + 8) && (x == 0) == (y == 0) && (x == 0 || ld<u64>(x + 8) == ld<u64>(y + 8));
+            // and the hash still finds it
+            same = same && native(g.find("?findPair@btHashedOverlappingPairCache@@UEAAPEAUbtBroadphasePair@@PEAUbtBroadphaseProxy@@0@Z"), {cache[1], ld<u64>(q), ld<u64>(q + 8)}) == q;
+        }
+    }
+    expect(same, "pairs: the original's pairs, in its order, freed in its order");
+    expect(found > 300 && most > 500, "pairs: enough of them (" + std::to_string(found) + " searches, " + std::to_string(most) + " pairs)");
+}
+
 // ---- drawing
 
 __attribute__((ms_abi)) bool entry_less(const opt::SortEntry* a, const opt::SortEntry* b) { return a->key != b->key ? a->key < b->key : a->mesh < b->mesh; }
@@ -1092,6 +1161,15 @@ void test_build(const std::string& exe) {
         expect(find(h.name) != 0, "in the PDB: " + std::string(h.name));
         row_va.push_back(find(h.name));
     }
+    for (const opt::Hook& h : opt::kVirtualHooks) {
+        expect(find(h.name) != 0, "in the PDB: " + std::string(h.name));
+        row_va.push_back(find(h.name));
+    }
+    for (const char* n : {"?cleanOverlappingPair@btHashedOverlappingPairCache@@UEAAXAEAUbtBroadphasePair@@PEAVbtDispatcher@@@Z",
+                          "?removeOverlappingPair@btHashedOverlappingPairCache@@UEAAPEAXPEAUbtBroadphaseProxy@@0PEAVbtDispatcher@@@Z"}) {
+        expect(find(n) != 0, "in the PDB: " + std::string(n));
+        row_va.push_back(find(n));
+    }
     const u64 particle = find("?frameMove@rglParticleSystem@@QEAAXMAEBVrglTransform@@AEBVrglVector4@@@Z");
     const u64 particle_original = g.without_patch(particle, 11);
     const u64 vtable[] = {g.island(&body_type), g.island(&body_min), g.island(&body_max)};
@@ -1152,7 +1230,7 @@ void test_build(const std::string& exe) {
         {"_write", &write_stub}};
     for (const auto& [name, fn] : stubs) g.replace(name, fn);
     const std::pair<const char*, std::function<void()>> parts[] = {
-        {"capsules", [&] { test_capsules(g); }}, {"broadphase", [&] { test_broadphase(g); }}, {"drawing", [&] { test_drawing(g); }},
+        {"capsules", [&] { test_capsules(g); }}, {"broadphase", [&] { test_broadphase(g); }}, {"pairs", [&] { test_pairs(g); }}, {"drawing", [&] { test_drawing(g); }},
         {"characters", [&] { test_characters(g); }}, {"scene", [&] { test_scene(g); }},
         {"start", [&] { test_start_step(g); }}, {"files", [&] { test_files(g); }}};
     const char* only = std::getenv("WSE_OPT_ONLY");

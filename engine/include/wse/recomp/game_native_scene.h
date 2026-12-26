@@ -436,6 +436,12 @@ inline constexpr Hook kHooks[] = {
     {"?doStep@mbStartingWindow@@QEAA_NXZ", &start_step_fn, &Originals::start_step},
     {"fread", &file_fn<false>, &Originals::read_file},
     {"fwrite", &file_fn<true>, &Originals::write_file}};
+// Only ever called through a vtable, which already looks them up here: the translator needs no separate
+// copy of their callers, so these stay out of `is_hook` and leave prepared games as they are. A build
+// without the names keeps the game's own.
+inline constexpr Hook kVirtualHooks[] = {
+    {"?cleanProxyFromPairs@btHashedOverlappingPairCache@@UEAAXPEAUbtBroadphaseProxy@@PEAVbtDispatcher@@@Z", &clean_pairs_fn, &Originals::clean_pairs},
+    {"?removeOverlappingPairsContainingProxy@btHashedOverlappingPairCache@@UEAAXPEAUbtBroadphaseProxy@@PEAVbtDispatcher@@@Z", &remove_pairs_fn, &Originals::remove_pairs}};
 inline bool is_hook(std::string_view name) noexcept {
     return std::any_of(std::begin(kHooks), std::end(kHooks), [name](const Hook& h) { return h.name == name; });
 }
@@ -484,7 +490,8 @@ inline constexpr Symbol kSymbols[] = {
     {"?initializeParticle@rglParticleSystem@@QEAAXAEAVrglParticle@@@Z", &Addr::particle_init},
     {"?resize@?$vector@VrglParticle@@V?$allocator@VrglParticle@@@std@@@std@@QEAAX_K@Z", &Addr::particle_resize}};
 
-// Installs all of it or, when a name is missing, nothing. `find(name)`: its address in the exe, or 0.
+// Installs all of `kHooks` or, when a name is missing, nothing; `kVirtualHooks` one by one, not counted in
+// the result. `find(name)`: its address in the exe, or 0.
 // Call after `set_current(build)` and before guest threads run. Returns how many functions.
 template <class Find>
 inline std::size_t install(Runtime& rt, const Find& find) {
@@ -498,6 +505,12 @@ inline std::size_t install(Runtime& rt, const Find& find) {
         if (orig.*h.original == nullptr) return 0;
     }
     for (const Hook& h : kHooks) (void)rt.override_function(find(h.name), h.fn);
+    at.vt_pair_cache = find("??_7btHashedOverlappingPairCache@@6B@");
+    for (const Hook& h : kVirtualHooks) {
+        const std::uint64_t va = find(h.name);
+        orig.*h.original = va != 0 ? rt.find(va) : nullptr;
+        if (at.vt_pair_cache != 0 && orig.*h.original != nullptr) (void)rt.override_function(va, h.fn);
+    }
     return std::size(kHooks);
 }
 

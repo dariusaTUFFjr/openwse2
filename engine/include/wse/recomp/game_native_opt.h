@@ -4,7 +4,8 @@
 // add-on for 1.1.5.8; the code here is written for this engine, 1.1.5.6 and 1.1.5.8:
 //   physics    a moved body's box is not re-inserted into the ray cast tree while it stays inside a
 //              slightly larger one; a body that did not move skips the sweep; the capsule against
-//              sphere test runs natively until there is a contact.
+//              sphere test runs natively until there is a contact; the search of the overlapping pairs
+//              for one body's.
 //   drawing    the mesh sort, the copy of a mesh into the render list and its world matrix; bones
 //              that draw nothing in this pass; two of the three camera set-ups of a character shadow.
 //   characters team relations, the target search and its filter, the per-team counts, footsteps.
@@ -43,7 +44,7 @@ using misc_detail::st;
 // Addresses, from the PDB.
 struct Addr {
     std::uint64_t mission, timers, lod_levels, task_pool, renderer;
-    std::uint64_t vt_null_pair_cache, vt_dbvt_broadphase;
+    std::uint64_t vt_null_pair_cache, vt_dbvt_broadphase, vt_pair_cache;
     std::uint64_t dbvt_update, compute_planes, shadow_transform, entity_render, skeleton_render, map_contains, map_at, can_see;
     std::uint64_t cfg_moveable, cfg_edit, cfg_threaded, cfg_particles, cfg_forced_particles, cfg_particle_interval, cfg_particle_degrade;
     std::uint64_t scene_props;
@@ -101,6 +102,7 @@ struct Originals {
     GuestFn scene_move, particle_move, skeleton_async;
     GuestFn start_step;
     GuestFn read_file, write_file;
+    GuestFn clean_pairs, remove_pairs;
 };
 inline Originals orig{};
 
@@ -176,6 +178,50 @@ inline void dbvt_set_aabb_fn(CpuState* s) {
     }
     std::memcpy(reinterpret_cast<void*>(proxy + 0x20), a, 16);
     std::memcpy(reinterpret_cast<void*>(proxy + 0x30), b, 16);
+    win64_return(*s, 0);
+}
+
+// btHashedOverlappingPairCache::cleanProxyFromPairs and removeOverlappingPairsContainingProxy (rcx this,
+// rdx proxy, r8 dispatcher): both look at every overlapping pair of the world (+0xC count, +0x18 list of
+// two proxies, algorithm, internal), with a virtual call each, for the few of one body. The game does the
+// first for every dead soldier in every tick while its ragdoll lies there (mbAgent::updateExitStatus), and
+// both for each bone of a ragdoll that goes. The pairs grow with the ragdolls, so the time grows with their
+// square: it is part of the 62 ms "animms" a tick took with 95 ragdolls on a fast phone (issue 21).
+// The search is here; what happens to a pair that is found stays the game's function.
+inline constexpr std::uint64_t kPairSize = 0x20;
+inline std::int32_t next_pair_of(std::uint64_t cache, std::uint64_t proxy, std::int32_t i) noexcept {
+    const auto n = ld<std::int32_t>(cache + 0xC);
+    const std::uint64_t list = ld<std::uint64_t>(cache + 0x18);
+    for (; i < n; ++i) {
+        const std::uint64_t pair = list + kPairSize * static_cast<std::uint32_t>(i);
+        if (ld<std::uint64_t>(pair) == proxy || ld<std::uint64_t>(pair + 8) == proxy) return i;
+    }
+    return -1;
+}
+inline void clean_pairs_fn(CpuState* s) {
+    const std::uint64_t cache = s->gpr[1], proxy = s->gpr[2], dispatcher = s->gpr[8];
+    if (ld<std::uint64_t>(cache) != at.vt_pair_cache) {
+        orig.clean_pairs(s);
+        return;
+    }
+    for (std::int32_t i = 0; (i = next_pair_of(cache, proxy, i)) >= 0; ++i) {
+        const std::uint64_t pair = ld<std::uint64_t>(cache + 0x18) + kPairSize * static_cast<std::uint32_t>(i);
+        if (ld<std::uint64_t>(pair + 0x10) == 0) continue;  // no algorithm: cleanOverlappingPair does nothing
+        if (!call(*s, ld<std::uint64_t>(at.vt_pair_cache + 0x38), {cache, pair, dispatcher})) return;
+    }
+    win64_return(*s, 0);
+}
+inline void remove_pairs_fn(CpuState* s) {
+    const std::uint64_t cache = s->gpr[1], proxy = s->gpr[2], dispatcher = s->gpr[8];
+    if (ld<std::uint64_t>(cache) != at.vt_pair_cache) {
+        orig.remove_pairs(s);
+        return;
+    }
+    // A removed pair's place is taken by the last one, which is looked at next.
+    for (std::int32_t i = 0; (i = next_pair_of(cache, proxy, i)) >= 0;) {
+        const std::uint64_t pair = ld<std::uint64_t>(cache + 0x18) + kPairSize * static_cast<std::uint32_t>(i);
+        if (!call(*s, ld<std::uint64_t>(at.vt_pair_cache + 0x10), {cache, ld<std::uint64_t>(pair), ld<std::uint64_t>(pair + 8), dispatcher})) return;
+    }
     win64_return(*s, 0);
 }
 
