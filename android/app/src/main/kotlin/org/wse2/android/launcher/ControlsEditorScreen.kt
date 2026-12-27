@@ -286,7 +286,8 @@ object ControlsEditorCodec {
             val meta = JSONObject(rawJson).optJSONObject("meta") ?: return out
             for (k in DEFAULT_WHEEL_LABELS.keys) {
                 val lbl = meta.optJSONObject(k)?.optString("label", "")?.trim().orEmpty()
-                if (lbl.isNotEmpty()) out[k] = lbl.take(18)
+                // The engine's own English name is no choice of the player's: it shows translated.
+                if (lbl.isNotEmpty() && lbl != DEFAULT_WHEEL_LABELS[k]) out[k] = lbl.take(18)
             }
             out
         } catch (_: Throwable) {
@@ -713,7 +714,8 @@ fun ControlsEditorScreen(
         ModuleProfileStore.saveTouchLayoutJson(
             filesDir,
             moduleName,
-            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = initialLayoutJson, wheelLabels = wheelLabels)
+            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = initialLayoutJson,
+                wheelLabels = TouchNames.withoutBuiltInWedges(context, wheelLabels))
         )
     }
 
@@ -907,7 +909,7 @@ fun ControlsEditorScreen(
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
                                     Text(
-                                        text = btn.label.ifBlank { btn.defaultLabel },
+                                        text = TouchNames.shown(btn),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isSel) colors.primary else colors.onSurfaceVariant
                                     )
@@ -1641,7 +1643,7 @@ private fun ControlsPreviewCanvas(
                     if (extBmp != null) {
                         Image(
                             bitmap = extBmp,
-                            contentDescription = btn.label,
+                            contentDescription = TouchNames.shown(btn),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1672,7 +1674,7 @@ private fun ControlsPreviewCanvas(
                 val labelX = (cxPx - btnLabelWPx * 0.5f)
                     .coerceIn(canvasPadPx, (widthPx - btnLabelWPx - canvasPadPx).coerceAtLeast(canvasPadPx))
                 Text(
-                    text = btn.label,
+                    text = TouchNames.shown(btn),
                     color = bIconTint.copy(alpha = if (!btn.visible) 0.35f else 0.94f),
                     fontSize = 8.5.sp,
                     lineHeight = 10.5.sp,
@@ -1712,18 +1714,25 @@ private fun ButtonInspectorCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = stringResource(R.string.controls_inspector_title, button.label),
+                    text = stringResource(R.string.controls_inspector_title, TouchNames.shown(button)),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.primary
                 )
                 WseTextButton(text = stringResource(R.string.common_done), onClick = onClose)
             }
 
+            // The typed text is kept while the button still has it, so a name that passes through a
+            // built-in English one while the player types is not replaced under their fingers.
+            val builtInName = TouchNames.builtIn(button)
+            val shownName = TouchNames.shown(button)
+            var typed by remember(button.id) { mutableStateOf<Pair<String, String>?>(null) } // text, label it became
             OutlinedTextField(
-                value = button.label,
+                value = typed?.takeIf { it.second == button.label }?.first ?: shownName,
                 onValueChange = { txt ->
                     val clean = txt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').take(18)
-                    onUpdate(button.copy(label = clean))
+                    val label = if (clean == builtInName) button.defaultLabel else clean
+                    typed = clean to label
+                    onUpdate(button.copy(label = label))
                 },
                 label = { Text(stringResource(R.string.controls_inspector_button_name)) },
                 singleLine = true,

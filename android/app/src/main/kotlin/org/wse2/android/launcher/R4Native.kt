@@ -207,6 +207,14 @@ object R4Native {
         targetFps: Float
     )
 
+    /** The game's own frame-rate limit (its `iMaxFrameRate`), changed at the next frame. */
+    @JvmStatic
+    external fun nativeSetFrameRateLimit(fps: Int)
+
+    /** The game's frame-rate limit now; 0 = none, -1 = not known. */
+    @JvmStatic
+    external fun nativeGetFrameRateLimit(): Int
+
     @JvmStatic
     external fun nativeSetLayoutEditMode(enabled: Boolean)
 
@@ -221,6 +229,10 @@ object R4Native {
 
     @JvmStatic
     external fun nativeImportTouchLayoutJson(json: String): Boolean
+
+    /** The built-in button names in the app's language ([TouchNames.nativeSpec]). */
+    @JvmStatic
+    external fun nativeSetBuiltInButtonNames(spec: String)
 
     @JvmStatic
     external fun nativeAppendReportLine(line: String)

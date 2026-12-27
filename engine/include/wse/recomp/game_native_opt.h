@@ -12,6 +12,7 @@
 //   triggers   which of the special (negative) check intervals a trigger list has is remembered.
 //   scene      `game_native_scene.h`: the per-object update on the game's own worker threads.
 //   saving     the C runtime's fread and fwrite, which a save calls millions of times.
+// Also here: the game's own frame-rate limit, changed while it runs (`apply_frame_limit`).
 // Function and data addresses come from the PDB by name; a build whose names are not all there gets
 // none of this. Every result is what the game's own code computes; the one deliberate difference is
 // the larger boxes in the ray cast tree, which only decide what gets the exact test afterwards.
@@ -49,6 +50,7 @@ struct Addr {
     std::uint64_t cfg_moveable, cfg_edit, cfg_threaded, cfg_particles, cfg_forced_particles, cfg_particle_interval, cfg_particle_degrade;
     std::uint64_t scene_props;
     std::uint64_t compute_body_bounds, push_back, move_with_parent, update_collision_bounds, metamesh_move, mesh_move;
+    std::uint64_t cfg_max_frame_rate, d3d_app;  // 0: not known, the limit stays as it is
     std::uint64_t update_position, grid_remove, grid_add, skeleton_async, add_task, end_batch, particle_move, particle_init, particle_resize;
 };
 inline Addr at{};
@@ -105,6 +107,54 @@ struct Originals {
     GuestFn clean_pairs, remove_pairs;
 };
 inline Originals orig{};
+
+// ---- the frame-rate limit
+
+// WSE2 waits at the end of a frame until `CD3DApplication`'s shortest frame time has passed. Its options
+// screen changes the limit by storing `rglConfig::General::iMaxFrameRate` and calling
+// `SetMinFrameTime(1 / limit)`; `apply_frame_limit` does the same, so the limit can go down and up while
+// the game runs, and the game saves the new one with its other options. The game also sets the time
+// itself: 0 while its loading window is open, then back to the value from before, and with forced
+// vsync the display's rate. So the player's choice is kept until the options screen stores another.
+inline std::atomic<int> frame_limit_wanted{0};  // 0: nothing to change
+inline int frame_limit_chosen = 0;              // the player's choice, 0 = none; only `apply_frame_limit` uses it
+inline std::atomic<int> frame_limit_now{-1};    // the game's limit at the last frame; 0 = none, -1 = not known
+inline constexpr int kMinFrameLimit = 30, kMaxFrameLimit = 240;
+
+inline void request_frame_limit(int fps) noexcept {
+    frame_limit_wanted.store(std::clamp(fps, kMinFrameLimit, kMaxFrameLimit), std::memory_order_relaxed);
+}
+// What the menu shows: a change that waits for the next frame counts already.
+inline int frame_limit() noexcept {
+    const int wanted = frame_limit_wanted.load(std::memory_order_relaxed);
+    return wanted != 0 ? wanted : frame_limit_now.load(std::memory_order_relaxed);
+}
+// CD3DApplication::SetMinFrameTime(seconds) without its forced-vsync case: the player asked for this limit.
+inline void set_min_frame_time(std::uint64_t app, double seconds) noexcept {
+    st(app + 0x2E0, seconds);
+    st(app + 0x2E8, static_cast<double>(static_cast<float>(seconds - seconds / 5.0)));
+}
+// Once a frame, on the thread that presents. Aligned stores: a reader on another thread sees the old or the new value.
+inline void apply_frame_limit() noexcept {
+    if (at.cfg_max_frame_rate == 0 || at.d3d_app == 0) return;
+    if (const int fps = frame_limit_wanted.load(std::memory_order_relaxed); fps != 0) {
+        st(at.cfg_max_frame_rate, static_cast<std::int32_t>(fps));
+        set_min_frame_time(at.d3d_app, 1.0 / fps);
+        frame_limit_chosen = fps;
+        int seen = fps;  // a newer request stays for the next frame
+        (void)frame_limit_wanted.compare_exchange_strong(seen, 0, std::memory_order_relaxed);
+    }
+    const std::int32_t stored = ld<std::int32_t>(at.cfg_max_frame_rate);
+    if (stored != frame_limit_chosen) frame_limit_chosen = 0;
+    double shortest = ld<double>(at.d3d_app + 0x2E0);
+    if (frame_limit_chosen != 0 && shortest > 0.0 && shortest != 1.0 / frame_limit_chosen) {
+        shortest = 1.0 / frame_limit_chosen;
+        set_min_frame_time(at.d3d_app, shortest);
+    }
+    // The limit in force, which forced vsync can make another than the stored one.
+    const double fps = shortest > 0.0 ? 1.0 / shortest : 0.0;
+    frame_limit_now.store(fps >= 1.0 && fps < 10000.0 ? static_cast<int>(fps + 0.5) : stored, std::memory_order_relaxed);
+}
 
 // ---- physics
 

@@ -7695,6 +7695,27 @@ void test_r6_fmod_audio_and_haptics() {
         expect(lock_free_during_recover.load(), "R6 FMOD: the reopen runs without the mixer lock");
         fmod.set_device_recover(nullptr);
     }
+    // The time a reopen takes is no late mixer: the queue (the delay of every sound) stays as it was.
+    {
+        FmodSteam own(rt);
+        wse::platform::CaptureAudioDevice out;
+        std::atomic<bool> reopened{false};
+        const wse::platform::AudioDeviceSpec spec{48000U, 2U};
+        (void)out.open(spec);
+        own.set_device_recover([&]() -> bool {
+            std::this_thread::sleep_for(std::chrono::milliseconds(160));
+            reopened.store(true);
+            return out.open(spec);
+        });
+        own.set_audio_device(&out, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        out.close();
+        for (int i = 0; i < 200 && !reopened.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        own.set_audio_device(nullptr, false);
+        expect(reopened.load() && out.queued_frames() >= 4096U && out.queued_frames() < 8192U,
+               "R6 FMOD: a slow reopen does not lengthen the sound queue");
+    }
 
     expect(call("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {ch_3d}) == 0U, "R6 FMOD: stop channel");
     expect(call("?update@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {sys}) == 0U, "R6 FMOD: System::update");
@@ -7920,14 +7941,17 @@ void test_r6_fmod_audio_and_haptics() {
         const std::uint64_t later = start(&rain_var);
         expect(playing_now() == 3, "rain FMOD: a copy started long before plays on");
         (void)rcall("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {later});
-        // The report's sound mix line: two copies in step add up past full scale.
+        // The report's sound mix line: three copies in step, each at 71% per side (mono, centred), add
+        // up past full scale. The stopped copy never played a block, so it leaves no fade-out.
+        std::int32_t third_var = -1;
+        (void)start(&third_var);
         (void)FmodSteam::take_mix_stats();
         (void)rfmod.pump_once(1024U, 512U);
         const FmodSteam::MixStats mix = FmodSteam::take_mix_stats();
-        expect(mix.frames == 1024U && mix.peak > 1.2F && mix.peak < 1.4F && mix.over > 0U && mix.squashed > mix.over &&
-                   mix.bad == 0U && mix.max_playing == 2U && mix.max_audible == 2U && mix.refused == 0U,
+        expect(mix.frames == 1024U && mix.peak > 1.2F && mix.peak < 1.5F && mix.over > 0U && mix.squashed > mix.over &&
+                   mix.bad == 0U && mix.max_playing == 3U && mix.max_audible == 3U && mix.refused == 0U,
                "FMOD mix stats: an overloaded mix is measured before the soft clipper");
-        expect(mix.loudest == "rain_1.wav x2 vol=2.00 speed=100%", "FMOD mix stats: the loudest moment names its sounds");
+        expect(mix.loudest == "rain_1.wav x3 vol=2.12 speed=100%", "FMOD mix stats: the loudest moment names its sounds");
         expect(FmodSteam::take_mix_stats().frames == 0U, "FMOD mix stats: taking them starts a new count");
     }
 
@@ -8029,6 +8053,18 @@ void test_r6_fmod_audio_and_haptics() {
         expect(lfmod.pump_once(1024U, 512U) == 1024U, "lazy FMOD: pump memory sound");
         const std::vector<float> ref_mix = ldev.captured_samples();
         expect(lcall("?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", {ch_mem}) == 0U, "lazy FMOD: stop memory");
+        ldev.clear();
+        // A sound cut short fades out over the next 256 frames, then there is silence.
+        expect(lfmod.pump_once(1024U, 512U) == 1024U, "lazy FMOD: pump after stop");
+        const std::vector<float> fade = ldev.captured_samples();
+        const auto loudest_in = [&fade](std::size_t from, std::size_t to) {
+            float top = 0.0F;
+            for (std::size_t i = from * 2U; i < std::min(to * 2U, fade.size()); ++i) top = std::max(top, std::fabs(fade[i]));
+            return top;
+        };
+        expect(fade.size() == 2048U && loudest_in(0U, 128U) > 0.05F && loudest_in(248U, 256U) < 0.03F &&
+                   loudest_in(256U, 1024U) == 0.0F,
+               "FMOD stop: the sound fades out instead of being cut");
         ldev.clear();
 
         expect(lcall("?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z",
@@ -8354,6 +8390,16 @@ void test_r6_input_shims_and_adaptive_touch() {
             one.buttons.push_back(whistle);
             dhub.apply_detected_mod_controls(one);
             expect(has_mod_menu(), "R6 Minimal Battle HUD: one detected mod button shows the Mods toggle");
+            // The controls editor closed without a saved layout, or its Reset.
+            const std::string with_mod = dhub.export_layout_json();
+            dhub.reset_layout_to_defaults();
+            expect(has_mod_menu() && dhub.export_layout_json() == with_mod && with_mod.find("\"mod_whistle\"") != std::string::npos,
+                   "Mod buttons: a reset layout keeps the mod's own buttons");
+            expect(dhub.import_layout_json(R"({"buttons":{"mod_whistle":[0.5,0.5,0.1,1]}})") && dhub.export_layout_json() != with_mod,
+                   "Mod buttons: a layout moves one");
+            dhub.reset_layout_to_defaults();
+            dhub.apply_detected_mod_controls(one);
+            expect(dhub.export_layout_json() == with_mod, "Mod buttons: a reset forgets the old layout");
         }
 
         // Buttons the player adds in the controls editor, with a key of their choice (issue 19).
@@ -9691,7 +9737,7 @@ void test_r8_wave_features() {
         pe.size_of_image = static_cast<std::uint32_t>(img.size());
         Runtime rt;
         std::vector<PeImport> imps;
-        const char* fnames[] = {"CreateFileA", "WriteFile", "CloseHandle", "CreateDirectoryA"};
+        const char* fnames[] = {"CreateFileA", "WriteFile", "CloseHandle", "CreateDirectoryA", "FlushFileBuffers"};
         for (std::size_t i = 0; i < std::size(fnames); ++i) {
             imps.push_back({thr_test::slot(fnames[i]), "KERNEL32.dll", fnames[i], 0});
         }
@@ -9738,6 +9784,48 @@ void test_r8_wave_features() {
         expect(cur == "WRDR_VERSION_4" && b1 == "WRDR_VERSION_3" && b2 == "WRDR_VERSION_2" &&
                    b3 == "WRDR_VERSION_1" && saved_events.size() == 4,
                "R8 Saves: atomic write rotates .bak1/.bak2/.bak3 with exact non-empty payloads and fires callback");
+
+        // A save that cannot be written (a folder is in the way of its temporary file).
+        static int failures = 0;
+        failures = 0;
+        sh::Files::on_save_failed.store([] { ++failures; });
+        const char* slot = "Documents/Mount&Blade Warband WSE2/Native/Savegames/sg00.sav";
+        const std::string tmp = std::string(slot) + ".wse_tmp";
+        const auto save = [&](const char* body, bool flush, bool unblock) {
+            const std::uint64_t h = call(s, "CreateFileA", {va(sav_path), sh::kGenericWrite, 0, 0, sh::kCreateAlways, 0, 0});
+            alignas(8) std::uint32_t written = 0;
+            (void)call(s, "WriteFile", {h, va(body), std::strlen(body), va(&written), 0});
+            const std::uint64_t flushed = flush ? call(s, "FlushFileBuffers", {h}) : 1;
+            if (unblock) (void)user_vfs.remove_dir(tmp);
+            (void)call(s, "CloseHandle", {h});
+            return flushed;
+        };
+        expect(user_vfs.make_dir(tmp), "R8 Saves: block the temporary file");
+        (void)save("LOST", false, false);
+        expect(failures == 1 && read_str(slot) == "WRDR_VERSION_4" && saved_events.size() == 4,
+               "R8 Saves: a failed save is reported and the old save stays");
+        expect(save("LATE", true, true) == 0 && failures == 2 && read_str(slot) == "LATE" && saved_events.size() == 5,
+               "R8 Saves: a failed flush says so, and closing the file writes it again");
+        expect(save("GOOD", true, false) == 1 && failures == 2 && read_str(slot) == "GOOD", "R8 Saves: a good save reports nothing");
+        sh::Files::on_save_failed.store(nullptr);
+
+        // Another thread looks at the open files all the time: a save is still on disk once
+        // CloseHandle has returned (the game may quit right after), not when that thread lets go.
+        {
+            std::atomic<bool> stop{false};
+            std::thread looker([&] {
+                while (!stop.load()) (void)files.open_summary();
+            });
+            int late = 0;
+            for (int i = 0; i < 400; ++i) {
+                const std::string body = "RACE_" + std::to_string(i);
+                (void)save(body.c_str(), false, false);
+                if (saved_events.size() != 7U + static_cast<std::size_t>(i)) ++late;
+            }
+            stop.store(true);
+            looker.join();
+            expect(late == 0 && read_str(slot) == "RACE_399", "R8 Saves: closing a save writes it, whoever else looks at it");
+        }
     }
 
     // 3. Deterministic SessionLog record & replay (clocks, RNG, frame marks, inputs).
@@ -11498,6 +11586,123 @@ int run_recomp_suite(const char* fixture_path) {
                    "issue16: Arabic label preserved on orders_down");
             expect(find_lbl("orders_back") == "戻る🗡",
                    "issue16: Japanese label + UTF-16 surrogate pair decoded on orders_back with lone surrogate/NUL dropped");
+        }
+
+        // Resetting the layout lets go of what the old buttons held; hiding Map Look turns it off.
+        {
+            RecompInputHub hub;
+            hub.set_screen_size(1920, 1080);
+            const auto tap = [&hub](std::string_view id) {
+                for (const auto& b : hub.visible_buttons_snapshot()) {
+                    if (b.id != id) continue;
+                    hub.on_touch_event(3, 0, b.nx * 1920.0F, b.ny * 1080.0F);
+                    hub.on_touch_event(3, 1, b.nx * 1920.0F, b.ny * 1080.0F);
+                    return true;
+                }
+                return false;
+            };
+            const auto latched = [&hub](std::string_view id) {
+                for (const auto& b : hub.visible_buttons_snapshot()) {
+                    if (b.id == id) return b.latched;
+                }
+                return false;
+            };
+            const auto ctrl = [&hub] {
+                std::uint8_t keys[256]{};
+                hub.fill_dinput_keyboard_state(keys, sizeof(keys));
+                return keys[dik::kLCtrl] != 0U;
+            };
+            hub.update_config([](TouchControlConfig& c) { c.show_touch_controls = true; c.trade_ctrl_mode = 0U; });
+            hub.on_show_cursor(true);
+            hub.set_inferred_scene(TouchScene::trade);
+            expect(tap("trade_ctrl") && ctrl(), "reset: the Ctrl button stays down");
+            hub.reset_layout_to_defaults();
+            expect(!ctrl(), "reset: Ctrl goes up with the old layout");
+            hub.set_inferred_scene(TouchScene::campaign_map);
+            expect(tap("map_look") && latched("map_look"), "map look: on");
+            hub.reset_layout_to_defaults();
+            expect(latched("map_look"), "map look: a reset keeps it on, and the button says so");
+            hub.update_config([](TouchControlConfig& c) { c.reduce_map_buttons_to_gestures = true; });
+            hub.update_config([](TouchControlConfig& c) { c.reduce_map_buttons_to_gestures = false; });
+            expect(!latched("map_look"), "map look: hiding its button turns it off");
+        }
+
+        // Issue #23: built-in button and wheel names in the app's language; the layout keeps English.
+        {
+            RecompInputHub hub;
+            hub.set_screen_size(1920, 1080);
+            hub.on_show_cursor(false);
+            hub.set_inferred_scene(TouchScene::battle);
+            hub.update_config([](TouchControlConfig& c) {
+                c.show_touch_controls = true;
+                c.show_button_labels = true;
+            });
+            const auto shown = [&hub](std::string_view id) -> std::string {
+                for (const auto& it : hub.visible_custom_icon_buttons(1920U, 1080U)) {
+                    if (it.id == id) return it.label;
+                }
+                return {};
+            };
+            hub.set_built_in_names("attack\tAttack\t攻击\njump\tJump\t跳跃\nbad\nbad\tx\nbad\tx\t\n\tx\ty\n"
+                                   "wheel_weapon_1\tKICK\t踢击\nwheel_weapon_3\tSHIELD\t盾牌\nwheel_weapon_next\tNEXT\t下一个");
+            expect(shown("attack") == "攻击" && shown("jump") == "跳跃", "names: built-in names show translated");
+            expect(shown("defend").empty(), "names: a button without a translation keeps the engine's own letters");
+            expect(hub.export_layout_json().find("\"attack\":{\"label\":\"Attack\"") != std::string::npos,
+                   "names: the layout keeps the English name");
+            expect(hub.import_layout_json(R"({"meta":{"attack":{"label":"Attack"},"jump":{"label":"我的"},"wheel_weapon_3":{"label":"我"}}})"),
+                   "names: import");
+            expect(shown("attack") == "攻击" && shown("jump") == "我的", "names: a saved layout's English name is translated, a typed one stays");
+            hub.update_config([](TouchControlConfig& c) { c.show_button_labels = false; });
+            float bx = 0.0F, by = 0.0F;
+            for (const auto& b : hub.visible_buttons_snapshot()) {
+                if (b.id == "switch_weapon") bx = b.nx * 1920.0F, by = b.ny * 1080.0F;
+            }
+            hub.on_touch_event(7, 0, bx, by);
+            hub.on_touch_event(7, 2, bx, by - 120.0F);
+            expect(shown("wheel_weapon_1") == "踢击" && shown("wheel_weapon_next") == "下一个" && shown("wheel_weapon_3") == "我",
+                   "names: the open wheel shows translated and typed names while button names are off");
+            // On a screen with more pixels than the game draws the names stay on their wedges.
+            const auto place = [&hub](std::uint32_t w, std::uint32_t h, std::string_view id) {
+                for (const auto& it : hub.visible_custom_icon_buttons(w, h)) {
+                    if (it.id == id) return std::pair<float, float>{it.cx, it.cy};
+                }
+                return std::pair<float, float>{-1.0F, -1.0F};
+            };
+            const auto fhd = place(1920U, 1080U, "wheel_weapon_1");
+            const auto qhd = place(2880U, 1620U, "wheel_weapon_1");
+            expect(fhd.first > 0.0F && std::fabs(qhd.first - fhd.first * 1.5F) < 1.0F && std::fabs(qhd.second - fhd.second * 1.5F) < 1.0F,
+                   "names: the wheel's names follow the wheel on a 1620p screen");
+            hub.on_touch_event(7, 1, bx, by - 120.0F);
+            // A controller's wheel shows them too, without the touch buttons' names.
+            hub.set_built_in_names("attack\tAttack\t攻击\nwheel_orders_0\tCHARGE\t冲锋");
+            hub.update_config([](TouchControlConfig& c) { c.show_button_labels = true; c.gamepad_enabled = true; });
+            XInputPadState pad{};
+            pad.connected = true;
+            hub.update_gamepad(0U, pad);
+            pad.buttons = default_pad_bindings().button[static_cast<std::size_t>(PadAction::orders_wheel)];
+            hub.update_gamepad(0U, pad);
+            expect(shown("wheel_orders_0") == "冲锋" && shown("attack").empty(), "names: a controller's wheel shows them, without the touch buttons");
+            hub.update_gamepad(0U, XInputPadState{});
+            hub.on_touch_event(8, 0, 960.0F, 300.0F);  // back to touch
+            hub.on_touch_event(8, 1, 960.0F, 300.0F);
+            const std::string saved = hub.export_layout_json();
+            expect(saved.find("\"wheel_weapon_3\":{\"label\":\"我\"}") != std::string::npos && saved.find("wheel_weapon_1") == std::string::npos,
+                   "names: saving the layout keeps the player's wheel names and only those");
+            hub.reset_layout_to_defaults();
+            expect(hub.wheel_label("wheel_weapon_3") == "SHIELD" && hub.wheel_label("wheel_orders_cancel") == "CANCEL", "names: a reset brings the wheel names back");
+            expect(hub.import_layout_json(saved) && hub.wheel_label("wheel_weapon_3") == "我", "names: the saved wheel name loads");
+            expect(hub.import_layout_json(R"({"meta":{"jump":{"label":"我的"}}})") && hub.wheel_label("wheel_weapon_3") == "SHIELD",
+                   "names: a layout without a wheel name has the built-in one");
+            hub.set_built_in_names("attack\tAttack\tANGRIFF");
+            hub.update_config([](TouchControlConfig& c) { c.show_button_labels = true; });
+            expect(shown("attack").empty() && shown("jump") == "我的", "names: a name in plain letters is not left to the overlay");
+            const auto drawn = [&hub](std::string_view name) {
+                hub.set_built_in_names("attack\tAttack\t" + std::string(name));
+                wse::platform::GeometryFrame frame;
+                (void)hub.build_overlay_geometry(frame, 1920U, 1080U);
+                return frame.vertices.size();
+            };
+            expect(drawn("ANGRIFF") > drawn("AN") && drawn("AN") > drawn("我"), "names: the engine draws the translated letters");
         }
 
         // Issue #6: controller free camera panning on the campaign map (hold map_pan / LB + left stick).

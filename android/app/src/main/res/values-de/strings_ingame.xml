@@ -68,4 +68,6 @@
     <string name="ingame_mod_keys_body">%1$s — noch nicht auf deinem Controller belegt</string>
     <string name="ingame_mod_keys_setup">Einrichten</string>
     <string name="ingame_mod_keys_dismiss">Schließen</string>
+    <string name="ingame_toast_save_failed">Das Spiel konnte nicht gespeichert werden. Gib Speicherplatz frei und speichere erneut.</string>
+    <string name="saves_mirror_write_failed">In den Spiegelordner konnte nicht geschrieben werden.</string>
 </resources>

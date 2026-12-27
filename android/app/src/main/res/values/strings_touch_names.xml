@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The built-in names of the on-screen buttons. Short: they stand under a button. -->
+    <string name="touch_name_attack">Attack</string>
+    <string name="touch_name_defend">Defend</string>
+    <string name="touch_name_jump">Jump</string>
+    <string name="touch_name_kick">Kick</string>
+    <string name="touch_name_use">Use</string>
+    <string name="touch_name_zoom">Zoom</string>
+    <string name="touch_name_weapon">Weapon</string>
+    <string name="touch_name_shield">Shield</string>
+    <string name="touch_name_mode">Mode</string>
+    <string name="touch_name_drop">Drop</string>
+    <string name="touch_name_crouch">Crouch</string>
+    <string name="touch_name_camera">Camera</string>
+    <string name="touch_name_orders">Orders</string>
+    <string name="touch_name_mods">Mods</string>
+    <string name="touch_name_more">More</string>
+    <string name="touch_name_chat">Chat</string>
+    <string name="touch_name_cheats">Cheats</string>
+    <string name="touch_name_keyboard">Keyboard</string>
+    <string name="touch_name_up">Up</string>
+    <string name="touch_name_choose">Choose</string>
+    <string name="touch_name_down">Down</string>
+    <string name="touch_name_back">Back</string>
+    <string name="touch_name_rest">Rest</string>
+    <string name="touch_name_fast">Fast</string>
+    <string name="touch_name_follow">Follow</string>
+    <string name="touch_name_look">Look</string>
+    <string name="touch_name_console">Console</string>
+    <string name="touch_name_teleport">Teleport</string>
+    <string name="touch_name_reveal_map">Reveal Map</string>
+    <string name="touch_name_stack">Stack</string>
+    <string name="touch_name_heal">Heal</string>
+    <string name="touch_name_heal_horse">Heal Horse</string>
+    <string name="touch_name_ko_enemy">KO Enemy</string>
+    <string name="touch_name_ko_all">KO All</string>
+    <string name="touch_name_slowmo">Slow-Mo</string>
+    <string name="touch_name_ai_ctrl">AI Control</string>
+    <string name="touch_name_gold">+1000 Gold</string>
+    <string name="touch_name_xp">+1000 XP</string>
+</resources>

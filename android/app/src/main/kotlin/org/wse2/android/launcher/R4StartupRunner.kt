@@ -148,6 +148,8 @@ class R4StartupRunner private constructor(private val app: Application) {
         if (state.running) return
         Thread({
             File(r4Dir, "so").listFiles()?.forEach { it.deleteRecursively() }
+            // The zip from the PC brings the code back: Play offers it again.
+            prefs.edit().remove(PREF_IMPORTED).remove(PREF_IMPORTED_PGO_SHA).remove(PREF_DECLINED_ZIP).apply()
             refreshAllStorageSizes()
         }, "wse-r4-so-clear").start()
     }

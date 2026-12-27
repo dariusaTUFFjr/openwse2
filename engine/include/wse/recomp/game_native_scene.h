@@ -505,6 +505,8 @@ inline std::size_t install(Runtime& rt, const Find& find) {
         if (orig.*h.original == nullptr) return 0;
     }
     for (const Hook& h : kHooks) (void)rt.override_function(find(h.name), h.fn);
+    at.cfg_max_frame_rate = find("?iMaxFrameRate@General@rglConfig@@2HA");
+    at.d3d_app = find("?g_D3DApp@@3VCD3DApplication@@A");
     at.vt_pair_cache = find("??_7btHashedOverlappingPairCache@@6B@");
     for (const Hook& h : kVirtualHooks) {
         const std::uint64_t va = find(h.name);

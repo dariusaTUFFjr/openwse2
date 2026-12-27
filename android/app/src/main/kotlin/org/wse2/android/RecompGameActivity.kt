@@ -67,7 +67,9 @@ import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
 import org.wse2.android.launcher.ModuleProfileStore
 import org.wse2.android.launcher.R4Native
+import org.wse2.android.launcher.RglConfigStore
 import org.wse2.android.launcher.RunDiagnostics
+import org.wse2.android.launcher.TouchNames
 import org.wse2.android.launcher.detectConnectedInputDevices
 import org.wse2.android.launcher.theme.Wse2Theme
 import java.io.File
@@ -127,6 +129,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var showTouchControls = true
     private var forceCursorMode = false
     private var showButtonLabels = false
+    private var wheelNeedsOverlay = false
     private var reduceMapButtonsToGestures = false
     private var tradeCtrlMode = 0
     private var gamepadDeadzone = 0.18f
@@ -508,6 +511,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         super.onPause()
         activityResumed = false
         releasePressedPhysicalKeys()
+        releaseGamepad()
         releaseMousePointerCapture(releaseButtons = true)
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
@@ -557,6 +561,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
         } else {
             releasePressedPhysicalKeys()
+            releaseGamepad()
             releaseMousePointerCapture(releaseButtons = true)
             if (started.get() && R4Native.loadError == null) {
                 R4Native.nativeReleaseInput()
@@ -567,6 +572,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
         releasePressedPhysicalKeys()
+        releaseGamepad()
         releaseMousePointerCapture(releaseButtons = true)
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeReleaseInput()
@@ -1088,6 +1094,13 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     (isDpadKey(event.keyCode) && isGamepadDevice(event.device))
                 ))
         if (fromGamepad) {
+            // A held button repeats its press: after `releaseGamepad` that must not press it again.
+            if (down && event.repeatCount > 0 &&
+                (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R2 ||
+                    event.keyCode == KeyEvent.KEYCODE_BACK || mapGamepadButton(event.keyCode) != 0)
+            ) {
+                return true
+            }
             // Digital L2/R2 trigger fallback for controllers that report key events instead of analog axes.
             if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
                 padConnected = true
@@ -1219,6 +1232,15 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         return super.dispatchGenericMotionEvent(event)
     }
 
+    // Lets go of everything on the controller. A menu of the app, or another app, gets the button-up
+    // events from here on, and a button that stayed "down" would do nothing on its next press.
+    private fun releaseGamepad() {
+        if ((padKeyButtons or padHatButtons or padLx or padLy or padRx or padRy or padLt or padRt) == 0) return
+        padKeyButtons = 0; padHatButtons = 0
+        padLx = 0; padLy = 0; padRx = 0; padRy = 0; padLt = 0; padRt = 0
+        if (started.get() && R4Native.loadError == null) pushGamepadState()
+    }
+
     private fun pushGamepadState() {
         R4Native.nativeGamepadState(
             0, padConnected, padKeyButtons or padHatButtons, padLt, padRt, padLx, padLy, padRx, padRy
@@ -1338,6 +1360,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 }
             )
             keyboardOverlay = kbd
+            releaseGamepad()
             kbd.show()
         }
     }
@@ -1346,13 +1369,14 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             releasePressedPhysicalKeys()
+            releaseGamepad()
             releaseMousePointerCapture(releaseButtons = true)
             keyboardOverlay?.dismiss()
             if (quickOptionsOverlay?.isShowing == true) return@runOnUiThread
             val cb = object : QuickOptionsOverlay.Callbacks {
                 override var pictureTargetFps: Int
-                    get() = this@RecompGameActivity.pictureTargetFps
-                    set(value) { this@RecompGameActivity.pictureTargetFps = value }
+                    get() = frameRateLimit()
+                    set(value) { setFrameRateLimit(value) }
                 override var pictureSharpen: Boolean
                     get() = this@RecompGameActivity.pictureSharpen
                     set(value) { this@RecompGameActivity.pictureSharpen = value }
@@ -1537,6 +1561,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 }
             }
             controlsEditorDialog = dialog
+            releaseGamepad()
             dialog.show()
             dialog.window?.let { applyImmersiveFullscreen(it) }
         }
@@ -1566,7 +1591,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     }
 
     private fun shouldShowCustomOverlay(): Boolean =
-        showButtonLabels || ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)
+        showButtonLabels || wheelNeedsOverlay || ModuleProfileStore.hasAnyButtonIcons(filesDir, activeModule)
 
     // (Re)creates the overlay that draws custom button images and non-ASCII button labels.
     private fun rebuildCustomIconsView() {
@@ -1677,6 +1702,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         gyroEnabled = c.gyroEnabled
         showTouchControls = c.showTouchControls
         showButtonLabels = c.showButtonLabels
+        wheelNeedsOverlay = TouchNames.wheelNeedsOverlay(
+            this, ModuleProfileStore.loadTouchLayoutJson(filesDir, activeModule)
+        )
         reduceMapButtonsToGestures = c.reduceMapButtonsToGestures
         tradeCtrlMode = c.tradeCtrlMode
         gamepadDeadzone = c.gamepadDeadzone
@@ -1742,6 +1770,19 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 externalKeyboard = externalKeyboard
             )
         )
+    }
+
+    // The game's own limit when it is known (0 = none), else the saved choice.
+    private fun frameRateLimit(): Int {
+        val now = if (R4Native.loadError == null) R4Native.nativeGetFrameRateLimit() else -1
+        return if (now >= 0) now else pictureTargetFps
+    }
+
+    // The game waits for its own limit, so that is what changes; `pushGraphicsConfig` saves the choice.
+    private fun setFrameRateLimit(fps: Int) {
+        pictureTargetFps = fps
+        if (R4Native.loadError == null) R4Native.nativeSetFrameRateLimit(fps)
+        RglConfigStore.saveActiveFrameRateLimit(filesDir, fps)
     }
 
     private fun pushGraphicsConfig() {
@@ -1840,6 +1881,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val crashReportPath = UserStorage.crashReportFile(filesDir).absolutePath
 
         pushLiveConfig()
+        R4Native.nativeSetBuiltInButtonNames(TouchNames.nativeSpec(this))
         ModuleProfileStore.loadTouchLayoutJson(filesDir, module)?.let { layoutJson ->
             R4Native.nativeImportTouchLayoutJson(layoutJson)
         }
@@ -1885,6 +1927,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                         }
                     }
                     "mod_controls_detected" -> onModControlsDetected()
+                    "save_failed" -> runOnUiThread {
+                        Toast.makeText(
+                            applicationContext, getString(R.string.ingame_toast_save_failed), Toast.LENGTH_LONG
+                        ).show()
+                    }
                     "first_frame" -> {
                         if (firstFrameShown.compareAndSet(false, true)) {
                             runOnUiThread {
@@ -1905,6 +1952,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
         }
 
+        // The start keeps this flag, so leaving the game while it loads pauses it; clear an older one.
+        R4Native.nativeSetPaused(!activityResumed)
         Thread(null, {
             raisePriority()
             val bridge = if (copyDir.isEmpty() && treeUri.isNotEmpty()) {

@@ -244,7 +244,8 @@ internal class InGameStyle(private val ctx: Context) {
         valueReadout: ((Int) -> String)? = null,
         onSelected: (Int) -> Unit
     ): View {
-        var cur = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+        // -1: none of the options is the current value.
+        var cur = selectedIndex.coerceIn(-1, options.size - 1)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(6), 0, dp(6))
@@ -481,13 +482,19 @@ internal class QuickOptionsOverlay(
         fun buildPictureTab(): View = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             val fpsValues = intArrayOf(30, 60, 90, 120)
-            val fpsIdx = fpsValues.indexOf(callbacks.pictureTargetFps).let { if (it < 0) 1 else it }
+            // The game's own limit, which its options screen or the launcher may have set to another value.
+            val fpsNow = callbacks.pictureTargetFps
+            val fpsIdx = fpsValues.indexOf(fpsNow)
             addView(
                 s.chipGroup(
                     title = activity.getString(R.string.overlay_target_fps),
                     options = listOf("30", "60", "90", "120"),
                     selectedIndex = fpsIdx,
-                    valueReadout = { idx -> activity.getString(R.string.common_fps_upper_value, fpsValues[idx]) }
+                    valueReadout = { idx ->
+                        val fps = fpsValues.getOrElse(idx) { fpsNow }
+                        if (fps > 0) activity.getString(R.string.common_fps_upper_value, fps)
+                        else activity.getString(R.string.settings_framerate_uncapped)
+                    }
                 ) { idx ->
                     callbacks.pictureTargetFps = fpsValues[idx]
                     callbacks.onGraphicsChanged()

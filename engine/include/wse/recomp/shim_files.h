@@ -61,7 +61,7 @@ namespace wse::recomp::shim {
 
 inline constexpr std::uint32_t kErrorFileNotFound = 2, kErrorPathNotFound = 3, kErrorAccessDenied = 5,
                                kErrorNoMoreFiles = 18, kErrorSharingViolation = 32, kErrorHandleEof = 38,
-                               kErrorFileExists = 80, kErrorInvalidName = 123, kErrorNegativeSeek = 131,
+                               kErrorFileExists = 80, kErrorDiskFull = 112, kErrorInvalidName = 123, kErrorNegativeSeek = 131,
                                kErrorDirNotEmpty = 145, kErrorAlreadyExistsFiles = 183, kErrorDirectory = 267;
 inline constexpr std::uint32_t kFileShareRead = 1, kFileShareWrite = 2, kFileShareDelete = 4;
 inline constexpr std::uint32_t kGenericRead = 0x80000000U, kGenericWrite = 0x40000000U;
@@ -104,13 +104,13 @@ inline std::string upper_utf8(const std::string& s) {
     for (char16_t& c : w) c = upper(c);
     return crt_detail::utf8(w);
 }
-// An ANSI (code page 1252) guest string as UTF-8, and back.
+// A guest string in the game's ANSI code page (`GetACP`) as UTF-8, and back.
 inline std::string ansi_to_utf8(std::uint64_t va) {
     std::u16string w;
     for (std::size_t i = 0; va != 0 && i < 32768; ++i) {
         const auto b = get<std::uint8_t>(va + i);
         if (b == 0) break;
-        w.push_back(str_detail::byte_to_unit(kAnsiCodePage, b));
+        w.push_back(str_detail::byte_to_unit(active_ansi_code_page(), b));
     }
     return crt_detail::utf8(w);
 }
@@ -118,7 +118,7 @@ inline std::string wide_to_utf8(std::uint64_t va) { return crt_detail::utf8(crt_
 inline std::string utf8_to_ansi(const std::string& s) {
     std::string out;
     for (const char16_t c : crt_detail::utf16(s)) {
-        const int b = str_detail::unit_to_byte(kAnsiCodePage, c);
+        const int b = str_detail::unit_to_byte(active_ansi_code_page(), c);
         out.push_back(b < 0 ? '?' : static_cast<char>(b));
     }
     return out;
@@ -266,6 +266,10 @@ public:
     std::function<void(const std::string&)> on_console;
     // Invoked after an atomic savegame write commits under `user` (relative VFS path).
     std::function<void(const std::string&)> on_save_written;
+    // A savegame could not be written (storage full, most likely). The game saves with fclose, whose
+    // CloseHandle has nothing to report on Windows either, so the app tells the player. For the whole
+    // process, as `run_startup` makes the `Files`; called without `m_` held.
+    static inline std::atomic<void (*)()> on_save_failed{nullptr};
 
     // `path` (Win32, UTF-8) made absolute and canonical (`C:\a\b`), or nothing when invalid.
     [[nodiscard]] std::optional<std::string> canonical(const std::string& path) const {
@@ -329,8 +333,9 @@ public:
             std::shared_ptr<OpenFile> f = file_of(s, win64_arg(s, 0));
             if (!f) return win64_return(s, 0);
             std::lock_guard<std::mutex> fl(f->m);
-            flush_locked(*f);
-            win64_return(s, 1);
+            const bool ok = flush_locked(*f);
+            if (!ok) teb::set_error(s, kErrorDiskFull);
+            win64_return(s, ok ? 1 : 0);
         });
         bind("GetFileSize", [this](CpuState& s) {
             std::shared_ptr<OpenFile> f = file_of(s, win64_arg(s, 0));
@@ -527,6 +532,7 @@ private:
         // whole-file rewrite plus fsync per line wrote 1.5 GB and fsynced 5,704 times in one load.
         std::uint64_t saved_size = 0;
         bool saved_prefix = false;
+        std::atomic<bool> closed{false};  // its last handle closed; only a check still looks at it
         std::mutex m;
         ~OpenFile() {
             if (owner != nullptr && dirty) {
@@ -544,18 +550,23 @@ private:
         if (path.size() == 3 && path[1] == ':') return false;
         return true;
     }
+    // The open files a check looked at. The check may end up with the last reference to one another
+    // thread is closing, whose destructor saves it under `m_`: declare this before the lock on `m_`.
+    using Held = std::vector<std::shared_ptr<OpenFile>>;
     bool sharing_conflict(const std::string& guest_upper, bool want_r, bool want_w, bool want_d,
-                          std::uint32_t want_share) {
+                          std::uint32_t want_share, Held& held) {
         std::lock_guard<std::mutex> lock(opened_m_);
         bool conflict = false;
         auto it = opened_.begin();
         while (it != opened_.end()) {
-            std::shared_ptr<OpenFile> e = it->lock();
+            held.push_back(it->lock());
+            const std::shared_ptr<OpenFile>& e = held.back();
             if (!e) {
+                held.pop_back();
                 it = opened_.erase(it);
                 continue;
             }
-            if (!e->console && e->guest_upper == guest_upper) {
+            if (!e->console && !e->closed && e->guest_upper == guest_upper) {
                 if ((want_r && (e->share_mode & kFileShareRead) == 0) ||
                     (want_w && (e->share_mode & kFileShareWrite) == 0) ||
                     (want_d && (e->share_mode & kFileShareDelete) == 0) ||
@@ -569,17 +580,19 @@ private:
         }
         return conflict;
     }
-    bool delete_sharing_conflict(const std::string& guest_upper) {
+    bool delete_sharing_conflict(const std::string& guest_upper, Held& held) {
         std::lock_guard<std::mutex> lock(opened_m_);
         bool conflict = false;
         auto it = opened_.begin();
         while (it != opened_.end()) {
-            std::shared_ptr<OpenFile> e = it->lock();
+            held.push_back(it->lock());
+            const std::shared_ptr<OpenFile>& e = held.back();
             if (!e) {
+                held.pop_back();
                 it = opened_.erase(it);
                 continue;
             }
-            if (!e->console && e->guest_upper == guest_upper && (e->share_mode & kFileShareDelete) == 0) {
+            if (!e->console && !e->closed && e->guest_upper == guest_upper && (e->share_mode & kFileShareDelete) == 0) {
                 conflict = true;
             }
             ++it;
@@ -730,19 +743,27 @@ private:
         if (!vfs.write_file(tmp, span)) {
             return false;
         }
-        if (vfs.is_file(up)) {
+        const bool had_save = vfs.is_file(up);
+        if (had_save) {
+            // The backup is a copy, so the slot always holds a whole save, whenever the app is
+            // killed. Without room for a copy the old save itself becomes the backup.
+            const std::string copy = up + ".bak_tmp";
+            std::vector<std::uint8_t> old;
+            const bool copied = vfs.read_file(up, old) && vfs.write_file(copy, old);
             const std::string b1 = up + ".bak1";
             const std::string b2 = up + ".bak2";
             const std::string b3 = up + ".bak3";
             if (vfs.is_file(b3)) (void)vfs.remove_file(b3);
             if (vfs.is_file(b2)) (void)vfs.rename_file(b2, b3);
             if (vfs.is_file(b1)) (void)vfs.rename_file(b1, b2);
-            (void)vfs.rename_file(up, b1);
+            (void)vfs.rename_file(copied ? copy : up, b1);
+            if (!copied) (void)vfs.remove_file(copy);
         }
         bool ok = vfs.rename_file(tmp, up);
         if (!ok) {
             ok = vfs.write_file(up, span);
             (void)vfs.remove_file(tmp);
+            if (!ok && had_save && !vfs.is_file(up)) (void)vfs.rename_file(up + ".bak1", up);  // the slot keeps its old save
         }
         if (ok && on_save_written) {
             on_save_written(up);
@@ -819,7 +840,15 @@ private:
             std::lock_guard<std::mutex> lock(opened_m_);
             opened_.push_back(f);
         }
-        o->payload = std::move(f);
+        // Written when the last handle goes, by the thread that closes it. The checks above may hold the
+        // file a moment longer, and a savegame left to them is lost when the game quits right then.
+        OpenFile* const raw = f.get();
+        o->payload = std::shared_ptr<OpenFile>(raw, [f = std::move(f)](OpenFile*) {
+            std::lock_guard<std::mutex> fl(f->m);
+            if (f->owner != nullptr) (void)f->owner->flush_locked(*f);
+            f->dirty = false;  // a failed save was reported: no second try
+            f->closed = true;
+        });
         return kernel_.add_handle(std::move(o));
     }
     // The open file behind `h`; null (with ERROR_INVALID_HANDLE set) otherwise. The caller returns.
@@ -838,19 +867,26 @@ private:
         auto f = std::static_pointer_cast<OpenFile>(o->payload);
         return f->console ? f : nullptr;
     }
-    void flush_locked(OpenFile& f) {
-        if (f.dirty && !f.console) {
-            write_back(f);
-            f.dirty = false;
-        }
+    // False when the changes could not be written; the file stays changed, so closing it tries again.
+    bool flush_locked(OpenFile& f) {
+        if (f.dirty && !f.console) f.dirty = !write_back(f);
+        return !f.dirty || f.console;
     }
-    void write_back(OpenFile& f) {
+    bool write_back(OpenFile& f) {
         // A SetEndOfFile past the written bytes only raised logical_size; the saved file has
         // that length, the extension reading as zeros (as on Windows).
         if (f.data.size() < f.logical_size) f.data.resize(static_cast<std::size_t>(f.logical_size));
-        std::lock_guard<std::mutex> lock(m_);
-        f.saved_prefix = write_whole(f.loc, f.data);
-        f.saved_size = f.data.size();
+        bool is_save = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            f.saved_prefix = write_whole(f.loc, f.data);
+            f.saved_size = f.data.size();
+            is_save = f.loc.mount != nullptr && is_savegame_rel(join(f.loc.mount->upper_root, f.loc.rel));
+        }
+        if (!f.saved_prefix && is_save) {
+            if (void (*const failed)() = on_save_failed.load(std::memory_order_acquire)) failed();
+        }
+        return f.saved_prefix;
     }
     // Writes only what `WriteFile` added past the saved bytes; false when the whole file must be
     // written instead (an earlier byte changed, or the layer cannot append).
@@ -879,6 +915,7 @@ private:
         }
         Location l;
         std::uint32_t error = 0;
+        Held held;
         std::unique_lock<std::mutex> lock(m_);
         if (!locate(path, l, error)) {
             lock.unlock();
@@ -897,7 +934,7 @@ private:
         const bool write = (access & (kGenericWrite | 0x2U /* FILE_WRITE_DATA */ | 0x10000000U /* GENERIC_ALL */)) != 0;
         const bool del = (access & 0x10000U /* DELETE */) != 0;
         const std::string guest_upper = files_detail::upper_utf8(l.guest);
-        if (sharing_conflict(guest_upper, read, write, del, share)) {
+        if (sharing_conflict(guest_upper, read, write, del, share, held)) {
             lock.unlock();
             return fail_handle(s, kErrorSharingViolation);
         }
@@ -1277,10 +1314,11 @@ private:
         if (has_trailing_sep(path)) return fail_bool(s, kErrorInvalidName);
         Location l;
         std::uint32_t error = 0;
+        Held held;
         std::lock_guard<std::mutex> lock(m_);
         if (!locate(path, l, error)) return fail_bool(s, error);
         if (!is_file(l)) return fail_bool(s, is_dir(l) ? kErrorAccessDenied : (parent_is_dir(l) ? kErrorFileNotFound : kErrorPathNotFound));
-        if (delete_sharing_conflict(files_detail::upper_utf8(l.guest))) return fail_bool(s, kErrorSharingViolation);
+        if (delete_sharing_conflict(files_detail::upper_utf8(l.guest), held)) return fail_bool(s, kErrorSharingViolation);
         if (!remove(l)) return fail_bool(s, kErrorAccessDenied);
         win64_return(s, 1);
     }
@@ -1307,11 +1345,12 @@ private:
         Location a;
         Location b;
         std::uint32_t error = 0;
+        Held held;
         std::lock_guard<std::mutex> lock(m_);
         if (!locate(from, a, error) || !locate(to, b, error)) return fail_bool(s, error);
         std::vector<std::uint8_t> bytes;
         if (!is_file(a) || !read_whole(a, bytes)) return fail_bool(s, kErrorFileNotFound);
-        if (delete_sharing_conflict(files_detail::upper_utf8(a.guest))) return fail_bool(s, kErrorSharingViolation);
+        if (delete_sharing_conflict(files_detail::upper_utf8(a.guest), held)) return fail_bool(s, kErrorSharingViolation);
         if (is_file(b) && (flags & 1) == 0) return fail_bool(s, kErrorAlreadyExistsFiles);
         if (b.virtual_dir || is_dir(b)) return fail_bool(s, kErrorAccessDenied);
         if (!parent_is_dir(b)) return fail_bool(s, kErrorPathNotFound);

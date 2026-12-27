@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="touch_name_attack">Атака</string>
+    <string name="touch_name_defend">Защита</string>
+    <string name="touch_name_jump">Прыжок</string>
+    <string name="touch_name_kick">Пинок</string>
+    <string name="touch_name_use">Действие</string>
+    <string name="touch_name_zoom">Зум</string>
+    <string name="touch_name_weapon">Оружие</string>
+    <string name="touch_name_shield">Щит</string>
+    <string name="touch_name_mode">Режим</string>
+    <string name="touch_name_drop">Бросить</string>
+    <string name="touch_name_crouch">Присесть</string>
+    <string name="touch_name_camera">Камера</string>
+    <string name="touch_name_orders">Приказы</string>
+    <string name="touch_name_mods">Моды</string>
+    <string name="touch_name_more">Ещё</string>
+    <string name="touch_name_chat">Чат</string>
+    <string name="touch_name_cheats">Читы</string>
+    <string name="touch_name_keyboard">Клавиши</string>
+    <string name="touch_name_up">Вверх</string>
+    <string name="touch_name_choose">Выбрать</string>
+    <string name="touch_name_down">Вниз</string>
+    <string name="touch_name_back">Назад</string>
+    <string name="touch_name_rest">Отдых</string>
+    <string name="touch_name_fast">Быстро</string>
+    <string name="touch_name_follow">Следовать</string>
+    <string name="touch_name_look">Обзор</string>
+    <string name="touch_name_console">Консоль</string>
+    <string name="touch_name_teleport">Телепорт</string>
+    <string name="touch_name_reveal_map">Открыть карту</string>
+    <string name="touch_name_stack">Вся группа</string>
+    <string name="touch_name_heal">Лечение</string>
+    <string name="touch_name_heal_horse">Лечить коня</string>
+    <string name="touch_name_ko_enemy">Оглушить врага</string>
+    <string name="touch_name_ko_all">Оглушить всех</string>
+    <string name="touch_name_slowmo">Замедление</string>
+    <string name="touch_name_ai_ctrl">Управление ИИ</string>
+    <string name="touch_name_gold">+1000 золота</string>
+    <string name="touch_name_xp">+1000 опыта</string>
+</resources>

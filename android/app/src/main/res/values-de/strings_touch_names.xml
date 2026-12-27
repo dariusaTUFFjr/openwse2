@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="touch_name_attack">Angriff</string>
+    <string name="touch_name_defend">Abwehr</string>
+    <string name="touch_name_jump">Sprung</string>
+    <string name="touch_name_kick">Tritt</string>
+    <string name="touch_name_use">Nutzen</string>
+    <string name="touch_name_zoom">Zoom</string>
+    <string name="touch_name_weapon">Waffe</string>
+    <string name="touch_name_shield">Schild</string>
+    <string name="touch_name_mode">Modus</string>
+    <string name="touch_name_drop">Ablegen</string>
+    <string name="touch_name_crouch">Ducken</string>
+    <string name="touch_name_camera">Kamera</string>
+    <string name="touch_name_orders">Befehle</string>
+    <string name="touch_name_mods">Mods</string>
+    <string name="touch_name_more">Mehr</string>
+    <string name="touch_name_chat">Chat</string>
+    <string name="touch_name_cheats">Cheats</string>
+    <string name="touch_name_keyboard">Tastatur</string>
+    <string name="touch_name_up">Hoch</string>
+    <string name="touch_name_choose">Wählen</string>
+    <string name="touch_name_down">Runter</string>
+    <string name="touch_name_back">Zurück</string>
+    <string name="touch_name_rest">Rasten</string>
+    <string name="touch_name_fast">Schnell</string>
+    <string name="touch_name_follow">Folgen</string>
+    <string name="touch_name_look">Umsehen</string>
+    <string name="touch_name_console">Konsole</string>
+    <string name="touch_name_teleport">Teleport</string>
+    <string name="touch_name_reveal_map">Karte zeigen</string>
+    <string name="touch_name_stack">Stapel</string>
+    <string name="touch_name_heal">Heilen</string>
+    <string name="touch_name_heal_horse">Pferd heilen</string>
+    <string name="touch_name_ko_enemy">KO Gegner</string>
+    <string name="touch_name_ko_all">KO alle</string>
+    <string name="touch_name_slowmo">Zeitlupe</string>
+    <string name="touch_name_ai_ctrl">KI-Steuerung</string>
+    <string name="touch_name_gold">+1000 Gold</string>
+    <string name="touch_name_xp">+1000 EP</string>
+</resources>

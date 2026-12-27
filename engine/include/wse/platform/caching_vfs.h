@@ -275,7 +275,16 @@ private:
             }
         }
 
+        // The copy only saves time: leave the last of the phone's storage to saves.
+        constexpr std::uintmax_t kKeepFree = 512U * 1024U * 1024U;
         std::error_code ec;
+        std::filesystem::create_directories(cache_root_, ec);  // `space` fails on a folder that is not there
+        ec.clear();
+        const std::filesystem::space_info room = std::filesystem::space(cache_root_, ec);
+        if (!ec && room.available != static_cast<std::uintmax_t>(-1) && room.available < kKeepFree + byte_count) {
+            return;
+        }
+        ec.clear();
         std::filesystem::create_directories(dst.parent_path(), ec);
         if (ec) {
             return;

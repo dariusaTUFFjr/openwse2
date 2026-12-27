@@ -1112,7 +1112,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         executor.execute {
             val result = try {
                 stageDriverPackage(uri, selectedMode)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {  // also an OutOfMemoryError
                 "ERROR: ${e.message ?: e.javaClass.simpleName}"
             }
             mainHandler.post {
@@ -1269,7 +1269,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun setFrameRateCap(capHz: Int) {
         val prev = lastCommittedSettings ?: return
         val allowed = _settingsState.value.frameRateValues
-        if (capHz !in allowed || capHz == prev.frameRateCapHz) {
+        val mirroredFps = if (capHz <= 0) 240 else capHz.coerceIn(30, 240)
+        // The in-game menu can have changed the game's own limit since: the same cap then sets it back.
+        val rgl = _settingsState.value
+        val limitMatches = !rgl.rglConfigReady || rgl.rglConfig.maxFramerate == mirroredFps
+        if (capHz !in allowed || (capHz == prev.frameRateCapHz && limitMatches)) {
             return
         }
         val next = prev.copy(
@@ -1281,7 +1285,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .put("quality_preset", QUALITY_PRESET_CUSTOM)
             .toString()
         commitSettingsChange(next, json, refreshGraphics = false)
-        val mirroredFps = if (capHz <= 0) 240 else capHz.coerceIn(30, 240)
         updateRglConfig { it.copy(maxFramerate = mirroredFps) }
         val targetFps = if (capHz <= 0) 120 else capHz.coerceIn(30, 120)
         syncSelectedModulePicture { it.copy(targetFps = targetFps) }
@@ -2189,41 +2192,35 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     // stages them natively (ELF check + libhardware.so patch) under app storage,
     // and marks the ICD read-only. dlopen needs a real file path, not a SAF URI.
     private fun stageDriverPackage(uri: Uri, selectedMode: String): String {
-        var metaJson: String? = null
-        val libraries = HashMap<String, ByteArray>()
-        var total = 0L
-        app.contentResolver.openInputStream(uri)?.use { raw ->
-            ZipInputStream(raw.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    if (entry.isDirectory) {
-                        continue
-                    }
-                    val base = entry.name.substringAfterLast('/')
-                    val isMeta = base.equals("meta.json", ignoreCase = true)
-                    if (!isMeta && !base.endsWith(".so", ignoreCase = true)) {
-                        continue
-                    }
-                    val bytes = readLimited(zip, MAX_DRIVER_PACKAGE_BYTES - total)
-                        ?: return "ERROR: driver package exceeds ${MAX_DRIVER_PACKAGE_BYTES / (1024 * 1024)} MiB"
-                    total += bytes.size
-                    if (isMeta) {
-                        metaJson = String(bytes, Charsets.UTF_8)
-                    } else {
-                        libraries[base] = bytes
+        // Two passes, so only the library that is used is held in memory.
+        fun readEntry(limit: Long, wanted: (String) -> Boolean): Pair<Boolean, ByteArray?> {
+            app.contentResolver.openInputStream(uri)?.use { raw ->
+                ZipInputStream(raw.buffered()).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        if (!entry.isDirectory && wanted(entry.name.replace('\\', '/').substringAfterLast('/'))) {
+                            return true to readLimited(zip, limit)
+                        }
                     }
                 }
-            }
-        } ?: return "ERROR: cannot open the selected file"
+            } ?: throw java.io.IOException("cannot open the selected file")
+            return false to null
+        }
 
-        val meta = metaJson ?: return "ERROR: package has no meta.json"
+        val (hasMeta, metaBytes) = readEntry(MAX_DRIVER_META_BYTES) { it.equals("meta.json", ignoreCase = true) }
+        if (!hasMeta) return "ERROR: package has no meta.json"
+        val meta = metaBytes?.let { String(it, Charsets.UTF_8) } ?: return "ERROR: meta.json is too large"
         val libName = try {
             JSONObject(meta).optString("libraryName", "")
         } catch (_: Exception) {
             ""
         }
-        val icd = libraries[libName]
-            ?: return "ERROR: package has no '$libName' (libraryName in meta.json)"
+        val (found, library) =
+            if (libName.endsWith(".so", ignoreCase = true)) readEntry(MAX_DRIVER_LIBRARY_BYTES) { it == libName }
+            else false to null
+        if (!found) return "ERROR: package has no '$libName' (libraryName in meta.json)"
+        val icd = library
+            ?: return "ERROR: '$libName' exceeds ${MAX_DRIVER_LIBRARY_BYTES / (1024 * 1024)} MiB"
 
         val root = File(app.noBackupFilesDir, "gpu_drivers")
         val staging = File(root, "import")
@@ -2431,7 +2428,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         const val SCALE_STEP = LauncherDefaults.SCALE_STEP
 
         private const val ART_CACHE_MAX_ENTRIES = 24
-        private const val MAX_DRIVER_PACKAGE_BYTES = 256L * 1024L * 1024L
+        private const val MAX_DRIVER_META_BYTES = 1024L * 1024L
+        private const val MAX_DRIVER_LIBRARY_BYTES = 128L * 1024L * 1024L
         private const val PROBE_TIMEOUT_MS = 60_000L
         private const val PREFS_NAME = "wse2_launcher"
         private const val KEY_TREE_URI = "tree_uri"

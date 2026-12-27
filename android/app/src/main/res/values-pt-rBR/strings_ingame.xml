@@ -68,4 +68,6 @@
     <string name="ingame_mod_keys_body">%1$s — ainda não vinculadas ao controle</string>
     <string name="ingame_mod_keys_setup">Configurar</string>
     <string name="ingame_mod_keys_dismiss">Dispensar</string>
+    <string name="ingame_toast_save_failed">Não foi possível salvar o jogo. Libere espaço e salve novamente.</string>
+    <string name="saves_mirror_write_failed">Não foi possível gravar na pasta de espelho.</string>
 </resources>

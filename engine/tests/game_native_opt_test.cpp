@@ -488,6 +488,56 @@ void test_pairs(Game& g) {
 // ---- drawing
 
 __attribute__((ms_abi)) bool entry_less(const opt::SortEntry* a, const opt::SortEntry* b) { return a->key != b->key ? a->key < b->key : a->mesh < b->mesh; }
+// The frame-rate limit: the two fields must be what the exe's own SetMinFrameTime stores.
+void test_frame_limit(const Game& g) {
+    const u64 set = g.find("?SetMinFrameTime@CD3DApplication@@QEAAXN@Z");
+    const u64 vsync = g.find("?bForceVSync@Graphics@rglConfig@@2_NA");
+    expect(set != 0 && vsync != 0 && opt::at.cfg_max_frame_rate != 0 && opt::at.d3d_app != 0, "frame limit: names");
+    if (set == 0 || vsync == 0 || opt::at.cfg_max_frame_rate == 0 || opt::at.d3d_app == 0) return;
+    const u64 app = opt::at.d3d_app;
+    st(vsync, std::uint8_t{0});
+    st(opt::at.cfg_max_frame_rate, std::int32_t{75});
+    opt::frame_limit_wanted = 0;
+    opt::frame_limit_chosen = 0;
+    opt::set_min_frame_time(app, 1.0 / 60);
+    opt::apply_frame_limit();
+    expect(opt::frame_limit() == 60, "frame limit: the limit in force is shown, not only the stored one");
+    opt::set_min_frame_time(app, 1.0 / 75);
+    opt::apply_frame_limit();
+    expect(opt::frame_limit() == 75 && ld<double>(app + 0x2E0) == 1.0 / 75 && ld<std::int32_t>(opt::at.cfg_max_frame_rate) == 75, "frame limit: no request changes nothing");
+    bool same = true;
+    for (int fps = opt::kMinFrameLimit; fps <= opt::kMaxFrameLimit; ++fps) {
+        const u64 theirs = make(0x300);
+        Regs r{};
+        const double t = 1.0 / fps;
+        r.rcx = theirs;
+        std::memcpy(r.xmm[1], &t, 8);
+        wse_opt_call_native(&r, set);
+        opt::request_frame_limit(fps);
+        same = same && opt::frame_limit() == fps;
+        opt::apply_frame_limit();
+        same = same && opt::frame_limit_wanted == 0 && opt::frame_limit() == fps && ld<std::int32_t>(opt::at.cfg_max_frame_rate) == fps;
+        same = same && ld<u64>(theirs + 0x2E0) != 0 && ld<u64>(theirs + 0x2E0) == ld<u64>(app + 0x2E0) && ld<u64>(theirs + 0x2E8) == ld<u64>(app + 0x2E8);
+    }
+    expect(same, "frame limit: 30 to 240 FPS as SetMinFrameTime stores it");
+    opt::request_frame_limit(5);
+    expect(opt::frame_limit() == opt::kMinFrameLimit, "frame limit: too low a request is raised");
+    opt::apply_frame_limit();
+    // The loading window sets 0 while it is open and puts the old limit back when it closes.
+    opt::set_min_frame_time(app, 0.0);
+    opt::apply_frame_limit();
+    expect(ld<double>(app + 0x2E0) == 0.0 && opt::frame_limit() == 30, "frame limit: loading stays without a limit");
+    opt::set_min_frame_time(app, 1.0 / 75);
+    opt::apply_frame_limit();
+    expect(ld<double>(app + 0x2E0) == 1.0 / 30 && opt::frame_limit() == 30, "frame limit: the choice comes back after loading");
+    // The game's options screen: its limit replaces the choice.
+    st(opt::at.cfg_max_frame_rate, std::int32_t{90});
+    opt::set_min_frame_time(app, 1.0 / 90);
+    opt::apply_frame_limit();
+    opt::apply_frame_limit();
+    expect(ld<double>(app + 0x2E0) == 1.0 / 90 && opt::frame_limit() == 90, "frame limit: the options screen's limit stays");
+}
+
 void test_drawing(const Game& g) {
     const auto& l = opt::layout();
     bool sorted = true;
@@ -1230,7 +1280,7 @@ void test_build(const std::string& exe) {
         {"_write", &write_stub}};
     for (const auto& [name, fn] : stubs) g.replace(name, fn);
     const std::pair<const char*, std::function<void()>> parts[] = {
-        {"capsules", [&] { test_capsules(g); }}, {"broadphase", [&] { test_broadphase(g); }}, {"pairs", [&] { test_pairs(g); }}, {"drawing", [&] { test_drawing(g); }},
+        {"capsules", [&] { test_capsules(g); }}, {"broadphase", [&] { test_broadphase(g); }}, {"pairs", [&] { test_pairs(g); }}, {"limit", [&] { test_frame_limit(g); }}, {"drawing", [&] { test_drawing(g); }},
         {"characters", [&] { test_characters(g); }}, {"scene", [&] { test_scene(g); }},
         {"start", [&] { test_start_step(g); }}, {"files", [&] { test_files(g); }}};
     const char* only = std::getenv("WSE_OPT_ONLY");

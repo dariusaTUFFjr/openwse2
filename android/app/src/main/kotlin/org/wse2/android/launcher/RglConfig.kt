@@ -647,6 +647,21 @@ internal object RglConfigStore {
         }
     }
 
+    /**
+     * Stores the frame-rate limit picked in the running game in WSE2's active file, so it stays when
+     * Android ends the game before WSE2 saves its options. Changes only that line, and only in a file
+     * that exists. The active file goes back to the module's own copy like any in-game change.
+     */
+    fun saveActiveFrameRateLimit(filesDir: File, fps: Int): Boolean = try {
+        val file = configFile(filesDir)
+        file.isFile && ModuleProfileStore.writeAtomicText(
+            file,
+            RglIni.parse(file.readText(Charsets.UTF_8)).with("General", "iMaxFrameRate", fps.toString()).serialize()
+        )
+    } catch (_: Throwable) {
+        false
+    }
+
     // Which module the active `rgl_config.ini` belongs to (`profiles/.active_rgl_owner`).
     private fun activeOwnerFile(filesDir: File): File =
         File(UserStorage.profilesRoot(filesDir), ".active_rgl_owner")

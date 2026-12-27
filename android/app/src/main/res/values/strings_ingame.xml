@@ -69,4 +69,6 @@
     <string name="ingame_mod_keys_body">%1$s — not bound on your controller yet</string>
     <string name="ingame_mod_keys_setup">Set up</string>
     <string name="ingame_mod_keys_dismiss">Dismiss</string>
+    <string name="ingame_toast_save_failed">Could not save the game. Free some storage, then save again.</string>
+    <string name="saves_mirror_write_failed">Could not write to the mirror folder.</string>
 </resources>

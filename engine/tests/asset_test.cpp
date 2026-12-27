@@ -2281,6 +2281,15 @@ void main() {
                "unused bones: one test covers all of a bone's reads, and the shader compiles");
         std::string again = g;
         expect(!wse::recomp::d3d9sh::skip_unused_bones(again) && again == g, "unused bones: not patched twice");
+        // `bound_relative_constants` ran before it: the shader's own last register is the upper bound.
+        const auto bounded = [](std::string t) {
+            const std::string from = ", 0, 255)]";
+            for (std::size_t p = t.find(from); p != std::string::npos; p = t.find(from, p)) t.replace(p, from.size(), ", 0, 203)]");
+            return t;
+        };
+        std::string own_bound = bounded(skinned);
+        expect(wse::recomp::d3d9sh::skip_unused_bones(own_bound) && own_bound == bounded(g),
+               "unused bones: also found in a shader that uploads fewer than 256 registers");
         // The bone's own result is read after it was weighted: the shader stays as it was.
         std::string kept = skinned;
         const std::string use = "    oT0.xyz = ((r1)).xyz;\n";

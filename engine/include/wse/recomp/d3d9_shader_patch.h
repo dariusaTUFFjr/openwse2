@@ -373,6 +373,16 @@ inline char bone_index(std::string_view line) {
     return p == std::string_view::npos || p + kRead.size() >= line.size() ? '\0' : line[p + kRead.size()];
 }
 
+// Whether the line reads a bone matrix's row 1 (`u.c[clamp(a0.y + 1, 0, 255)]`), which starts a bone.
+// The upper bound is the shader's own last register once `bound_relative_constants` has run.
+inline bool reads_row_1(std::string_view line) {
+    constexpr std::string_view kRow = " + 1, 0, ";
+    const std::size_t p = line.find(kRow);
+    if (p == std::string_view::npos) return false;
+    const std::size_t e = line.find_first_not_of("0123456789", p + kRow.size());
+    return e != std::string_view::npos && e > p + kRow.size() && line.substr(e, 2U) == ")]";
+}
+
 // Whether no line after `at` (at the top level) reads `reg`'s components `live` before they are
 // written again. A write in an `if` or a loop counts up to that block's end only: it may not run.
 inline bool unused_after(const std::vector<std::string_view>& lines, std::size_t at, std::string_view reg,
@@ -469,7 +479,7 @@ inline bool skip_unused_bones(std::string& g) {
         const std::size_t bone_slot = kComps.find(bone);
         // The first line multiplies row 1 and reads no register: the block starts `rN` anew.
         if (reg.empty() || (comps != "xyz" && comps != "xyzw") || bone_slot == std::string_view::npos ||
-            lines[i].find(" + 1, 0, 255)]") == std::string_view::npos || lines[i].find("(r") != std::string_view::npos) {
+            !reads_row_1(lines[i]) || lines[i].find("(r") != std::string_view::npos) {
             continue;
         }
         std::size_t j = i + 1U;

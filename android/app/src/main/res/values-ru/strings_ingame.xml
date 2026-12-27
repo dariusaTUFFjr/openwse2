@@ -68,4 +68,6 @@
     <string name="ingame_mod_keys_body">%1$s — ещё не назначены на геймпад</string>
     <string name="ingame_mod_keys_setup">Настроить</string>
     <string name="ingame_mod_keys_dismiss">Скрыть</string>
+    <string name="ingame_toast_save_failed">Не удалось сохранить игру. Освободите место и сохраните ещё раз.</string>
+    <string name="saves_mirror_write_failed">Не удалось записать в папку зеркала.</string>
 </resources>

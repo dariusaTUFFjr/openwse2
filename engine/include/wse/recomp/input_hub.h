@@ -26,6 +26,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "wse/platform/input.h"
@@ -731,9 +733,18 @@ public:
             tap_rmb_ = false;
             tap_ctrl_ = false;
             two_finger_rmb_ = false;
+            two_finger_gesture_active_ = false;
+            map_look_rmb_ = false;
             map_last_tap_valid_ = false;
             clear_map_pan_keys_locked();
             release_gamepad_state_locked();
+            // Their keys go up below; the modifiers stay latched (`recompute_modifiers_locked`).
+            for (auto& b : buttons_) {
+                if (b.action == OverlayActionKind::key_toggle && b.dik_code != 0U && b.dik_code != dik::kLCtrl &&
+                    b.dik_code != dik::kLShift && b.dik_code != dik::kLAlt) {
+                    b.latched = false;
+                }
+            }
             radial_mode_ = RadialMode::none;
             radial_pointer_ = -1;
             radial_open_ = false;
@@ -799,9 +810,40 @@ public:
 
     void reset_layout_to_defaults() {
         const std::lock_guard<std::mutex> lock(m_);
+        for (const auto& b : buttons_) {  // the new buttons are all up: let go of what these hold
+            if (b.dik_code != 0U && (b.pressed || (b.action == OverlayActionKind::key_toggle && b.latched))) {
+                set_key_locked(b.dik_code, false);
+            }
+        }
         init_default_buttons();
+        for (auto& b : buttons_) {
+            if (b.action == OverlayActionKind::map_look_toggle) b.latched = map_look_mode_;
+        }
+        cfg_.theme = TouchThemeColors{};
+        last_layout_json_.clear();
+        // The mod's own buttons are part of its default layout.
+        if (detected_mod_count_ > 0U) place_detected_mod_controls_locked();
         edit_drag_pointer_ = -1;
         edit_selected_btn_ = static_cast<std::size_t>(-1);
+        recompute_modifiers_locked();
+    }
+
+    // The built-in button and wheel names in the player's language, one per line: id, tab, built-in
+    // English name, tab, name to show. The layout keeps the English name, so saved layouts follow a
+    // change of language, and a name the player typed never matches the built-in one and stays.
+    void set_built_in_names(std::string_view spec) {
+        const std::lock_guard<std::mutex> lock(m_);
+        built_in_names_.clear();
+        while (!spec.empty()) {
+            const std::size_t end = std::min(spec.find('\n'), spec.size());
+            const std::string_view line = spec.substr(0U, end);
+            spec.remove_prefix(std::min(end + 1U, spec.size()));
+            const std::size_t t1 = line.find('\t');
+            const std::size_t t2 = t1 == std::string_view::npos ? t1 : line.find('\t', t1 + 1U);
+            if (t1 == 0U || t2 == std::string_view::npos || t2 + 1U >= line.size()) continue;
+            built_in_names_[std::string(line.substr(0U, t1))] = {std::string(line.substr(t1 + 1U, t2 - t1 - 1U)),
+                                                                truncate_utf8_codepoints(line.substr(t2 + 1U), 18U)};
+        }
     }
 
     [[nodiscard]] static bool has_non_ascii(std::string_view s) noexcept {
@@ -948,13 +990,33 @@ public:
         return true;
     }
 
+    // The position after `"key":` at `depth` levels of brackets, or npos. A label that reads like a
+    // key ("shift", "theme") is a value, or deeper, and never matches.
+    static std::size_t find_json_key(std::string_view json, std::string_view key, int depth) noexcept {
+        int at = 0;
+        for (std::size_t i = 0; i < json.size(); ++i) {
+            const char c = json[i];
+            if (c == '{' || c == '[') {
+                ++at;
+            } else if (c == '}' || c == ']') {
+                --at;
+            } else if (c == '"') {
+                const std::size_t begin = ++i;
+                while (i < json.size() && json[i] != '"') i += json[i] == '\\' ? 2U : 1U;
+                if (i >= json.size()) return std::string_view::npos;
+                if (at != depth || json.substr(begin, i - begin) != key) continue;
+                std::size_t p = i + 1U;
+                while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\n' || json[p] == '\r')) ++p;
+                if (p < json.size() && json[p] == ':') return p + 1U;
+            }
+        }
+        return std::string_view::npos;
+    }
+
+    // `obj`: the inside of an object, without its brackets.
     static std::string extract_json_string_field(std::string_view obj, std::string_view key) {
-        const std::string needle = "\"" + std::string(key) + "\"";
-        std::size_t pos = obj.find(needle);
+        std::size_t pos = find_json_key(obj, key, 0);
         if (pos == std::string_view::npos) return {};
-        pos = obj.find(':', pos + needle.size());
-        if (pos == std::string_view::npos) return {};
-        ++pos;
         while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t')) ++pos;
         if (pos >= obj.size() || obj[pos] != '"') return {};
         ++pos;
@@ -1000,12 +1062,8 @@ public:
     }
 
     static int extract_json_int_field(std::string_view obj, std::string_view key, int fallback) noexcept {
-        const std::string needle = "\"" + std::string(key) + "\"";
-        std::size_t pos = obj.find(needle);
+        std::size_t pos = find_json_key(obj, key, 0);
         if (pos == std::string_view::npos) return fallback;
-        pos = obj.find(':', pos + needle.size());
-        if (pos == std::string_view::npos) return fallback;
-        ++pos;
         while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t')) ++pos;
         if (pos >= obj.size()) return fallback;
         if (obj.substr(pos, 4U) == "true") return 1;
@@ -1060,6 +1118,16 @@ public:
                 out += ",\"rim\":";
                 append_json_escaped(out, rgb_to_hex(b.custom_rim_r, b.custom_rim_g, b.custom_rim_b));
             }
+            out.push_back('}');
+        }
+        for (const auto& [id, name] : kWheelLabels) {  // only the player's own names
+            const std::string& label = *wheel_label_slot_locked(id);
+            if (label == name) continue;
+            if (!first_meta) out.push_back(',');
+            first_meta = false;
+            append_json_escaped(out, id);
+            out += ":{\"label\":";
+            append_json_escaped(out, label);
             out.push_back('}');
         }
         out += "},\"theme\":{\"fill\":";
@@ -1127,7 +1195,7 @@ public:
             buttons_.resize(user_start_index_);
             recompute_modifiers_locked();
         }
-        std::size_t pos = json.find("\"meta\"");
+        std::size_t pos = find_json_key(json, "meta", 1);
         if (pos == std::string_view::npos) return;
         const std::string needle = "\"" + std::string(kUserButtonPrefix);
         while (buttons_.size() - user_start_index_ < kMaxUserButtons &&
@@ -1184,7 +1252,7 @@ public:
         };
 
         // 1. Parse `"buttons": { "id": [nx, ny, size, vis], ... }`
-        const std::size_t bpos = json.find("\"buttons\"");
+        const std::size_t bpos = find_json_key(json, "buttons", 1);
         if (bpos != std::string_view::npos) {
             const std::size_t open = json.find('{', bpos);
             if (open != std::string_view::npos) {
@@ -1226,8 +1294,9 @@ public:
         }
 
         // 2. Parse optional `"meta": { "id": { "label": "...", "icon": "...", "custom_icon": 1, "fill": "#..", "rim": "#.." } }`
-        const std::size_t mpos = json.find("\"meta\"");
+        const std::size_t mpos = find_json_key(json, "meta", 1);
         if (mpos != std::string_view::npos) {
+            reset_wheel_labels_locked();  // a wedge the layout does not name has its built-in name
             const std::size_t open = json.find('{', mpos);
             if (open != std::string_view::npos) {
                 std::size_t pos = open + 1U;
@@ -1290,7 +1359,7 @@ public:
         }
 
         // 3. Parse optional `"theme": { "fill": "#..", ... }`
-        const std::size_t tpos = json.find("\"theme\"");
+        const std::size_t tpos = find_json_key(json, "theme", 1);
         if (tpos != std::string_view::npos) {
             const std::size_t open = json.find('{', tpos);
             const std::size_t close = open == std::string_view::npos ? std::string_view::npos : find_json_object_end(json, open);
@@ -1323,7 +1392,9 @@ public:
         std::vector<CustomIconButtonPos> out;
         if (viewport_w == 0U || viewport_h == 0U) return out;
         const std::lock_guard<std::mutex> lock(m_);
-        if (!cfg_.show_touch_controls || input_mode_ != ActiveInputMode::touch) return out;
+        const bool touch_ui = cfg_.show_touch_controls && input_mode_ == ActiveInputMode::touch;
+        const bool pad_wheel = input_mode_ == ActiveInputMode::gamepad && radial_pointer_ == kPadRadialPointer;
+        if (!touch_ui && !pad_wheel) return out;  // a controller's wheel has names too, but no buttons
         float rx = 0.0F;
         float ry = 0.0F;
         float rw = static_cast<float>(viewport_w);
@@ -1346,8 +1417,9 @@ public:
         const float short_side = std::min(rw, rh);
         const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
         for (const auto& b : buttons_) {
-            if (!is_button_visible_locked(b)) continue;
-            const bool need_unicode_label = cfg_.show_button_labels && !b.label.empty() && has_non_ascii(b.label);
+            if (!touch_ui || !is_button_visible_locked(b)) continue;
+            const std::string& label = shown_name_locked(b.id, b.label);
+            const bool need_unicode_label = cfg_.show_button_labels && !label.empty() && has_non_ascii(label);
             if (!b.custom_icon && !need_unicode_label) continue;
             float cx = 0.0F, cy = 0.0F, cr = 0.0F;
             button_pixel_circle_locked(b, rw, rh, cx, cy, cr);
@@ -1365,7 +1437,7 @@ public:
                 ry + cy,
                 cr,
                 icon_a,
-                need_unicode_label ? b.label : std::string(),
+                need_unicode_label ? label : std::string(),
                 ry + ly,
                 ch,
                 pack_rgb(ic_r, ic_g, ic_b),
@@ -1380,16 +1452,18 @@ public:
             const float uh = rh * (1.0F - safe_area_.top - safe_area_.bottom);
             const float r_out = short_side * (is_orders ? 0.195F : 0.160F) * aspect_button_scale(uw, uh);
             const float r_in = r_out * 0.34F;
-            const bool pad_wheel = (radial_pointer_ == kPadRadialPointer);
-            const float wcx = std::clamp(pad_wheel ? rw * 0.5F : radial_anchor_x_, r_out + 12.0F, rw - r_out - 12.0F);
-            const float wcy = std::clamp(pad_wheel ? rh * 0.5F : radial_anchor_y_, r_out + 12.0F, rh - r_out - 12.0F);
+            // The wheel is placed in the game's pixels, which are fewer than the screen's above 1080p.
+            const float px = screen_w_ > 0 ? rw / static_cast<float>(screen_w_) : 1.0F;
+            const float edge = r_out + 12.0F * px;
+            const float wcx = std::clamp(pad_wheel ? rw * 0.5F : radial_anchor_x_ * px, edge, rw - edge);
+            const float wcy = std::clamp(pad_wheel ? rh * 0.5F : radial_anchor_y_ * px, edge, rh - edge);
             const float step = kTwoPi / static_cast<float>(wedges);
             const float ring_thick = r_out - r_in;
             const float label_h = std::clamp(ring_thick * 0.155F, 10.0F, 14.0F);
             const float mid_r = 0.5F * (r_in + r_out);
             const TouchThemeColors& th = cfg_.theme;
             for (int i = 0; i < wedges; ++i) {
-                const std::string& lbl = is_orders ? orders_wheel_labels_[i] : weapon_wheel_labels_[i];
+                const std::string& lbl = shown_wedge_locked(is_orders, i);
                 if (lbl.empty() || !has_non_ascii(lbl)) continue;
                 const float center_a = -kPi * 0.5F + static_cast<float>(i) * step;
                 const float ix = wcx + std::cos(center_a) * mid_r;
@@ -1411,7 +1485,7 @@ public:
                     pack_rgb(fg_r, fg_g, fg_b),
                 });
             }
-            const std::string& center_lbl = is_orders ? orders_wheel_cancel_label_ : weapon_wheel_next_label_;
+            const std::string& center_lbl = shown_wedge_locked(is_orders, -1);
             if (!center_lbl.empty() && has_non_ascii(center_lbl)) {
                 out.push_back(CustomIconButtonPos{
                     is_orders ? "wheel_orders_cancel" : "wheel_weapon_next",
@@ -1437,9 +1511,18 @@ public:
             battle_ctx_.known_mask |= BattleContextFlags::kCrouchAllowed;
             battle_ctx_.value_mask |= BattleContextFlags::kCrouchAllowed;
         }
+        detected_mod_controls_ = detected;
+        place_detected_mod_controls_locked();
+        detected_mod_controls_json_ = wse::platform::detected_mod_controls_to_json(detected);
+        if (!last_layout_json_.empty()) {
+            (void)import_layout_json_locked(last_layout_json_);
+        }
+    }
+
+    void place_detected_mod_controls_locked() {
         // Populate extra slots 0..9 along the upper-right / mid-left edge cleanly.
         std::size_t slot = 0U;
-        for (const auto& mod_btn : detected.buttons) {
+        for (const auto& mod_btn : detected_mod_controls_.buttons) {
             if (slot >= 10U) break;
             const std::size_t idx = extra_start_index_ + slot;
             if (idx >= buttons_.size()) break;
@@ -1469,10 +1552,6 @@ public:
                 b.latched = false;
             }
         }
-        detected_mod_controls_json_ = wse::platform::detected_mod_controls_to_json(detected);
-        if (!last_layout_json_.empty()) {
-            (void)import_layout_json_locked(last_layout_json_);
-        }
     }
 
     [[nodiscard]] std::string detected_mod_controls_json() const {
@@ -1491,6 +1570,7 @@ public:
         for (auto& b : buttons_) {
             if (b.id == "cheat_menu") b.latched = cheats_expanded_;
         }
+        recompute_modifiers_locked();
     }
     [[nodiscard]] bool cheats_enabled() const {
         const std::lock_guard<std::mutex> lock(m_);
@@ -2401,11 +2481,12 @@ public:
                 wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
                                                ic_r, ic_g, ic_b, icon_a);
             }
-            if (cfg_.show_button_labels && !btn.label.empty() && !has_non_ascii(btn.label)) {
+            const std::string& label = shown_name_locked(btn.id, btn.label);
+            if (cfg_.show_button_labels && !label.empty() && !has_non_ascii(label)) {
                 const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
                 const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
                                                                    : (by - br - ch * 0.72F);
-                wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, ly, ch,
+                wse::platform::emit_touch_label(out_frame, base_vtx, label, bx, ly, ch,
                                                 ic_r, ic_g, ic_b, std::min(0.95F, icon_a));
             }
         }
@@ -2867,6 +2948,7 @@ private:
         if (count_cursor_touches_locked() >= 2U) {
             map_last_tap_valid_ = false;
             clear_map_pan_keys_locked();
+            end_map_look_drag_locked();  // the gesture presses the button itself when it turns the camera
             two_finger_gesture_active_ = true;
             // Cancel any pending single-finger tap cleanly when second finger lands for pinch/rotate.
             if (tap_phase_ == TapPhase::hover_then_down) {
@@ -2897,6 +2979,7 @@ private:
         if (scene_ == TouchScene::campaign_map && map_look_mode_) {
             map_last_tap_valid_ = false;
             set_mouse_button_locked(1, true);
+            map_look_rmb_ = true;
             return;
         }
 
@@ -3180,7 +3263,7 @@ private:
                     return;
                 }
                 if (scene_ == TouchScene::campaign_map && map_look_mode_) {
-                    set_mouse_button_locked(1, false);
+                    end_map_look_drag_locked();
                     return;
                 }
                 if (canceled) {
@@ -3286,11 +3369,13 @@ private:
         }
         case OverlayActionKind::map_look_toggle:
             clear_map_pan_keys_locked();
+            end_map_look_drag_locked();
             map_look_mode_ = !map_look_mode_;
             b.latched = map_look_mode_;
             break;
         case OverlayActionKind::map_camera_action:
             clear_map_pan_keys_locked();
+            end_map_look_drag_locked();
             if (map_look_mode_) {
                 map_look_mode_ = false;
                 for (auto& ob : buttons_) {
@@ -3298,8 +3383,7 @@ private:
                 }
             }
             // Home recenters/snaps camera on the player party (Space is reserved for Rest/Pause).
-            set_key_locked(dik::kHome, true);
-            pulse_release_dik_ = dik::kHome;
+            pulse_key_locked(dik::kHome);
             break;
         case OverlayActionKind::map_stop_rest:
             set_key_locked(dik::kSpace, true);
@@ -3307,14 +3391,12 @@ private:
         case OverlayActionKind::trade_take_all:
             pulse_release_ctrl_ = true;
             recompute_modifiers_locked();
-            set_key_locked(dik::kA, true);
-            pulse_release_dik_ = dik::kA;
+            pulse_key_locked(dik::kA);
             break;
         case OverlayActionKind::trade_give_all:
             pulse_release_ctrl_ = true;
             recompute_modifiers_locked();
-            set_key_locked(dik::kD, true);
-            pulse_release_dik_ = dik::kD;
+            pulse_key_locked(dik::kD);
             break;
         case OverlayActionKind::scene_cycle: {
             const TouchScene prev = scene_;
@@ -3344,18 +3426,19 @@ private:
         case OverlayActionKind::cheat_menu_toggle:
             cheats_expanded_ = !cheats_expanded_;
             b.latched = cheats_expanded_;
+            recompute_modifiers_locked();  // a latched Ctrl button that is hidden lets go
             break;
         case OverlayActionKind::mod_menu_toggle:
             mods_expanded_ = !mods_expanded_;
             b.latched = mods_expanded_;
+            recompute_modifiers_locked();
             break;
         case OverlayActionKind::cheat_chord_pulse:
             pulse_release_ctrl_ = b.need_ctrl;
             pulse_release_shift_ = b.need_shift;
             pulse_release_alt_ = b.need_alt;
             recompute_modifiers_locked();
-            set_key_locked(b.dik_code, true);
-            pulse_release_dik_ = b.dik_code;
+            pulse_key_locked(b.dik_code);
             break;
         case OverlayActionKind::none:
         default:
@@ -3392,6 +3475,19 @@ private:
         default:
             break;
         }
+    }
+
+    // Map Look holds the right mouse button for one finger. However that ends, the button goes up.
+    void end_map_look_drag_locked() {
+        if (map_look_rmb_) set_mouse_button_locked(1, false);
+        map_look_rmb_ = false;
+    }
+
+    // Presses `dik` until the next frame. A second one in the same frame lets the first go.
+    void pulse_key_locked(std::uint8_t dik) {
+        if (pulse_release_dik_ != 0U && pulse_release_dik_ != dik) set_key_locked(pulse_release_dik_, false);
+        set_key_locked(dik, true);
+        pulse_release_dik_ = dik;
     }
 
     void on_scene_changed_locked(TouchScene prev, TouchScene next) {
@@ -3444,6 +3540,7 @@ private:
         }
         if (next != TouchScene::campaign_map) {
             clear_map_pan_keys_locked();
+            end_map_look_drag_locked();
             map_look_mode_ = false;
             map_last_tap_valid_ = false;
             if (two_finger_rmb_) {
@@ -3484,6 +3581,8 @@ private:
         }
         if (input_mode_ == ActiveInputMode::gamepad) {
             release_gamepad_state_locked();
+            // The button that opened this window is still down: it counts again once it was let go.
+            if (!within_battle) pad_scene_suppress_ = pad_bits(pads_[0]);
         }
         recompute_modifiers_locked();
     }
@@ -3755,7 +3854,7 @@ private:
             const float ix = cx + std::cos(center_a) * mid_r;
             const float iy = cy + std::sin(center_a) * mid_r;
             const Icon ic = is_orders ? kOrdersIcons[i] : kWeaponIcons[i];
-            const std::string& lbl = is_orders ? orders_wheel_labels_[i] : weapon_wheel_labels_[i];
+            const std::string& lbl = shown_wedge_locked(is_orders, i);
             const float fg_r = sel ? th.active_icon_r : th.icon_r;
             const float fg_g = sel ? th.active_icon_g : th.icon_g;
             const float fg_b = sel ? th.active_icon_b : th.icon_b;
@@ -3780,7 +3879,7 @@ private:
                                        is_orders ? Icon::banner_orders : Icon::switch_weapon,
                                        cx, cy - label_h * 0.55F, r_in * 0.34F,
                                        th.active_icon_r, th.active_icon_g, th.active_icon_b, 0.95F);
-        const std::string& center_lbl = is_orders ? orders_wheel_cancel_label_ : weapon_wheel_next_label_;
+        const std::string& center_lbl = shown_wedge_locked(is_orders, -1);
         if (!center_lbl.empty() && !has_non_ascii(center_lbl)) {
             wse::platform::emit_touch_label(out_frame, base_vtx, center_lbl,
                                             cx, cy + r_in * 0.42F, std::max(9.0F, label_h * 0.85F),
@@ -3984,6 +4083,14 @@ private:
         cfg_.gamepad_deadzone = std::clamp(cfg_.gamepad_deadzone, 0.05F, 0.45F);
         cfg_.gamepad_sensitivity = std::clamp(cfg_.gamepad_sensitivity, 0.25F, 2.5F);
         sync_trade_ctrl_mode_locked();
+        if (cfg_.reduce_map_buttons_to_gestures && map_look_mode_) {
+            // The button that turns Map Look off is hidden from now on.
+            end_map_look_drag_locked();
+            map_look_mode_ = false;
+            for (auto& b : buttons_) {
+                if (b.action == OverlayActionKind::map_look_toggle) b.latched = false;
+            }
+        }
         if (!cfg_.gamepad_enabled) {
             release_gamepad_state_locked();
         }
@@ -4064,7 +4171,8 @@ private:
         std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>& queued_msgs,
         std::string& out_ui_action) {
         using A = PadAction;
-        const std::uint16_t now_bits = pad_bits(cur);
+        pad_scene_suppress_ = static_cast<std::uint16_t>(pad_scene_suppress_ & pad_bits(cur));
+        const auto now_bits = static_cast<std::uint16_t>(pad_bits(cur) & ~pad_scene_suppress_);
         const std::uint16_t was_bits = pad_bits(prev);
 
         if ((now_bits & pad_btn::kBack) != 0U && (was_bits & pad_btn::kBack) == 0U) {
@@ -4248,7 +4356,7 @@ private:
             std::swap(lx, rx);
             std::swap(ly, ry);
         }
-        const std::uint16_t bits = pad_bits(pad);
+        const auto bits = static_cast<std::uint16_t>(pad_bits(pad) & ~pad_scene_suppress_);
         const bool battle = (scene_ == TouchScene::battle || scene_ == TouchScene::orders);
         const bool map_pan_active =
             (scene_ == TouchScene::campaign_map) && pad_held_locked(PadAction::map_pan, bits);
@@ -4361,6 +4469,7 @@ private:
     void init_default_buttons() {
         using Icon = wse::platform::TouchIconId;
         buttons_.clear();
+        reset_wheel_labels_locked();
         auto add = [&](TouchButtonSpec b) { buttons_.push_back(std::move(b)); };
 
         // Global corner buttons: top-left pauses / opens Warband's actual ESC game menu
@@ -4510,6 +4619,7 @@ private:
     PadBindings pad_bind_ = default_pad_bindings();
     std::uint16_t pad_combo_suppress_ = 0U;
     std::array<bool, kPadActionCount> pad_prev_action_held_{};
+    std::uint16_t pad_scene_suppress_ = 0U;  // held since before the last change of scene
     std::vector<bool> pad_prev_custom_held_;
     std::vector<bool> pad_custom_latched_;
     std::string detected_mod_controls_json_;
@@ -4588,6 +4698,7 @@ private:
     bool tap_rmb_ = false;
     bool tap_ctrl_ = false;
     bool two_finger_rmb_ = false;
+    bool map_look_rmb_ = false;
     bool two_finger_gesture_active_ = false;
     bool two_finger_moved_ = false;  // since the second finger landed
     bool map_last_tap_valid_ = false;
@@ -4602,6 +4713,18 @@ private:
     bool cheats_expanded_ = false;
     std::size_t detected_mod_count_ = 0U;
     bool mods_expanded_ = false;
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kWheelLabels{{
+        {"wheel_orders_0", "CHARGE"}, {"wheel_orders_1", "FOLLOW"}, {"wheel_orders_2", "HOLD"},
+        {"wheel_orders_3", "CAV"}, {"wheel_orders_4", "ARCH"}, {"wheel_orders_5", "INF"},
+        {"wheel_orders_cancel", "CANCEL"},
+        {"wheel_weapon_0", "MODE"}, {"wheel_weapon_1", "KICK"}, {"wheel_weapon_2", "DROP"},
+        {"wheel_weapon_3", "SHIELD"}, {"wheel_weapon_next", "NEXT"}}};
+    void reset_wheel_labels_locked() {
+        for (const auto& [id, name] : kWheelLabels) *wheel_label_slot_locked(id) = name;
+    }
+    [[nodiscard]] const std::string* wheel_label_slot_locked(std::string_view id) const noexcept {
+        return const_cast<RecompInputHub*>(this)->wheel_label_slot_locked(id);
+    }
     std::string* wheel_label_slot_locked(std::string_view id) noexcept {
         if (id == "wheel_orders_cancel") return &orders_wheel_cancel_label_;
         if (id == "wheel_weapon_next") return &weapon_wheel_next_label_;
@@ -4614,10 +4737,31 @@ private:
         return nullptr;
     }
 
-    std::array<std::string, 6> orders_wheel_labels_{"CHARGE", "FOLLOW", "HOLD", "CAV", "ARCH", "INF"};
-    std::string orders_wheel_cancel_label_{"CANCEL"};
-    std::array<std::string, 4> weapon_wheel_labels_{"MODE", "KICK", "DROP", "SHIELD"};
-    std::string weapon_wheel_next_label_{"NEXT"};
+    // The name to draw for a button or wedge whose stored name is `label` (`set_built_in_names`).
+    [[nodiscard]] const std::string& shown_name_locked(const std::string& id, const std::string& label) const {
+        const auto it = built_in_names_.find(id);
+        return it != built_in_names_.end() && it->second.english == label ? it->second.shown : label;
+    }
+    // Wedge -1 is the middle of the wheel.
+    [[nodiscard]] const std::string& shown_wedge_locked(bool orders, int wedge) const {
+        if (wedge < 0) {
+            return orders ? shown_name_locked("wheel_orders_cancel", orders_wheel_cancel_label_)
+                          : shown_name_locked("wheel_weapon_next", weapon_wheel_next_label_);
+        }
+        const auto i = static_cast<std::size_t>(wedge);
+        return orders ? shown_name_locked("wheel_orders_" + std::to_string(wedge), orders_wheel_labels_[i])
+                      : shown_name_locked("wheel_weapon_" + std::to_string(wedge), weapon_wheel_labels_[i]);
+    }
+
+    struct BuiltInName {
+        std::string english;
+        std::string shown;
+    };
+    std::unordered_map<std::string, BuiltInName> built_in_names_;
+    std::array<std::string, 6> orders_wheel_labels_;  // `kWheelLabels` until the player names them
+    std::string orders_wheel_cancel_label_;
+    std::array<std::string, 4> weapon_wheel_labels_;
+    std::string weapon_wheel_next_label_;
     RadialMode radial_mode_ = RadialMode::none;
     int radial_pointer_ = -1;
     std::uint32_t radial_down_ms_ = 0U;
@@ -4639,6 +4783,7 @@ private:
     float pinch_start_dist_ = 0.0F;
     std::uint32_t last_tick_ms_ = 0U;
     std::string last_layout_json_;
+    wse::platform::DetectedModControls detected_mod_controls_;
     bool edit_mode_ = false;
     int edit_drag_pointer_ = -1;
     std::size_t edit_selected_btn_ = static_cast<std::size_t>(-1);

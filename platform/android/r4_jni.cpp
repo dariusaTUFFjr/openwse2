@@ -93,6 +93,24 @@ using wse::platform::android_jni::utf8_to_jstring;
 
 constexpr const char* kTag = "WSE2-R4";
 
+// This thread's JNI environment, attaching the thread when needed. A thread attached here detaches
+// as it ends: Android stops the app when a thread exits still attached.
+JNIEnv* thread_env(JavaVM* vm) {
+    void* raw = nullptr;
+    if (vm->GetEnv(&raw, JNI_VERSION_1_6) == JNI_OK && raw != nullptr) return static_cast<JNIEnv*>(raw);
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
+    struct Detach {
+        JavaVM* vm = nullptr;
+        ~Detach() {
+            if (vm != nullptr) vm->DetachCurrentThread();
+        }
+    };
+    static thread_local Detach detach;
+    detach.vm = vm;
+    return env;
+}
+
 // The install folder through `WseSafBridge`'s instance methods, from any thread: each call gets
 // the calling thread's JNIEnv, attaching it to the JVM the first time (guest threads are host
 // threads; the run ends the process, so none is detached). Read-only: the run never writes the
@@ -209,10 +227,7 @@ public:
 
 private:
     [[nodiscard]] JNIEnv* this_env() const {
-        void* raw = nullptr;
-        if (vm_->GetEnv(&raw, JNI_VERSION_1_6) == JNI_OK && raw != nullptr) return static_cast<JNIEnv*>(raw);
-        JNIEnv* env = nullptr;
-        return vm_->AttachCurrentThread(&env, nullptr) == JNI_OK ? env : nullptr;
+        return thread_env(vm_);
     }
 
     JavaVM* vm_ = nullptr;
@@ -269,6 +284,7 @@ public:
         return ok;
     }
     bool write_file(std::string_view p, std::span<const std::uint8_t> d) override { return locked([&] { return inner_.write_file(p, d); }); }
+    bool append_file(std::string_view p, std::span<const std::uint8_t> d) override { return locked([&] { return inner_.append_file(p, d); }); }
     bool remove_file(std::string_view p) override { return locked([&] { return inner_.remove_file(p); }); }
     bool list_dir(std::string_view p, std::vector<wse::platform::VfsEntry>& out) override {
         return locked([&] { return inner_.list_dir(p, out); });
@@ -328,9 +344,9 @@ void write_small_file(const std::filesystem::path& p, const std::string& bytes) 
 // The saved folder index started this launch: walks the folder again on a background thread and,
 // when anything differs, takes the new index (unless the game changed the index meanwhile, when
 // the saved one is dropped so the next launch walks the folder) and saves it for the next launch.
-void check_saf_index_later(JavaVM* vm, std::shared_ptr<wse::platform::SafTreeBackend> backend,
+void check_saf_index_later(std::shared_ptr<wse::platform::SafTreeBackend> backend,
                            wse::platform::SafVfs& live, LockedVfs& lock, std::filesystem::path index_file) {
-    std::thread([vm, backend = std::move(backend), &live, &lock, index_file = std::move(index_file)] {
+    std::thread([backend = std::move(backend), &live, &lock, index_file = std::move(index_file)] {
         (void)setpriority(PRIO_PROCESS, 0, 10);  // behind the game's own loading
         const auto t0 = std::chrono::steady_clock::now();
         const std::uint64_t gen0 = lock.with_lock([&] { return live.index_generation(); });
@@ -358,7 +374,6 @@ void check_saf_index_later(JavaVM* vm, std::shared_ptr<wse::platform::SafTreeBac
             std::snprintf(buf, sizeof(buf), " (%.1f s)\n", secs);
             report(std::string("install: background folder check: ") + what + buf);
         }
-        vm->DetachCurrentThread();  // the backend attached this thread to call into Java
     }).detach();
 }
 
@@ -424,12 +439,7 @@ public:
 
 private:
     [[nodiscard]] JNIEnv* attach_env() const {
-        JNIEnv* env = nullptr;
-        void* raw = nullptr;
-        if (vm_->GetEnv(&raw, JNI_VERSION_1_6) == JNI_OK && raw != nullptr) {
-            return static_cast<JNIEnv*>(raw);
-        }
-        return (vm_->AttachCurrentThread(&env, nullptr) == JNI_OK) ? env : nullptr;
+        return thread_env(vm_);
     }
 
     JavaVM* vm_ = nullptr;
@@ -1110,7 +1120,8 @@ void log_memory_line() {
         const std::uint64_t pdec = ls.play_decodes.exchange(0U);
         const std::uint64_t pdec_ms = ls.play_decode_ns.exchange(0U) / 1000000U;
         const std::uint64_t pdec_max_ms = ls.play_decode_max_ns.exchange(0U) / 1000000U;
-        report("audio: underruns=" + std::to_string(ur) + " silent_ms=" + std::to_string(ur_frames / 48U) +
+        report("audio: underruns=" + std::to_string(ur) +
+               " phone_buffer_empty=" + std::to_string(wse::platform::AAudioDevice::xruns().exchange(0U)) + " silent_ms=" + std::to_string(ur_frames / 48U) +
                " mixer_max_gap_ms=" + std::to_string(gap_us / 1000) + " sounds_created=" + std::to_string(creates) +
                " create_ms=" + std::to_string(create_ms) + " first_play_reads=" + std::to_string(pread) +
                " read_ms=" + std::to_string(pread_ms) + " read_max_ms=" + std::to_string(pread_max_ms) +
@@ -1177,6 +1188,7 @@ void start_memory_logger() {
     }).detach();
 }
 ANativeWindow* g_pending_window = nullptr;
+bool g_surface_told = false;  // `nativeSetSurface` ran: it knows better than the surface the start was given
 std::unique_ptr<wse::platform::android_perf::PerformanceHintSession> g_adpf_session;
 std::atomic<bool> g_notified_first_frame{false};
 
@@ -1289,7 +1301,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         saf_check_started = true;  // the install objects above live for the process from here on
         JavaVM* vm = nullptr;
         if (env->GetJavaVM(&vm) == JNI_OK) {
-            check_saf_index_later(vm, saf_backend, *saf_vfs, *install, work / "saf_index.bin");
+            check_saf_index_later(saf_backend, *saf_vfs, *install, work / "saf_index.bin");
         }
     }
     install_cache.reset();
@@ -1307,7 +1319,9 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         std::error_code uec;
         fs::create_directories(user_root, uec);
     }
-    static wse::platform::HostVfs user(user_root);
+    // The game's threads, the sound loader and the registry all use it; `HostVfs` has no lock.
+    static wse::platform::HostVfs user_base(user_root);
+    static LockedVfs user(user_base);
     {
         const std::lock_guard<std::mutex> lock(g_audio_m);
         g_audio_install_vfs = game_install;
@@ -1687,14 +1701,14 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     ANativeWindow* init_win = (jsurface != nullptr) ? ANativeWindow_fromSurface(env, jsurface) : nullptr;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
-        if (init_win == nullptr && g_pending_window != nullptr) {
+        if (g_surface_told) {  // the surface changed, or went away, while the game was starting
+            if (init_win != nullptr) ANativeWindow_release(init_win);
             init_win = g_pending_window;
             g_pending_window = nullptr;
+            g_surface_told = false;  // from here on: told again before the backend is there (below)
         }
-    }
-    {
-        const std::lock_guard<std::mutex> lock(g_pause_m);
-        g_activity_paused = false;
+        // `g_activity_paused` stays as the activity last set it: the player may have left already.
+        const std::lock_guard<std::mutex> pause_lock(g_pause_m);
         g_has_surface = (init_win != nullptr);
         g_shutting_down = false;
         g_paused_duration = std::chrono::steady_clock::duration::zero();
@@ -1718,6 +1732,15 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     wse::recomp::shim::RecompInputHub::shared().set_ui_action_sink([hud](std::string_view act) {
         if (hud) hud->ui_action(act);
     });
+    wse::recomp::shim::Files::on_save_failed.store([] {
+        report("save: could not write the savegame (storage full?)\n");
+        std::shared_ptr<HudNotifier> to;
+        {
+            const std::lock_guard<std::mutex> lock(g_audio_m);
+            to = g_active_hud;
+        }
+        if (to) to->ui_action("save_failed");
+    }, std::memory_order_release);
     report("screen: " + std::to_string(wse::recomp::shim::screen_size().width) + "x" +
            std::to_string(wse::recomp::shim::screen_size().height) + "\n");
 
@@ -1788,6 +1811,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         if (hud && !g_notified_first_frame.exchange(true)) {
             hud->ui_action("first_frame");
         }
+        wse::recomp::game_native::opt::apply_frame_limit();
         std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
         wse::platform::VulkanD3d9Backend::FrameTimings cur_ft{};
         {
@@ -2255,11 +2279,17 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         init_win = nullptr;
     }
     ANativeWindow* late_win = nullptr;
+    bool surface_lost = false;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
         g_vk_backend = vk_backend;
         late_win = g_pending_window;
+        surface_lost = g_surface_told && late_win == nullptr;
         g_pending_window = nullptr;
+        if (late_win != nullptr) {
+            const std::lock_guard<std::mutex> pause_lock(g_pause_m);
+            g_has_surface = true;
+        }
     }
     if (late_win != nullptr) {
         const int lw = ANativeWindow_getWidth(late_win);
@@ -2271,13 +2301,11 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             // The touch surface stays the view's size (nativeSetSurfaceSize): with a capped
             // render size the window's buffer is smaller than the view the touches come from.
         }
-        {
-            const std::lock_guard<std::mutex> lock(g_pause_m);
-            g_has_surface = true;
-        }
         g_pause_cv.notify_all();
         vk_backend->set_native_window(late_win);
         ANativeWindow_release(late_win);
+    } else if (surface_lost) {
+        vk_backend->set_native_window(nullptr);  // it went away while the backend was made with it
     }
 
     // Wire XInput controller rumble into Android haptics when available.
@@ -2394,14 +2422,15 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetSurface(JNIEnv* env, jclass,
                                                                                            jobject jsurface) {
     ANativeWindow* win = (jsurface != nullptr) ? ANativeWindow_fromSurface(env, jsurface) : nullptr;
-    {
-        const std::lock_guard<std::mutex> lock(g_pause_m);
-        g_has_surface = (win != nullptr);
-    }
-    g_pause_cv.notify_all();
     std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
+        g_surface_told = true;
+        {
+            const std::lock_guard<std::mutex> pause_lock(g_pause_m);
+            g_has_surface = (win != nullptr);
+        }
+        g_pause_cv.notify_all();
         if (g_pending_window != nullptr) {
             ANativeWindow_release(g_pending_window);
             g_pending_window = nullptr;
@@ -2742,6 +2771,17 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
 }
 
+// The game's own frame-rate limit (its iMaxFrameRate), changed at the next frame.
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetFrameRateLimit(
+    JNIEnv*, jclass, jint fps) {
+    wse::recomp::game_native::opt::request_frame_limit(static_cast<int>(fps));
+}
+
+// 0 = no limit, -1 = not known (no frame yet, or a WSE2 build without the names).
+extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_nativeGetFrameRateLimit(JNIEnv*, jclass) {
+    return static_cast<jint>(wse::recomp::game_native::opt::frame_limit());
+}
+
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetLayoutEditMode(
     JNIEnv*, jclass, jboolean enabled) {
     wse::recomp::shim::RecompInputHub::shared().set_edit_mode(enabled == JNI_TRUE);
@@ -2765,6 +2805,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_wse2_android_launcher_R4Native_na
     JNIEnv* env, jclass, jstring jjson) {
     const std::string json = jstring_to_utf8(env, jjson);
     return wse::recomp::shim::RecompInputHub::shared().import_layout_json(json) ? JNI_TRUE : JNI_FALSE;
+}
+
+// The built-in button names in the app's language (`RecompInputHub::set_built_in_names`).
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetBuiltInButtonNames(
+    JNIEnv* env, jclass, jstring jspec) {
+    wse::recomp::shim::RecompInputHub::shared().set_built_in_names(jstring_to_utf8(env, jspec));
 }
 
 // Controller editor bindings for the running module: "attack=RT;jump=A;...;swap_sticks=0".

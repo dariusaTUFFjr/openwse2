@@ -68,4 +68,6 @@
     <string name="ingame_mod_keys_body">%1$s — コントローラーに未割り当て</string>
     <string name="ingame_mod_keys_setup">設定</string>
     <string name="ingame_mod_keys_dismiss">閉じる</string>
+    <string name="ingame_toast_save_failed">セーブできませんでした。空き容量を増やしてから、もう一度セーブしてください。</string>
+    <string name="saves_mirror_write_failed">ミラーフォルダーに書き込めませんでした。</string>
 </resources>

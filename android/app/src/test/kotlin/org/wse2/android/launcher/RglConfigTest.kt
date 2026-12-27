@@ -40,6 +40,19 @@ class RglConfigTest {
     }
 
     @Test
+    fun theInGameFrameRateLimitChangesOnlyItsOwnLine() {
+        val dir = tempFilesDir()
+        assertFalse(RglConfigStore.saveActiveFrameRateLimit(dir, 90))
+        val file = RglConfigStore.configFile(dir)
+        assertFalse(file.exists())
+        file.parentFile!!.mkdirs()
+        file.writeText(wse2Ini)
+        assertTrue(RglConfigStore.saveActiveFrameRateLimit(dir, 90))
+        assertEquals(wse2Ini.replace("iMaxFrameRate=60", "iMaxFrameRate=90"), file.readText())
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun theFileIsTheOneWse2Reads() {
         val path = RglConfigStore.configFile(java.io.File("x")).path.replace('\\', '/')
         assertTrue(path, path.endsWith("wse2/user/Documents/Mount&Blade Warband WSE2/rgl_config.ini"))

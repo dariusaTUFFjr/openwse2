@@ -2981,7 +2981,9 @@ struct VulkanD3d9Backend::Impl {
             post_bars[1].dstAccessMask = 0U;
 
             vk.cmd_pipeline_barrier(frame_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0U, 0U, nullptr, 0U, nullptr,
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |  // the source image is drawn to again
+                                        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                    0U, 0U, nullptr, 0U, nullptr,
                                     2U, post_bars.data());
             if (src_img == bb_img) bb_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
@@ -3315,6 +3317,9 @@ struct VulkanD3d9Backend::Impl {
 
     void shutdown() noexcept {
         if (!initialized) return;
+#ifdef __ANDROID__
+        if (!gpu_ready) stop_cpu_presenter_locked();  // the device was lost: nothing below stops it
+#endif
         if (gpu_ready && h.device != VK_NULL_HANDLE) {
             if (vk.device_wait_idle != nullptr) (void)vk.device_wait_idle(h.device);
 #ifdef __ANDROID__
@@ -5442,6 +5447,7 @@ void main() {
         last_vs_const_gen = 0U;
         last_ps_const_gen = 0U;
         bound_ubo_offs = {UINT32_MAX, UINT32_MAX};
+        pre_b_ubo = {UINT32_MAX, UINT32_MAX};
         return true;
     }
 
@@ -10239,6 +10245,8 @@ void VulkanD3d9Backend::set_native_window(void* native_window) noexcept {
     if (impl_->gpu_ready) {
         impl_->flush_frame_if_recording();
         impl_->teardown_android_presentation_locked();
+    } else {
+        impl_->stop_cpu_presenter_locked();  // the device was lost: its thread may still hold the window
     }
     if (impl_->active_window != nullptr) {
         ANativeWindow_release(impl_->active_window);

@@ -29,6 +29,9 @@ public:
     static std::atomic<std::uint64_t>& underruns() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
     static std::atomic<std::uint64_t>& underrun_frames() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
 
+    // Times the phone's own buffer ran empty although the callback had sound to give (`tune_buffer`).
+    static std::atomic<std::uint64_t>& xruns() noexcept { static std::atomic<std::uint64_t> n{0}; return n; }
+
     explicit AAudioDevice(bool low_latency = true) : low_latency_(low_latency) {}
     AAudioDevice(const AAudioDevice&) = delete;
     AAudioDevice& operator=(const AAudioDevice&) = delete;
@@ -48,7 +51,9 @@ public:
     // audio-server disconnect (`AAUDIO_ERROR_DISCONNECTED`). Safe to call periodically.
     bool recover_if_needed() {
         bool need = needs_reopen_.exchange(false, std::memory_order_acq_rel);
-        if (!need && stream_ != nullptr) {
+        if (!need && stream_ == nullptr) {
+            need = true;  // the last reopen failed (no audio route yet): try again
+        } else if (!need) {
             const aaudio_stream_state_t st = AAudioStream_getState(stream_);
             if (st == AAUDIO_STREAM_STATE_DISCONNECTED || st == AAUDIO_STREAM_STATE_CLOSED) {
                 need = true;
@@ -95,6 +100,7 @@ public:
         if (frames == 0U) {
             return true;
         }
+        tune_buffer();
         const std::size_t r = read_pos_.load(std::memory_order_acquire);
         const std::size_t w = write_pos_.load(std::memory_order_relaxed);
         const std::size_t used = w - r;
@@ -134,13 +140,29 @@ public:
         if (paused) {
             AAudioStream_requestPause(stream_);
         } else {
-            AAudioStream_requestStart(stream_);
+            // A start can fail when the route changed while paused; the worker then opens a new stream.
+            if (AAudioStream_requestStart(stream_) != AAUDIO_OK) needs_reopen_.store(true, std::memory_order_release);
         }
     }
 
     [[nodiscard]] const char* backend_name() const noexcept override { return "Android AAudio"; }
 
 private:
+    // The phone plays a short buffer ahead. When it ran empty (a crackle) that buffer grows by one
+    // burst, as AAudio's documentation advises. Mixer thread.
+    void tune_buffer() {
+        if (stream_ == nullptr) return;
+        const std::int32_t n = AAudioStream_getXRunCount(stream_);
+        if (n <= last_xruns_) return;
+        xruns().fetch_add(static_cast<std::uint64_t>(n - last_xruns_), std::memory_order_relaxed);
+        last_xruns_ = n;
+        const std::int32_t burst = AAudioStream_getFramesPerBurst(stream_);
+        const std::int32_t size = AAudioStream_getBufferSizeInFrames(stream_);
+        if (burst > 0 && size > 0 && size + burst <= AAudioStream_getBufferCapacityInFrames(stream_)) {
+            (void)AAudioStream_setBufferSizeInFrames(stream_, size + burst);
+        }
+    }
+
     static aaudio_data_callback_result_t data_callback(AAudioStream*, void* user_data,
                                                        void* audio_data, int32_t num_frames) {
         auto* self = static_cast<AAudioDevice*>(user_data);
@@ -220,6 +242,7 @@ private:
             paused_.store(false, std::memory_order_relaxed);
         }
         stream_ = stream;
+        last_xruns_ = 0;
 
         if (AAudioStream_requestStart(stream_) != AAUDIO_OK) {
             AAudioStream_close(stream_);
@@ -235,6 +258,7 @@ private:
     AudioDeviceSpec spec_{};
     bool open_ = false;
     bool low_latency_ = true;
+    std::int32_t last_xruns_ = 0;
     std::size_t ring_frames_ = 0U;
     std::size_t ring_mask_ = 0U;
     std::vector<float> ring_;

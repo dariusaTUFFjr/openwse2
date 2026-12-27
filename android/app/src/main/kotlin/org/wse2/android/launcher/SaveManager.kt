@@ -409,18 +409,26 @@ object SaveManager {
     }
 
     fun writeAtomicWithBackup(target: File, bytes: ByteArray): Boolean {
+        val tmp = File(target.parentFile, "${target.name}.wse_tmp")
         return try {
             target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.wse_tmp")
             tmp.writeBytes(bytes)
             if (target.isFile) {
                 val b1 = File(target.parentFile, "${target.name}.bak1")
                 val b2 = File(target.parentFile, "${target.name}.bak2")
                 val b3 = File(target.parentFile, "${target.name}.bak3")
+                // A copy, so the slot always holds a whole save, whenever the app is killed.
+                val copy = File(target.parentFile, "${target.name}.bak_tmp")
+                val copied = runCatching { target.copyTo(copy, overwrite = true) }.isSuccess
                 if (b3.exists()) b3.delete()
                 if (b2.exists()) b2.renameTo(b3)
                 if (b1.exists()) b1.renameTo(b2)
-                target.renameTo(b1)
+                if (copied) {
+                    copy.renameTo(b1)
+                } else {
+                    copy.delete()  // no room for a copy: the old save itself becomes the backup
+                    target.renameTo(b1)
+                }
             }
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
@@ -428,6 +436,7 @@ object SaveManager {
             }
             true
         } catch (_: Throwable) {
+            tmp.delete()  // half written, most likely because the storage is full
             false
         }
     }
@@ -503,8 +512,11 @@ object SaveManager {
      */
     fun syncSavesToMirror(context: Context, filesDir: File, mirrorTreeUri: Uri): Pair<Int, String> {
         val user = UserStorage.userDir(filesDir)
-        val wse2Docs = File(user, "Documents/Mount&Blade Warband WSE2")
-        if (!wse2Docs.isDirectory) return 0 to AppLanguage.getString(context, R.string.saves_mirror_no_saves)
+        // The second folder is the plain Warband's; its saves get a folder of their own in the mirror.
+        val modDirs = listOf("Mount&Blade Warband WSE2" to "", "Mount&Blade Warband" to " (Warband)").flatMap { (docs, suffix) ->
+            File(user, "Documents/$docs").listFiles()?.filter { it.isDirectory }?.map { it to it.name + suffix } ?: emptyList()
+        }
+        if (modDirs.isEmpty()) return 0 to AppLanguage.getString(context, R.string.saves_mirror_no_saves)
         val prefs = context.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE)
         val bridge = WseSafBridge(context, mirrorTreeUri)
         val rootId = bridge.rootDocumentId()
@@ -524,7 +536,8 @@ object SaveManager {
         val savesRootId = ensureChildDir(rootId, "WSE2_Saves")
             ?: return 0 to AppLanguage.getString(context, R.string.saves_mirror_mkdir_failed)
         var synced = 0
-        for (modDir in wse2Docs.listFiles()?.filter { it.isDirectory } ?: emptyList()) {
+        var failed = false
+        for ((modDir, mirrorName) in modDirs) {
             val sgDir = File(modDir, "Savegames")
             if (!sgDir.isDirectory) continue
             val savFiles = sgDir.listFiles()?.filter {
@@ -532,30 +545,39 @@ object SaveManager {
                     !it.name.equals("new_game.sav", ignoreCase = true)
             } ?: continue
             if (savFiles.isEmpty()) continue
-            val modDocId = ensureChildDir(savesRootId, modDir.name) ?: continue
+            val modDocId = ensureChildDir(savesRootId, mirrorName)
+            val children = modDocId?.let { bridge.listChildren(it) }
+            if (modDocId == null || children == null) {
+                failed = true
+                continue
+            }
             val existingDocs = HashMap<String, String>()
-            for (line in bridge.listChildren(modDocId) ?: emptyArray()) {
+            for (line in children) {
                 val parts = line.split('\t')
                 if (parts.size >= 4 && parts[0] == "0") {
                     existingDocs[parts[3].lowercase()] = parts[2]
                 }
             }
             for (sav in savFiles) {
-                val key = "${modDir.name}/${sav.name}"
+                val key = "$mirrorName/${sav.name}"
                 val stamp = "${sav.length()}:${sav.lastModified()}"
-                if (prefs.getString(key, null) == stamp) continue
                 val existingId = existingDocs[sav.name.lowercase()] ?: ""
-                val written = bridge.writeDocument(modDocId, existingId, sav.name, sav.readBytes())
+                // An unchanged save is copied again when its copy was deleted from the mirror.
+                if (existingId.isNotEmpty() && prefs.getString(key, null) == stamp) continue
+                // One save that cannot be read does not keep the others from being copied.
+                val written = runCatching { bridge.writeDocument(modDocId, existingId, sav.name, sav.readBytes()) }.getOrNull()
                 if (written != null) {
                     prefs.edit().putString(key, stamp).apply()
                     ++synced
+                } else {
+                    failed = true
                 }
             }
         }
-        return synced to if (synced > 0) {
-            AppLanguage.getString(context, R.string.saves_mirror_synced_count, synced)
-        } else {
-            AppLanguage.getString(context, R.string.saves_mirror_up_to_date)
-        }
+        val said = listOfNotNull(
+            if (synced > 0) AppLanguage.getString(context, R.string.saves_mirror_synced_count, synced) else null,
+            if (failed) AppLanguage.getString(context, R.string.saves_mirror_write_failed) else null
+        )
+        return synced to said.joinToString(" ").ifEmpty { AppLanguage.getString(context, R.string.saves_mirror_up_to_date) }
     }
 }

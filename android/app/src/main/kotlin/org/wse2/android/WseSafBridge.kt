@@ -143,11 +143,16 @@ class WseSafBridge(
         if (directRoot != null) {
             val id = existingDocId.ifEmpty { childId(parentDocId, displayName) }
             val f = fileOf(id) ?: return null
+            // Beside the old file and then in its place: a full storage or a kill leaves the old one whole.
+            val tmp = File(f.parentFile, "${f.name}.wse_tmp")
             return try {
-                f.writeBytes(data)
+                tmp.writeBytes(data)
+                if (!tmp.renameTo(f)) f.writeBytes(data)
                 id
             } catch (_: Exception) {
                 null
+            } finally {
+                tmp.delete()  // gone already when the rename worked
             }
         }
         return try {

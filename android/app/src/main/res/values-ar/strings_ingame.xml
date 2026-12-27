@@ -6,4 +6,6 @@
     <string name="ingame_mod_keys_body">%1$s — غير مربوطة بوحدة التحكم بعد</string>
     <string name="ingame_mod_keys_setup">إعداد</string>
     <string name="ingame_mod_keys_dismiss">تجاهل</string>
+    <string name="ingame_toast_save_failed">تعذر حفظ اللعبة. وفّر بعض مساحة التخزين ثم احفظ مرة أخرى.</string>
+    <string name="saves_mirror_write_failed">تعذرت الكتابة في مجلد النسخ.</string>
 </resources>

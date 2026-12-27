@@ -33,6 +33,8 @@ function Fail([string]$text) {
     Read-Host "Press Enter to close" | Out-Null
     exit 1
 }
+# Any other error: say it and wait, or the window opened by the .bat just closes.
+trap { Fail "Something went wrong: $_" }
 function Wsl-Run([string]$script) {
     # Runs a bash script inside WSL as root; returns its exit code (output goes to the screen).
     $tmp = Join-Path $env:TEMP "wse2_prepare_step.sh"
@@ -47,8 +49,12 @@ Say "Preparing Warband (WSE2) for your phone"
 Say "========================================"
 
 # 1. WSL
-$null = & wsl.exe -u root -e true 2>$null
-if ($LASTEXITCODE -ne 0) {
+# With "Stop", Windows PowerShell takes a line wsl.exe writes to stderr for an error and ends here.
+$hasWsl = $false
+$ErrorActionPreference = "Continue"
+try { $null = & wsl.exe -u root -e true 2>$null; $hasWsl = $LASTEXITCODE -eq 0 } catch { }
+$ErrorActionPreference = "Stop"
+if (-not $hasWsl) {
     Fail ("This needs WSL (Windows Subsystem for Linux) with Ubuntu.`n" +
           "Open PowerShell as administrator, run:  wsl --install -d Ubuntu`n" +
           "restart the PC, then run this again.")
@@ -61,27 +67,28 @@ $candidates = @(
     "C:\Program Files (x86)\Steam\steamapps\common\MountBlade Warband",
     "C:\Program Files\Steam\steamapps\common\MountBlade Warband"
 ) | Where-Object { $_ -ne "" }
-$game = $null
+# Not `$game`: PowerShell ignores case, so that is the `[string]$Game` parameter, which turns $null into "".
+$gameDir = $null
 foreach ($c in $candidates) {
-    if (Test-Path (Join-Path $c "mb_warband_wse2_x64.exe")) { $game = $c; break }
+    if (Test-Path (Join-Path $c "mb_warband_wse2_x64.exe")) { $gameDir = $c; break }
 }
-if ($null -eq $game) {
+if ($null -eq $gameDir) {
     Add-Type -AssemblyName System.Windows.Forms
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
     $dlg.Description = "Choose your Warband folder (the one with mb_warband_wse2_x64.exe)"
     if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { Fail "No folder chosen." }
-    $game = $dlg.SelectedPath
+    $gameDir = $dlg.SelectedPath
 }
-$game = $game.TrimEnd('\', '/')
+$gameDir = $gameDir.TrimEnd('\', '/')
 foreach ($f in @("mb_warband_wse2_x64.exe", "mb_warband_wse2_x64.pdb", "lua5164.dll")) {
-    if (-not (Test-Path (Join-Path $game $f))) {
-        Fail "$f is missing from $game. Choose the Warband folder that has WSE2 installed."
+    if (-not (Test-Path (Join-Path $gameDir $f))) {
+        Fail "$f is missing from $gameDir. Choose the Warband folder that has WSE2 installed."
     }
 }
-Say "Game folder: $game"
+Say "Game folder: $gameDir"
 
 $wslRepo = (& wsl.exe -u root -e wslpath -a "$repo").Trim()
-$wslGame = (& wsl.exe -u root -e wslpath -a "$game").Trim()
+$wslGame = (& wsl.exe -u root -e wslpath -a "$gameDir").Trim()
 $downloads = Join-Path $env:USERPROFILE "Downloads"
 $wslZip = (& wsl.exe -u root -e wslpath -a (Join-Path $downloads $zipName)).Trim()
 $jobs = if ($Cores -gt 0) { $Cores } else { 0 }
@@ -158,7 +165,7 @@ Say "Step 3 of 3: packing it into one file..."
 # compile (tools/compile_post_effects.ps1). Without them the phone turns those effects off.
 $fxDir = Join-Path $env:TEMP "wse2-post-effects"
 Remove-Item -Recurse -Force -LiteralPath $fxDir -ErrorAction SilentlyContinue
-& powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "compile_post_effects.ps1") -Game $game -Out $fxDir
+& powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "compile_post_effects.ps1") -Game $gameDir -Out $fxDir
 if ($LASTEXITCODE -ne 0) { Say "The post effects could not be compiled: on the phone, HDR and the other post effects stay off." }
 New-Item -ItemType Directory -Force $fxDir | Out-Null
 $wslFx = (& wsl.exe -u root -e wslpath -a "$fxDir").Trim()

@@ -564,7 +564,7 @@ public:
             const std::lock_guard<std::mutex> lock(m_);
             for (auto& c : channels_) {
                 if (c.sound_handle == h) {
-                    stop_channel_locked(c, false);
+                    cut_channel_locked(c, false);
                 }
             }
             sounds_.erase(h);
@@ -593,7 +593,7 @@ public:
                 win64_return(s, kFmodErrInvalidHandle);
                 return;
             }
-            stop_channel_locked(*c, true);
+            cut_channel_locked(*c, true);
             win64_return(s, kFmodOk);
         });
         fmod("?setPaused@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", [this](CpuState& s) {
@@ -623,7 +623,7 @@ public:
         fmod("?setPosition@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@II@Z", [this](CpuState& s) {
             const auto pos = static_cast<std::uint32_t>(win64_arg(s, 1));
             const auto unit = static_cast<std::uint32_t>(win64_arg(s, 2));
-            const std::lock_guard<std::mutex> lock(m_);
+            std::unique_lock<std::mutex> lock(m_);
             Channel* c = resolve_channel_locked(win64_arg(s, 0));
             if (c == nullptr) {
                 win64_return(s, kFmodErrInvalidHandle);
@@ -632,7 +632,7 @@ public:
             if (c->sound != nullptr) {
                 const double target_frame = unit_to_frame(*c->sound, pos, unit);
                 if (c->sound->is_stream) {
-                    seek_stream_channel_locked(*c, static_cast<std::size_t>(std::max(0.0, target_frame)));
+                    seek_stream_channel(lock, win64_arg(s, 0), static_cast<std::size_t>(std::max(0.0, target_frame)));
                 } else {
                     const std::size_t total = c->sound->total_frames;
                     c->cursor_frame =
@@ -1386,7 +1386,7 @@ private:
                     const std::lock_guard<std::mutex> stats_lock(mix_stats_mutex());
                     ++mix_stats().replaced;
                 }
-                stop_channel_locked(*slot, true);
+                cut_channel_locked(*slot, true);
             }
 
             const std::int32_t saved_index = slot->index;
@@ -1482,6 +1482,33 @@ private:
         return nullptr;
     }
 
+    // Ends a sound before its end. A waveform cut at full level clicks, so its next few milliseconds
+    // fade out in `tail_`, which the next mixed block adds. Only for sounds that are being heard.
+    void cut_channel_locked(Channel& c, bool fire_callback) {
+        if (c.playing && !c.paused && !app_paused_ && c.has_gain && c.sound && (c.gain_l > 1e-4F || c.gain_r > 1e-4F)) {
+            Channel t;  // no callback, and its handle stays invalid
+            t.sound = c.sound;
+            t.stream = std::move(c.stream);
+            t.stream_buf = std::move(c.stream_buf);
+            t.stream_buf_frames = std::exchange(c.stream_buf_frames, 0U);
+            t.stream_buf_cursor = c.stream_buf_cursor;
+            t.cursor_frame = c.cursor_frame;
+            t.playing = true;
+            const double step = static_cast<double>(std::max(100.0F, c.frequency)) /
+                                static_cast<double>(std::max<std::uint32_t>(8000U, output_sample_rate_));
+            tail_.resize(kTailFrames * 2U, 0.0F);
+            constexpr float inv_n = 1.0F / static_cast<float>(kTailFrames);
+            if (t.sound->is_stream) {
+                mix_stream_channel_locked(t, kTailFrames, tail_.data(), c.gain_l, c.gain_r, -c.gain_l, -c.gain_r, inv_n,
+                                          step, false);
+            } else if (t.sound->pcm != nullptr && t.sound->pcm->valid()) {
+                mix_pcm_channel_locked(t, kTailFrames, tail_.data(), c.gain_l, c.gain_r, -c.gain_l, -c.gain_r, inv_n, step,
+                                       false);
+            }
+        }
+        stop_channel_locked(c, fire_callback);
+    }
+
     void stop_channel_locked(Channel& c, bool fire_callback) {
         const bool was_playing = c.playing;
         const std::uint64_t cb_va = c.callback_va;
@@ -1516,7 +1543,7 @@ private:
                 continue;
             }
             const std::shared_ptr<Sound> snd = o.sound;
-            stop_channel_locked(o, false);
+            cut_channel_locked(o, false);
             // The game never releases these sounds: drop the file bytes until a next play, if any.
             if (snd != c.sound && snd->stream_bytes && read_file) {
                 snd->stream_bytes.reset();
@@ -1527,30 +1554,49 @@ private:
         }
     }
 
-    void seek_stream_channel_locked(Channel& c, std::size_t target_frame) {
-        if (!c.sound || !c.sound->stream_bytes) return;
+    // Moves a streamed sound to `target_frame`. A decoder only reads forward, so a new one reads up to
+    // there: seconds of music, with the lock released so the mixer keeps playing (the old place).
+    void seek_stream_channel(std::unique_lock<std::mutex>& lock, std::uint64_t handle, std::size_t target_frame) {
+        Channel* c = resolve_channel_locked(handle);
+        if (c == nullptr || !c->sound || !c->sound->stream_bytes) return;
+        const std::shared_ptr<Sound> snd = c->sound;
+        const auto bytes = snd->stream_bytes;
+        const auto codec = codec_backend_;
+        lock.unlock();
         std::string err;
-        c.stream = wse::asset::open_audio_stream(*c.sound->stream_bytes, c.sound->name, codec_backend_.get(), &err);
-        c.stream_buf.clear();
-        c.stream_buf_frames = 0U;
-        c.stream_buf_cursor = 0.0;
-        c.stream_eof = (c.stream == nullptr);
-        c.cursor_frame = 0.0;
-        if (!c.stream || target_frame == 0U) return;
-
-        // Advance sequentially up to `target_frame` in small chunks.
-        std::size_t remaining = target_frame;
+        auto stream = wse::asset::open_audio_stream(*bytes, snd->name, codec.get(), &err);
+        std::size_t at = 0U;
         std::vector<float> discard;
-        while (remaining > 0U && !c.stream_eof) {
-            const std::size_t want = std::min<std::size_t>(remaining, 2048U);
-            const std::size_t got = c.stream->read_frames(want, discard);
-            if (got == 0U) {
-                c.stream_eof = true;
-                break;
-            }
-            remaining -= got;
-            c.cursor_frame += static_cast<double>(got);
+        while (stream && at < target_frame) {
+            const std::size_t got = stream->read_frames(std::min<std::size_t>(target_frame - at, 2048U), discard);
+            if (got == 0U) break;
+            at += got;
         }
+        lock.lock();
+        c = resolve_channel_locked(handle);
+        if (c == nullptr || c->sound != snd) return;  // stopped or replaced meanwhile
+        c->stream = std::move(stream);
+        c->stream_buf.clear();
+        c->stream_buf_frames = 0U;
+        c->stream_buf_cursor = 0.0;
+        c->stream_eof = (c->stream == nullptr) || at < target_frame;
+        c->cursor_frame = static_cast<double>(at);
+    }
+
+    // Mono sounds pan with constant power: 71% on each side in the middle, 100% on one side at the end
+    // (FMOD's documentation of `setPan`). Stereo ones play at 100% in the middle, and never above it.
+    static void pan_gains(const Channel& c, float gain, float pan, float& out_l, float& out_r) noexcept {
+        const float angle = (pan + 1.0F) * 0.25F * 3.14159265358979323846F;
+        out_l = std::cos(angle);
+        out_r = std::sin(angle);
+        const bool stereo = c.stream ? c.stream->channels() >= 2U
+                                     : (c.sound != nullptr && c.sound->pcm != nullptr && c.sound->pcm->channels >= 2U);
+        if (stereo) {
+            out_l = std::min(1.0F, out_l * 1.41421356F);
+            out_r = std::min(1.0F, out_r * 1.41421356F);
+        }
+        out_l *= gain;
+        out_r *= gain;
     }
 
     void compute_channel_gains_locked(const Channel& c, float& out_l, float& out_r) const noexcept {
@@ -1564,9 +1610,7 @@ private:
         const bool is_3d = ((c.mode & kFmod3D) != 0U);
         if (!is_3d) {
             const float pan = (c.sound != nullptr) ? std::clamp(c.sound->default_pan, -1.0F, 1.0F) : 0.0F;
-            const float angle = (pan + 1.0F) * 0.25F * 3.14159265358979323846F;
-            out_l = base_gain * std::cos(angle) * 1.41421356F;
-            out_r = base_gain * std::sin(angle) * 1.41421356F;
+            pan_gains(c, base_gain, pan, out_l, out_r);
             return;
         }
 
@@ -1596,10 +1640,7 @@ private:
             const wse::core::WseVec4 dir{rel.x / (rel.length()), rel.y / (rel.length()), rel.z / (rel.length()), 0.0F};
             pan = std::clamp(dir.dot(listener_.right), -1.0F, 1.0F);
         }
-        const float angle = (pan + 1.0F) * 0.25F * 3.14159265358979323846F;
-        const float g = base_gain * atten * 1.41421356F;
-        out_l = g * std::cos(angle);
-        out_r = g * std::sin(angle);
+        pan_gains(c, base_gain * atten, pan, out_l, out_r);
     }
 
     void mix_locked(std::size_t frame_count, float* out) {
@@ -1636,6 +1677,11 @@ private:
         }
 
         const std::size_t total_samples = frame_count * 2U;
+        if (!tail_.empty()) {
+            const std::size_t n = std::min(tail_.size(), total_samples);
+            for (std::size_t i = 0; i < n; ++i) out[i] += tail_[i];
+            tail_.erase(tail_.begin(), tail_.begin() + static_cast<std::ptrdiff_t>(n));
+        }
         if (phone_speaker().load(std::memory_order_relaxed)) {
             cut_deep_bass_locked(out, frame_count, out_sr);
         } else {
@@ -1952,6 +1998,7 @@ private:
     // Advances channel cursors when no open output device is available (or during route recovery)
     // so `Channel::isPlaying()` and end callbacks never freeze.
     void advance_silent_locked(std::size_t frame_count) {
+        tail_.clear();  // nobody hears it
         if (frame_count == 0U || app_paused_) return;
         const double out_sr = static_cast<double>(std::max<std::uint32_t>(8000U, output_sample_rate_));
         for (auto& c : channels_) {
@@ -2076,6 +2123,7 @@ private:
 #endif
         std::unique_lock<std::mutex> lock(m_);
         auto last_tick = std::chrono::steady_clock::now();
+        bool reopened = false;  // the last tick spent its time on opening the output
         while (!stop_worker_) {
             const auto now = std::chrono::steady_clock::now();
             const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick).count();
@@ -2085,13 +2133,18 @@ private:
             }
             const auto gap_frames = static_cast<std::size_t>(
                 (static_cast<std::uint64_t>(std::max<std::int64_t>(0, gap)) * output_sample_rate_) / 1000000ULL);
-            const bool playing = !app_paused_ && audio_device_ != nullptr && audio_device_->is_open();
+            // A longer queue only helps against a late mixer: not after a reopen, nor when the whole app
+            // stood still. It stays for the session and delays every sound.
+            const bool late_mixer = !reopened && gap_frames < output_sample_rate_ / 2U;
+            reopened = false;
+            const bool playing = late_mixer && !app_paused_ && audio_device_ != nullptr && audio_device_->is_open();
             if (playing && gap_frames + 512U > queued_target_ && queued_target_ < kMaxQueuedFrames) {
                 queued_target_ = std::min(kMaxQueuedFrames, (gap_frames + 1024U + 1023U) & ~std::size_t{1023U});
             }
             std::size_t pumped = pump_chunked(lock, queued_target_, 512U);
             // A failed reopen (no audio route yet) is retried every 500 ms, not every tick.
             if (recover_wanted_ && !stop_worker_ && !app_paused_ && now >= next_recover_at_) {
+                reopened = true;
                 if (recover_device(lock)) {
                     pumped += pump_chunked(lock, queued_target_, 512U);
                 } else {
@@ -2136,6 +2189,8 @@ private:
     bool app_paused_ = false;
     wse::platform::AudioDevice* audio_device_ = nullptr;
     std::shared_ptr<wse::asset::AudioCodecBackend> codec_backend_;
+    static constexpr std::size_t kTailFrames = 256U;  // 5 ms at 48 kHz
+    std::vector<float> tail_;                         // the fade-outs of the sounds cut short since the last block
     std::uint32_t output_sample_rate_ = 48000U;
     std::int32_t max_channels_ = 64;
     float distance_factor_ = 1.0F;

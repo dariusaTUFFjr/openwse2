@@ -70,7 +70,7 @@
              in the same isolated `:recomp` process (never concurrent with R4StartupService). -->
         <activity
             android:name=".RecompGameActivity"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|fontWeightAdjustment|touchscreen|colorMode"
             android:exported="false"
             android:process=":recomp"
             android:screenOrientation="sensorLandscape"

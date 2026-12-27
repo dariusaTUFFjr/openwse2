@@ -68,4 +68,6 @@
     <string name="ingame_mod_keys_body">%1$s — 尚未绑定到手柄</string>
     <string name="ingame_mod_keys_setup">设置</string>
     <string name="ingame_mod_keys_dismiss">忽略</string>
+    <string name="ingame_toast_save_failed">无法保存游戏。请清理一些存储空间，然后重新保存。</string>
+    <string name="saves_mirror_write_failed">无法写入镜像文件夹。</string>
 </resources>

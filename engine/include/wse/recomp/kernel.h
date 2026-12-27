@@ -566,7 +566,8 @@ public:
             Registered(Kernel& kk, Object* oo) : k(kk), o(oo) {
                 if (o != nullptr) k.object_waits_.push_back(o);
             }
-            ~Registered() {
+            ~Registered() { release(); }
+            void release() {  // with the lock held
                 if (o == nullptr) return;
                 auto& v = k.object_waits_;
                 for (std::size_t i = 0; i < v.size(); ++i) {
@@ -576,6 +577,7 @@ public:
                         break;
                     }
                 }
+                o = nullptr;
             }
         } registered(*this, own && ms != 0 ? o.get() : nullptr);
         while (true) {
@@ -587,6 +589,7 @@ public:
                 return WaitEnd::done;
             }
             if (me != nullptr && me->terminate_requested) {
+                registered.release();
                 lock.unlock();
                 teb::begin_thread_exit(s, me->exit_code);
                 return WaitEnd::exiting;

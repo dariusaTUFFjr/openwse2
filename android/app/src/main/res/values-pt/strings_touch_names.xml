@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="touch_name_attack">Atacar</string>
+    <string name="touch_name_defend">Defender</string>
+    <string name="touch_name_jump">Saltar</string>
+    <string name="touch_name_kick">Chute</string>
+    <string name="touch_name_use">Usar</string>
+    <string name="touch_name_zoom">Zoom</string>
+    <string name="touch_name_weapon">Arma</string>
+    <string name="touch_name_shield">Escudo</string>
+    <string name="touch_name_mode">Modo</string>
+    <string name="touch_name_drop">Largar</string>
+    <string name="touch_name_crouch">Agachar</string>
+    <string name="touch_name_camera">Câmara</string>
+    <string name="touch_name_orders">Ordens</string>
+    <string name="touch_name_mods">Mods</string>
+    <string name="touch_name_more">Mais</string>
+    <string name="touch_name_chat">Chat</string>
+    <string name="touch_name_cheats">Truques</string>
+    <string name="touch_name_keyboard">Teclado</string>
+    <string name="touch_name_up">Cima</string>
+    <string name="touch_name_choose">Escolher</string>
+    <string name="touch_name_down">Baixo</string>
+    <string name="touch_name_back">Voltar</string>
+    <string name="touch_name_rest">Descansar</string>
+    <string name="touch_name_fast">Rápido</string>
+    <string name="touch_name_follow">Seguir</string>
+    <string name="touch_name_look">Olhar</string>
+    <string name="touch_name_console">Consola</string>
+    <string name="touch_name_teleport">Teleporte</string>
+    <string name="touch_name_reveal_map">Ver mapa</string>
+    <string name="touch_name_stack">Grupo</string>
+    <string name="touch_name_heal">Curar</string>
+    <string name="touch_name_heal_horse">Curar cavalo</string>
+    <string name="touch_name_ko_enemy">KO inimigo</string>
+    <string name="touch_name_ko_all">KO a todos</string>
+    <string name="touch_name_slowmo">Câmara lenta</string>
+    <string name="touch_name_ai_ctrl">Controlo IA</string>
+    <string name="touch_name_gold">+1000 ouro</string>
+    <string name="touch_name_xp">+1000 XP</string>
+</resources>
