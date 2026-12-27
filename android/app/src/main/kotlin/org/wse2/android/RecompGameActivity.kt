@@ -69,6 +69,7 @@ import org.wse2.android.launcher.ModuleProfileStore
 import org.wse2.android.launcher.R4Native
 import org.wse2.android.launcher.RglConfigStore
 import org.wse2.android.launcher.RunDiagnostics
+import org.wse2.android.launcher.SaveManager
 import org.wse2.android.launcher.TouchNames
 import org.wse2.android.launcher.detectConnectedInputDevices
 import org.wse2.android.launcher.theme.Wse2Theme
@@ -1880,6 +1881,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val profileOutPath = if (recordPgo) pgoFile.absolutePath else ""
         val crashReportPath = UserStorage.crashReportFile(filesDir).absolutePath
 
+        SaveManager.repairCharacterNames(filesDir)
         pushLiveConfig()
         R4Native.nativeSetBuiltInButtonNames(TouchNames.nativeSpec(this))
         ModuleProfileStore.loadTouchLayoutJson(filesDir, module)?.let { layoutJson ->

@@ -96,15 +96,18 @@ object SaveManager {
     fun primaryCharacterDir(filesDir: File): File =
         characterDirs(filesDir).first()
 
-    internal fun sanitizeCharacterFileName(rawName: String?): String? {
+    /** Renames characters exported under a scrambled name, so the game finds them. */
+    fun repairCharacterNames(filesDir: File) {
+        characterDirs(filesDir).forEach { CharacterFileNames.repair(it) }
+    }
+
+    internal fun sanitizeCharacterFileName(rawName: String?, nameInside: String? = null): String? {
         val normalized = rawName.orEmpty().replace('\\', '/')
         if (normalized.split('/').any { it == ".." }) return null
         val base = normalized.substringAfterLast('/').trim()
         if (base.isEmpty() || base == "." || base == ".." || base.contains("..")) return null
         if (!base.lowercase().endsWith(".txt")) return null
-        val stem = base.dropLast(4)
-            .filter { it.isLetterOrDigit() || it in setOf('_', '-', ' ') }
-            .trim()
+        val stem = CharacterFileNames.cleanStem(base.dropLast(4), nameInside)
         if (stem.isEmpty()) return null
         return "$stem.txt"
     }
@@ -156,6 +159,7 @@ object SaveManager {
     }
 
     fun listCharacters(filesDir: File): List<CharacterFileEntry> {
+        repairCharacterNames(filesDir)
         val byLowerName = LinkedHashMap<String, CharacterFileEntry>()
         for (dir in characterDirs(filesDir)) {
             if (!dir.isDirectory) continue
@@ -197,7 +201,8 @@ object SaveManager {
             }
         } catch (_: Throwable) {
         }
-        val safeName = sanitizeCharacterFileName(displayName ?: srcUri.lastPathSegment)
+        val pickedName = displayName ?: srcUri.lastPathSegment
+        sanitizeCharacterFileName(pickedName)
             ?: return false to AppLanguage.getString(context, R.string.chars_err_bad_name)
         val bytes = try {
             context.contentResolver.openInputStream(srcUri)?.use { input ->
@@ -221,6 +226,8 @@ object SaveManager {
         if (bytes.isEmpty()) {
             return false to AppLanguage.getString(context, R.string.chars_err_bad_size)
         }
+        val safeName = sanitizeCharacterFileName(pickedName, CharacterFileNames.nameInside(String(bytes, Charsets.UTF_8)))
+            ?: return false to AppLanguage.getString(context, R.string.chars_err_bad_name)
         val dest = File(primaryCharacterDir(filesDir), safeName)
         return if (writeAtomicNoBackup(dest, bytes)) {
             true to AppLanguage.getString(context, R.string.chars_imported_ok, safeName)

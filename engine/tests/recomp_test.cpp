@@ -2987,7 +2987,7 @@ const char* const kNames[] = {
     "WideCharToMultiByte", "LCMapStringEx", "CompareStringEx", "GetLocaleInfoEx", "FormatMessageA", "LocalFree",
     "GetProcessHeap", "HeapAlloc", "HeapFree", "HeapSize", "HeapReAlloc", "HeapValidate", "VirtualAlloc", "VirtualQuery", "VirtualFree",
     "CreateFileA", "ReadFile", "WriteFile", "DeleteFileA", "GetFileAttributesA", "FindFirstFileA", "FindNextFileA", "FindFirstFileW", "FindNextFileW",
-    "FindClose", "GetCurrentDirectoryA", "GetTempPathA", "CreateDirectoryA"};
+    "FindClose", "GetCurrentDirectoryA", "GetTempPathA", "CreateDirectoryA", "CreateFileW"};
 
 std::uint64_t slot(const char* name) {
     for (std::size_t i = 0; i < std::size(kNames); ++i) {
@@ -9737,7 +9737,8 @@ void test_r8_wave_features() {
         pe.size_of_image = static_cast<std::uint32_t>(img.size());
         Runtime rt;
         std::vector<PeImport> imps;
-        const char* fnames[] = {"CreateFileA", "WriteFile", "CloseHandle", "CreateDirectoryA", "FlushFileBuffers"};
+        const char* fnames[] = {"CreateFileA", "WriteFile", "CloseHandle", "CreateDirectoryA", "FlushFileBuffers", "FindFirstFileA", "FindClose",
+                                "CreateFileW", "ReadFile", "MultiByteToWideChar"};
         for (std::size_t i = 0; i < std::size(fnames); ++i) {
             imps.push_back({thr_test::slot(fnames[i]), "KERNEL32.dll", fnames[i], 0});
         }
@@ -9750,6 +9751,9 @@ void test_r8_wave_features() {
         sh::Files files(rt, kern, fcfg);
         std::vector<std::string> saved_events;
         files.on_save_written = [&](const std::string& rel) { saved_events.push_back(rel); };
+        sh::Memory mem(rt);
+        sh::Strings str(rt, mem);
+        (void)str.install();
         std::string err;
         expect(proc.init(&err) && kern.install() > 0 && files.install() > 0,
                "R8 Saves: files shim initializes");
@@ -9784,6 +9788,50 @@ void test_r8_wave_features() {
         expect(cur == "WRDR_VERSION_4" && b1 == "WRDR_VERSION_3" && b2 == "WRDR_VERSION_2" &&
                    b3 == "WRDR_VERSION_1" && saved_events.size() == 4,
                "R8 Saves: atomic write rotates .bak1/.bak2/.bak3 with exact non-empty payloads and fires callback");
+
+        // Exported characters keep the player's real name on disk, whatever the game language
+        // (issue 25); the game finds them again, also one put there by hand.
+        for (const std::uint32_t cp : {1252U, 1251U}) {
+            sh::set_active_ansi_code_page(cp);
+            const std::string hero = cp == 1252U ? "\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD" : "\xD0\x9C\xD0\xB0\xD1\x8F";
+            const std::string rel = "Documents/Mount&Blade Warband WSE2/Characters/" + hero + ".txt";
+            const std::string path = "C:\\Users\\Player\\Documents\\Mount&Blade Warband WSE2\\Characters\\" + hero + ".txt";
+            (void)wse::platform::make_parent_dirs(user_vfs, rel);
+            alignas(8) std::uint8_t fd[320];
+            // As the game's CRT opens a file: the path made wide with CP_ACP, then CreateFileW.
+            const auto crt_open = [&](const std::string& p, std::uint64_t access, std::uint64_t how) {
+                alignas(8) std::uint16_t wide[260];
+                (void)call(s, "MultiByteToWideChar", {0, 1, va(p.c_str()), ~std::uint64_t{0}, va(wide), 260});
+                return call(s, "CreateFileW", {va(wide), access, 3, 0, how, 0x80, 0});
+            };
+            const bool before = call(s, "FindFirstFileA", {va(path.c_str()), va(fd)}) != sh::kInvalidHandleValue;
+            const std::uint64_t h = crt_open(path, sh::kGenericWrite, sh::kCreateAlways);
+            alignas(8) std::uint32_t written = 0;
+            (void)call(s, "WriteFile", {h, va("name"), 4, va(&written), 0});
+            (void)call(s, "CloseHandle", {h});
+            const std::uint64_t found = call(s, "FindFirstFileA", {va(path.c_str()), va(fd)});
+            expect(!before && read_str(rel.c_str()) == "name" && found != sh::kInvalidHandleValue,
+                   "R8 Characters: an exported character keeps its real name and is found again");
+            (void)call(s, "FindClose", {found});
+            char body[8]{};
+            alignas(8) std::uint32_t got = 0;
+            const std::uint64_t in = crt_open(path, sh::kGenericRead, sh::kOpenExisting);
+            (void)call(s, "ReadFile", {in, va(body), 8, va(&got), 0});
+            (void)call(s, "CloseHandle", {in});
+            expect(got == 4 && std::string(body, 4) == "name", "R8 Characters: the import opens the file the check found");
+            const std::string all = "C:\\Users\\Player\\Documents\\Mount&Blade Warband WSE2\\Characters\\\xD0\x98*.txt";
+            const std::uint64_t listed = call(s, "FindFirstFileA", {va(all.c_str()), va(fd)});
+            expect((listed != sh::kInvalidHandleValue) == (cp == 1251U),
+                   "R8 Characters: a listing still leaves out names the code page cannot hold");
+            if (listed != sh::kInvalidHandleValue) (void)call(s, "FindClose", {listed});
+            const std::string other = "C:\\Users\\Player\\Documents\\Mount&Blade Warband WSE2\\" + hero + ".txt";
+            const std::uint64_t o = crt_open(other, sh::kGenericWrite, sh::kCreateAlways);
+            (void)call(s, "CloseHandle", {o});
+            std::uint64_t size = 0;
+            expect(!user_vfs.file_size("Documents/Mount&Blade Warband WSE2/" + hero + ".txt", size),
+                   "R8 Characters: files outside the character folder keep the code page's name");
+        }
+        sh::set_active_ansi_code_page(1252);
 
         // A save that cannot be written (a folder is in the way of its temporary file).
         static int failures = 0;

@@ -578,6 +578,59 @@ class Wave2To4UnitTest {
     }
 
     @Test
+    fun characterFileNames_keepThePlayersName() {
+        // As the game saved them up to 0.1.24, with the game in English and in Russian.
+        fun scrambled(name: String, codePage: String): String =
+            name.toByteArray(Charsets.UTF_8).map { b ->
+                String(byteArrayOf(b), charset(codePage)).first()
+                    .let { if (it == '\uFFFD') (b.toInt() and 0xFF).toChar() else it }
+            }.joinToString("")
+
+        val names = listOf("\u0418\u0432\u0430\u043D", "\u041C\u0430\u0440\u0438\u044F", "\u5F20\u4E09", "Ye\u015Fim G\u00FCl")
+        for (name in names) {
+            for (page in listOf("windows-1252", "windows-1251")) {
+                assertEquals(name, CharacterFileNames.unscramble(scrambled(name, page)))
+                assertEquals("$name.txt", SaveManager.sanitizeCharacterFileName(scrambled(name, page) + ".txt"))
+            }
+            assertEquals(name, CharacterFileNames.unscramble(name))
+            assertEquals("$name.txt", SaveManager.sanitizeCharacterFileName("$name.txt"))
+        }
+        assertEquals("Sir D'Arc.txt", SaveManager.sanitizeCharacterFileName("Sir D'Arc.txt"))
+        // The name inside the file decides what a second copy or a short name really is.
+        assertEquals("Hero.txt", SaveManager.sanitizeCharacterFileName("Hero (1).txt", "Hero"))
+        assertEquals("Hero (1).txt", SaveManager.sanitizeCharacterFileName("Hero (1).txt", "Hero_(1)"))
+        assertEquals("Hero (1).txt", SaveManager.sanitizeCharacterFileName("Hero (1).txt"))
+        val copy = scrambled(names[0], "windows-1251") + " (2).txt"
+        assertEquals(names[0] + ".txt", SaveManager.sanitizeCharacterFileName(copy, names[0]))
+        val umlaut = "J\u00F6rg"
+        assertEquals("$umlaut.txt", SaveManager.sanitizeCharacterFileName(scrambled(umlaut, "windows-1252") + ".txt", umlaut))
+        // Real names that look scrambled.
+        val lookalikes = listOf("\u041B\u0456", "\u041A\u0451", "R\u00D3\u017BA", "J\u00D3\u0179EF")
+        for (name in lookalikes) {
+            assertEquals("$name.txt", SaveManager.sanitizeCharacterFileName("$name.txt"))
+            assertEquals("$name.txt", SaveManager.sanitizeCharacterFileName("$name.txt", name))
+        }
+        assertEquals("My_Hero", CharacterFileNames.nameInside(" charfile_version = 1\r\nname = My_Hero\r\nxp = 5\r\n"))
+        assertNull(CharacterFileNames.nameInside("xp = 5\n"))
+        assertEquals("Hero.txt", SaveManager.sanitizeCharacterFileName("He?ro.txt"))
+
+        val filesDir = tmp.newFolder("chars_scrambled")
+        val dir = SaveManager.primaryCharacterDir(filesDir).apply { mkdirs() }
+        File(dir, scrambled(names[0], "windows-1252") + ".txt").apply { writeText("old") }.setLastModified(1_000_000L)
+        File(dir, scrambled(names[0], "windows-1251") + ".txt").apply { writeText("new") }.setLastModified(2_000_000L)
+        File(dir, scrambled(names[1], "windows-1251") + ".txt").writeText("scrambled")
+        File(dir, names[1] + ".txt").writeText("real")
+        File(dir, lookalikes[0] + ".txt").writeText("name = ${lookalikes[0]}\n")
+        File(dir, scrambled(umlaut, "windows-1252") + ".txt").writeText("charfile_version = 1\nname = $umlaut\n")
+        SaveManager.repairCharacterNames(filesDir)
+        assertTrue(File(dir, lookalikes[0] + ".txt").isFile)
+        assertTrue(File(dir, "$umlaut.txt").isFile)
+        assertEquals("new", File(dir, names[0] + ".txt").readText())
+        assertEquals("real", File(dir, names[1] + ".txt").readText())
+        assertEquals(6, dir.listFiles()?.size)
+    }
+
+    @Test
     fun characterFileCodec_roundTripsLosslesslyAndEditsTargetedFields() {
         val raw = listOf(
             "charfile_version = 1",

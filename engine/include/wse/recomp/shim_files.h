@@ -123,6 +123,34 @@ inline std::string utf8_to_ansi(const std::string& s) {
     }
     return out;
 }
+// The game names an exported character after the player, in UTF-8: "...\\Mount&Blade Warband
+// WSE2\\Characters\\<name>.txt". It looks for the file with a narrow call, but opens it through the CRT,
+// which first makes the path wide with the code page. Both give scrambled letters that differ per
+// language. Those files keep their real name instead, so the launcher, and a player who puts one
+// there, use the same name as the game. `path` is a path from either kind of call; any other path
+// comes back unchanged.
+inline std::string character_path(std::string path) {
+    if (std::all_of(path.begin(), path.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80U; })) return path;
+    const std::size_t cut = path.find_last_of("\\/");
+    if (cut == std::string::npos) return path;
+    std::string dir = upper_utf8(path.substr(0, cut));
+    std::replace(dir.begin(), dir.end(), '/', '\\');
+    constexpr std::string_view kFolder = "\\CHARACTERS";
+    if (dir.size() < kFolder.size() || dir.compare(dir.size() - kFolder.size(), kFolder.size(), kFolder) != 0 ||
+        dir.find("\\DOCUMENTS\\MOUNT&BLADE") == std::string::npos) {
+        return path;
+    }
+    // Back to the game's own bytes; the code page tables map every byte to a letter of its own.
+    std::string raw;
+    for (const char16_t c : crt_detail::utf16(path)) {
+        const int b = str_detail::unit_to_byte(active_ansi_code_page(), c);
+        if (b < 0) return path;
+        raw.push_back(static_cast<char>(b));
+    }
+    bool bad = false;
+    const std::u16string w = str_detail::decode_utf8(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size(), bad);
+    return bad ? path : crt_detail::utf8(w);
+}
 // The install's font file to use for a module's one (`rel`: install-relative, '/' separators), or
 // "" when `rel` is not a module's font.dds / font_data.xml or the install has no font. A translated
 // module often ships a font without the language's letters, which leaves its menus blank. The atlas
@@ -319,9 +347,10 @@ public:
             }
         };
         using files_detail::ansi_to_utf8;
+        using files_detail::character_path;
         using files_detail::wide_to_utf8;
-        auto a = [](CpuState& s, int i) { return ansi_to_utf8(win64_arg(s, i)); };
-        auto w = [](CpuState& s, int i) { return wide_to_utf8(win64_arg(s, i)); };
+        auto a = [](CpuState& s, int i) { return character_path(ansi_to_utf8(win64_arg(s, i))); };
+        auto w = [](CpuState& s, int i) { return character_path(wide_to_utf8(win64_arg(s, i))); };
         bind("CreateFileA", [this, a](CpuState& s) { create_file(s, a(s, 0)); });
         bind("CreateFileW", [this, w](CpuState& s) { create_file(s, w(s, 0)); });
         bind("ReadFile", [this](CpuState& s) { read_file(s); });
@@ -392,8 +421,9 @@ public:
         bind("GetFileAttributesW", [this, w](CpuState& s) { win64_return(s, attributes(s, w(s, 0))); });
         bind("GetFileAttributesExA", [this, a](CpuState& s) { attributes_ex(s, a(s, 0)); });
         bind("GetFileAttributesExW", [this, w](CpuState& s) { attributes_ex(s, w(s, 0)); });
-        bind("GetFullPathNameA", [this, a](CpuState& s) { full_path(s, a(s, 0), false); });
-        bind("GetFullPathNameW", [this, w](CpuState& s) { full_path(s, w(s, 0), true); });
+        // These hand the path back to the game, which has to recognise its own spelling.
+        bind("GetFullPathNameA", [this](CpuState& s) { full_path(s, ansi_to_utf8(win64_arg(s, 0)), false); });
+        bind("GetFullPathNameW", [this](CpuState& s) { full_path(s, wide_to_utf8(win64_arg(s, 0)), true); });
         bind("GetCurrentDirectoryA", [this](CpuState& s) { current_directory(s, false); });
         bind("GetCurrentDirectoryW", [this](CpuState& s) { current_directory(s, true); });
         bind("SetCurrentDirectoryA", [this, a](CpuState& s) { set_current_directory(s, a(s, 0)); });
@@ -1212,10 +1242,12 @@ private:
                 }
             }
         }
+        const bool wildcard = pattern.find_first_of("*?") != std::string::npos;
         auto add_entry = [&](const std::string& name, bool is_directory) {
             // A name outside the narrow API's code page (a Chinese or Russian readme in a module)
-            // would reach the game with '?' in it; opening that aborts the CRT. Leave it out.
-            if (!wide && files_detail::utf8_to_ansi(name).find('?') != std::string::npos) return;
+            // would reach the game with '?' in it; opening that aborts the CRT. Leave it out, unless the
+            // game asked for this one name and so has it already.
+            if (!wide && wildcard && files_detail::utf8_to_ansi(name).find('?') != std::string::npos) return;
             std::uint64_t size = 0;
             if (!is_directory) {
                 Location child = l;
@@ -1230,7 +1262,7 @@ private:
         // One exact name (the game checks each texture this way, ~4,000 times while loading): look
         // it up instead of listing the directory. Names ending in '.' keep the wildcard rules.
         bool answered = false;
-        if (!l.virtual_dir && pattern.find_first_of("*?") == std::string::npos && pattern.back() != '.') {
+        if (!l.virtual_dir && !wildcard && pattern.back() != '.') {
             platform::VfsEntry e;
             if (find_exact(l, pattern, e)) {
                 add_entry(e.name, e.is_directory);
