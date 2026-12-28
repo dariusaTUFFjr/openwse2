@@ -103,8 +103,7 @@ fun WseBannerCard(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    artModifier: Modifier = Modifier
+    enabled: Boolean = true
 ) {
     val colors = LocalWseColors.current
     val animationsEnabled = rememberWseAnimationsEnabled()
@@ -161,14 +160,14 @@ fun WseBannerCard(
                         bitmap = art,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
-                        modifier = artModifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     val fallbackBrush = remember(fallbackSeed) {
                         moduleFallbackBrush(fallbackSeed)
                     }
                     Box(
-                        modifier = artModifier
+                        modifier = Modifier
                             .fillMaxSize()
                             .background(fallbackBrush)
                     )

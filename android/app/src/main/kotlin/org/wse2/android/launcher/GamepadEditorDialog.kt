@@ -32,6 +32,7 @@ import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.ui.LauncherFocusBridge
 import org.wse2.android.launcher.ui.WseContentDialog
 import org.wse2.android.launcher.ui.WseDialogAction
+import org.wse2.android.launcher.ui.WseLeftToRight
 import org.wse2.android.launcher.ui.WseListRow
 import org.wse2.android.launcher.ui.WseSecondaryButton
 import org.wse2.android.launcher.ui.WseSegmented
@@ -103,26 +104,28 @@ fun GamepadEditorDialog(moduleName: String, onClose: () -> Unit) {
                 selectedIndex = context.ordinal,
                 onSelected = { context = PadContext.entries[it]; picking = null; selectedButton = null }
             )
-            InteractiveGamepadDiagram(
-                bindings = bindings,
-                context = context,
-                glyphStyle = PadGlyphStyle.XBOX,
-                selectedButtons = picking?.let { bindings.chordFor(it)?.buttons }
-                    ?: selectedButton?.let { setOf(it) }.orEmpty(),
-                selectedFixed = null,
-                isPicking = picking != null,
-                onTapButton = { btn ->
-                    val pick = picking
-                    if (pick != null) {
-                        bindings = bindings.assign(pick, btn)
-                        selectedButton = btn
-                        picking = null
-                    } else {
-                        selectedButton = if (selectedButton == btn) null else btn
-                    }
-                },
-                onTapFixed = {}
-            )
+            WseLeftToRight {
+                InteractiveGamepadDiagram(
+                    bindings = bindings,
+                    context = context,
+                    glyphStyle = PadGlyphStyle.XBOX,
+                    selectedButtons = picking?.let { bindings.chordFor(it)?.buttons }
+                        ?: selectedButton?.let { setOf(it) }.orEmpty(),
+                    selectedFixed = null,
+                    isPicking = picking != null,
+                    onTapButton = { btn ->
+                        val pick = picking
+                        if (pick != null) {
+                            bindings = bindings.assign(pick, btn)
+                            selectedButton = btn
+                            picking = null
+                        } else {
+                            selectedButton = if (selectedButton == btn) null else btn
+                        }
+                    },
+                    onTapFixed = {}
+                )
+            }
             PadAction.entries.filter { it.context == context }.forEach { action ->
                 val label = stringResource(action.labelRes)
                 WseListRow(

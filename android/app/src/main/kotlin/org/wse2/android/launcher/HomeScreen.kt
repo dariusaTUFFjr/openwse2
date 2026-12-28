@@ -1,14 +1,9 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
-
 package org.wse2.android.launcher
 
 import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -63,6 +58,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.wse2.android.R
@@ -90,7 +87,6 @@ import org.wse2.android.launcher.ui.rememberWseAnimationsEnabled
 import org.wse2.android.launcher.ui.wseAnimationSpec
 import org.wse2.android.launcher.ui.wseStaggeredEntrance
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
@@ -100,8 +96,6 @@ fun HomeScreen(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
     topContentPadding: Dp = 0.dp,
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modules: List<ModuleChoice> = emptyList(),
     selectedIndex: Int = -1,
     moduleArt: Map<String, ModuleArt> = emptyMap(),
@@ -150,21 +144,6 @@ fun HomeScreen(
         else -> stringResource(R.string.home_subtitle_pick_folder)
     }
 
-    val artSharedModifier = if (
-        selectedModule != null &&
-        sharedTransitionScope != null &&
-        animatedVisibilityScope != null
-    ) {
-        with(sharedTransitionScope) {
-            Modifier.sharedElement(
-                rememberSharedContentState(key = "module-art-${selectedModule.modulePath}"),
-                animatedVisibilityScope
-            )
-        }
-    } else {
-        Modifier
-    }
-
     // Each Home entry reveals its blocks once (staggered); the set resets when Home leaves.
     val revealedKeys = remember { mutableSetOf<Any>() }
     val animationsEnabled = rememberWseAnimationsEnabled()
@@ -183,9 +162,8 @@ fun HomeScreen(
                     art = state.heroArt,
                     heroTitle = heroTitle,
                     heroSubtitle = heroSubtitle,
-                    fadeRightEdge = true,
+                    fadeSideEdge = true,
                     topContentPadding = topContentPadding,
-                    artModifier = artSharedModifier,
                     animationsEnabled = animationsEnabled,
                     modifier = Modifier
                         .weight(0.56f)
@@ -249,9 +227,8 @@ fun HomeScreen(
                     art = state.heroArt,
                     heroTitle = heroTitle,
                     heroSubtitle = heroSubtitle,
-                    fadeRightEdge = false,
+                    fadeSideEdge = false,
                     topContentPadding = topContentPadding,
-                    artModifier = artSharedModifier,
                     animationsEnabled = animationsEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -387,9 +364,8 @@ private fun HomeHeroBanner(
     art: ModuleArt?,
     heroTitle: String,
     heroSubtitle: String,
-    fadeRightEdge: Boolean,
+    fadeSideEdge: Boolean,
     topContentPadding: Dp,
-    artModifier: Modifier,
     animationsEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -408,12 +384,22 @@ private fun HomeHeroBanner(
         0.88f to Color.Black.copy(alpha = 0.35f),
         1.0f to Color.Transparent
     )
-    val horizontalFadeMask = Brush.horizontalGradient(
-        0.0f to Color.Black,
-        0.74f to Color.Black,
-        0.92f to Color.Black.copy(alpha = 0.25f),
-        1.0f to Color.Transparent
-    )
+    // The edge towards the panel beside it, which is the left one in right-to-left languages.
+    val horizontalFadeMask = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+        Brush.horizontalGradient(
+            0.0f to Color.Transparent,
+            0.08f to Color.Black.copy(alpha = 0.25f),
+            0.26f to Color.Black,
+            1.0f to Color.Black
+        )
+    } else {
+        Brush.horizontalGradient(
+            0.0f to Color.Black,
+            0.74f to Color.Black,
+            0.92f to Color.Black.copy(alpha = 0.25f),
+            1.0f to Color.Transparent
+        )
+    }
     // Slow Ken Burns drift (18 s each way); read in the draw phase only, so it never
     // recomposes. Off when the system animator scale is 0 and in screenshot tests.
     val kenBurns: State<Float>? = if (animationsEnabled) {
@@ -438,7 +424,7 @@ private fun HomeHeroBanner(
                 .drawWithContent {
                     drawContent()
                     drawRect(brush = verticalFadeMask, blendMode = BlendMode.DstIn)
-                    if (fadeRightEdge) {
+                    if (fadeSideEdge) {
                         drawRect(brush = horizontalFadeMask, blendMode = BlendMode.DstIn)
                     }
                 }
@@ -453,7 +439,7 @@ private fun HomeHeroBanner(
             // Picking another mod fades its art in over the old one.
             Crossfade(
                 targetState = art to (if (art == null) heroTitle else ""),
-                modifier = artModifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize(),
                 animationSpec = wseAnimationSpec(animationsEnabled = animationsEnabled, durationMillis = 420),
                 label = "home-hero-art"
             ) { (shownArt, shownTitle) ->

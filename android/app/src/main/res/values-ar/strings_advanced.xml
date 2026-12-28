@@ -9,13 +9,13 @@
     <string name="driver_status_imported">المستورَد: %1$s</string>
     <string name="driver_status_none">لم يُستورد تعريف %1$s بعد.</string>
     <string name="advanced_import_driver_title">استيراد حزمة تعريف</string>
-    <string name="advanced_import_driver_supporting">تحميل حزمة Adrenotools مخصصة بصيغة .zip</string>
+    <string name="advanced_import_driver_supporting">تحميل حزمة Adrenotools مخصصة بصيغة ‎.zip</string>
     <string name="advanced_probe_vulkan_title">فحص تعريف Vulkan</string>
     <string name="advanced_probe_vulkan_supporting">عرض الأجهزة الفعلية والإضافات</string>
     <string name="advanced_probe_action">فحص</string>
     <string name="advanced_section_saves_storage">الحفظ والتخزين</string>
     <string name="advanced_manage_saves_title">إدارة الألعاب المحفوظة</string>
-    <string name="advanced_manage_saves_supporting">عرض ملفات .sav واستيرادها وتصديرها، واستعادة النسخ الاحتياطية، وإعداد النسخ التلقائي.</string>
+    <string name="advanced_manage_saves_supporting">عرض ملفات ‎.sav واستيرادها وتصديرها، واستعادة النسخ الاحتياطية، وإعداد النسخ التلقائي.</string>
     <string name="advanced_translated_code_title">كود اللعبة المترجَم</string>
     <string name="advanced_translated_code_supporting">%1$d م.ب من كود arm64 المُجهَّز. إذا حررت هذه المساحة فستلزم ترجمته مجدداً أو إعادة استيراد ملف zip من الكمبيوتر.</string>
     <string name="advanced_converted_textures_title">الخامات المحوّلة</string>

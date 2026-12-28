@@ -7,12 +7,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -459,7 +455,6 @@ fun LauncherApp(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun LauncherAppContent(
     selectedTab: LauncherTab,
@@ -585,10 +580,8 @@ fun LauncherAppContent(
 
     val renderRoute: @Composable (
         LauncherTab,
-        Dp,
-        SharedTransitionScope,
-        AnimatedVisibilityScope
-    ) -> Unit = { tab, topPadding, sharedScope, animScope ->
+        Dp
+    ) -> Unit = { tab, topPadding ->
         when (tab) {
             LauncherTab.HOME -> HomeScreen(
                 state = homeState,
@@ -597,8 +590,6 @@ fun LauncherAppContent(
                 onShowMissingFiles = onShowMissingFiles,
                 onPlay = onPlay,
                 topContentPadding = topPadding,
-                sharedTransitionScope = sharedScope,
-                animatedVisibilityScope = animScope,
                 modules = modulesState.modules,
                 selectedIndex = modulesState.selectedIndex,
                 moduleArt = moduleArt,
@@ -617,9 +608,7 @@ fun LauncherAppContent(
                 onSelectModule = onSelectModule,
                 onShowMissingFiles = onShowMissingFiles,
                 onPlay = onPlay,
-                topContentPadding = topPadding,
-                sharedTransitionScope = sharedScope,
-                animatedVisibilityScope = animScope
+                topContentPadding = topPadding
             )
             LauncherTab.SETTINGS -> SettingsScreen(
                 state = settingsState,
@@ -680,12 +669,11 @@ fun LauncherAppContent(
         }
     }
 
-    SharedTransitionLayout(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .wseBackdrop(colors.accent)
     ) {
-        val sharedScope = this
         if (isLandscape) {
             Row(modifier = Modifier.fillMaxSize()) {
                 WseNavigationRail(
@@ -726,9 +714,7 @@ fun LauncherAppContent(
                         Box(modifier = Modifier.fillMaxSize()) {
                             renderRoute(
                                 tab,
-                                innerPadding.calculateTopPadding(),
-                                sharedScope,
-                                this@AnimatedContent
+                                innerPadding.calculateTopPadding()
                             )
                         }
                     }
@@ -769,9 +755,7 @@ fun LauncherAppContent(
                     Box(modifier = Modifier.fillMaxSize()) {
                         renderRoute(
                             tab,
-                            innerPadding.calculateTopPadding(),
-                            sharedScope,
-                            this@AnimatedContent
+                            innerPadding.calculateTopPadding()
                         )
                     }
                 }

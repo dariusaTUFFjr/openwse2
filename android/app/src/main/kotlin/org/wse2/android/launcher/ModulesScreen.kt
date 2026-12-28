@@ -1,10 +1,5 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
-
 package org.wse2.android.launcher
 
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +47,6 @@ import org.wse2.android.launcher.ui.WseTextButton
 import org.wse2.android.launcher.ui.rememberWseAnimationsEnabled
 import org.wse2.android.launcher.ui.wseStaggeredEntrance
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ModulesScreen(
     state: ModulesUiState,
@@ -66,9 +60,7 @@ fun ModulesScreen(
     onShowMissingFiles: (ModuleChoice, List<String>) -> Unit,
     modifier: Modifier = Modifier,
     onPlay: () -> Unit = {},
-    topContentPadding: Dp = 0.dp,
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null
+    topContentPadding: Dp = 0.dp
 ) {
     val colors = LocalWseColors.current
     val hasFolder = installFolder.treeUri != null ||
@@ -262,25 +254,12 @@ fun ModulesScreen(
                 val isSelected = index == state.selectedIndex
                 val status = state.installStatuses[mod.modulePath]
                 val art = moduleArt[mod.modulePath]
-                val sharedArtModifier = if (
-                    sharedTransitionScope != null && animatedVisibilityScope != null
-                ) {
-                    with(sharedTransitionScope) {
-                        Modifier.sharedElement(
-                            rememberSharedContentState(key = "module-art-${mod.modulePath}"),
-                            animatedVisibilityScope
-                        )
-                    }
-                } else {
-                    Modifier
-                }
 
                 ModuleGridCard(
                     module = mod,
                     art = art,
                     status = status,
                     selected = isSelected,
-                    artModifier = sharedArtModifier,
                     onClick = { onSelectModule(index) },
                     onShowMissingFiles = {
                         if (status?.state == InstallCheckState.MISSING) {
@@ -389,7 +368,6 @@ private fun ModuleGridCard(
     art: ModuleArt?,
     status: ModuleInstallStatus?,
     selected: Boolean,
-    artModifier: Modifier,
     onClick: () -> Unit,
     onShowMissingFiles: () -> Unit,
     modifier: Modifier = Modifier
@@ -433,8 +411,7 @@ private fun ModuleGridCard(
         },
         selected = selected,
         onClick = onClick,
-        modifier = modifier,
-        artModifier = artModifier
+        modifier = modifier
     )
 }
 

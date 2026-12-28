@@ -1,6 +1,7 @@
 package org.wse2.android.launcher
 
 import androidx.compose.ui.focus.focusProperties
+import org.wse2.android.launcher.ui.WseLeftToRight
 import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.Context
 import android.graphics.Bitmap
@@ -937,31 +938,33 @@ fun ControlsEditorScreen(
                         selectedScene == EditorScene.BATTLE && selectedButtonId == "switch_weapon" -> WheelPreviewMode.WEAPON
                         else -> WheelPreviewMode.OFF
                     }
-                    ControlsPreviewCanvas(
-                        scene = selectedScene,
-                        buttons = visibleInScene,
-                        selectedButtonId = selectedButtonId,
-                        wheelPreviewMode = effectiveWheelMode,
-                        wheelPreviewWedge = wheelPreviewWedge,
-                        wheelLabels = wheelLabels,
-                        prefs = prefs,
-                        theme = theme,
-                        customIcons = customIconBitmaps,
-                        onSelectButton = { id -> selectedButtonId = if (selectedButtonId == id) null else id },
-                        onDragStartButton = { id -> selectedButtonId = id },
-                        onDragDelta = { id, dxNorm, dyNorm ->
-                            buttons = buttons.map { b ->
-                                if (b.id == id) {
-                                    b.copy(
-                                        nx = (b.nx + dxNorm).coerceIn(0.03f, 0.97f),
-                                        ny = (b.ny + dyNorm).coerceIn(0.04f, 0.96f)
-                                    )
-                                } else {
-                                    b
+                    WseLeftToRight {
+                        ControlsPreviewCanvas(
+                            scene = selectedScene,
+                            buttons = visibleInScene,
+                            selectedButtonId = selectedButtonId,
+                            wheelPreviewMode = effectiveWheelMode,
+                            wheelPreviewWedge = wheelPreviewWedge,
+                            wheelLabels = wheelLabels,
+                            prefs = prefs,
+                            theme = theme,
+                            customIcons = customIconBitmaps,
+                            onSelectButton = { id -> selectedButtonId = if (selectedButtonId == id) null else id },
+                            onDragStartButton = { id -> selectedButtonId = id },
+                            onDragDelta = { id, dxNorm, dyNorm ->
+                                buttons = buttons.map { b ->
+                                    if (b.id == id) {
+                                        b.copy(
+                                            nx = (b.nx + dxNorm).coerceIn(0.03f, 0.97f),
+                                            ny = (b.ny + dyNorm).coerceIn(0.04f, 0.96f)
+                                        )
+                                    } else {
+                                        b
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
 
                     // Quick button selector strip so every button in this scene (including hidden or closely spaced secondary buttons) is 1-tap selectable.
                     if (visibleInScene.isNotEmpty()) {
@@ -1222,13 +1225,15 @@ fun ControlsEditorScreen(
                                 }
 
                                 if (wheelPreviewMode != WheelPreviewMode.OFF) {
-                                    InteractiveRadialWheelPreview(
-                                        mode = wheelPreviewMode,
-                                        selectedWedge = wheelPreviewWedge,
-                                        wheelLabels = wheelLabels,
-                                        theme = theme,
-                                        onSelectWedge = { wheelPreviewWedge = it }
-                                    )
+                                    WseLeftToRight {
+                                        InteractiveRadialWheelPreview(
+                                            mode = wheelPreviewMode,
+                                            selectedWedge = wheelPreviewWedge,
+                                            wheelLabels = wheelLabels,
+                                            theme = theme,
+                                            onSelectWedge = { wheelPreviewWedge = it }
+                                        )
+                                    }
                                     val wKeys = if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
                                         ControlsEditorCodec.ORDERS_WHEEL_KEYS
                                     } else {

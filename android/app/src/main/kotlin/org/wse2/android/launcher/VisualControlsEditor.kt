@@ -75,6 +75,7 @@ import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.ui.LauncherFocusBridge
 import org.wse2.android.launcher.ui.WseContentDialog
 import org.wse2.android.launcher.ui.WseDialogAction
+import org.wse2.android.launcher.ui.WseLeftToRight
 import org.wse2.android.launcher.ui.WseListRow
 import org.wse2.android.launcher.ui.WseSecondaryButton
 import org.wse2.android.launcher.ui.WseSegmented
@@ -455,39 +456,41 @@ fun VisualGamepadPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                InteractiveGamepadDiagram(
-                    bindings = bindings,
-                    context = padContext,
-                    glyphStyle = glyphStyle,
-                    selectedButtons = highlightedButtons,
-                    selectedFixed = selectedFixed,
-                    isPicking = pickingTarget != null,
-                    onTapButton = { btn ->
-                        selectedFixed = null
-                        val target = pickingTarget
-                        if (target != null) {
-                            if (comboPickMode) {
-                                val first = comboFirstButton
-                                if (first == null) {
-                                    comboFirstButton = btn
-                                } else if (first == btn) {
-                                    comboFirstButton = null
+                WseLeftToRight {
+                    InteractiveGamepadDiagram(
+                        bindings = bindings,
+                        context = padContext,
+                        glyphStyle = glyphStyle,
+                        selectedButtons = highlightedButtons,
+                        selectedFixed = selectedFixed,
+                        isPicking = pickingTarget != null,
+                        onTapButton = { btn ->
+                            selectedFixed = null
+                            val target = pickingTarget
+                            if (target != null) {
+                                if (comboPickMode) {
+                                    val first = comboFirstButton
+                                    if (first == null) {
+                                        comboFirstButton = btn
+                                    } else if (first == btn) {
+                                        comboFirstButton = null
+                                    } else {
+                                        applyChordToTarget(target, PadChord.of(first, btn))
+                                    }
                                 } else {
-                                    applyChordToTarget(target, PadChord.of(first, btn))
+                                    applyChordToTarget(target, PadChord(btn))
                                 }
                             } else {
-                                applyChordToTarget(target, PadChord(btn))
+                                selectedButton = if (selectedButton == btn) null else btn
                             }
-                        } else {
-                            selectedButton = if (selectedButton == btn) null else btn
+                        },
+                        onTapFixed = { fixed ->
+                            pickingTarget = null
+                            selectedButton = null
+                            selectedFixed = if (selectedFixed == fixed) null else fixed
                         }
-                    },
-                    onTapFixed = { fixed ->
-                        pickingTarget = null
-                        selectedButton = null
-                        selectedFixed = if (selectedFixed == fixed) null else fixed
-                    }
-                )
+                    )
+                }
 
                 Text(
                     text = stringResource(R.string.pad_visual_tap_hint),
@@ -1716,49 +1719,20 @@ fun VisualKeyboardPanel(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            InteractiveKeyboardDiagram(
-                                context = kbdContext,
-                                selectedKeyId = selectedKeyId,
-                                livePressedKeyId = livePressedKeyId,
-                                onTapKey = { id ->
-                                    selectedMouseId = null
-                                    selectedKeyId = id
-                                    runCatching { kbdFocus.requestFocus() }
-                                },
-                                modifier = Modifier.weight(0.79f)
-                            )
-                            InteractiveMouseDiagram(
-                                context = kbdContext,
-                                selectedMouseId = selectedMouseId,
-                                onTapMouse = { id ->
-                                    selectedKeyId = null
-                                    selectedMouseId = id
-                                },
-                                modifier = Modifier.weight(0.21f)
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            InteractiveKeyboardDiagram(
-                                context = kbdContext,
-                                selectedKeyId = selectedKeyId,
-                                livePressedKeyId = livePressedKeyId,
-                                onTapKey = { id ->
-                                    selectedMouseId = null
-                                    selectedKeyId = id
-                                    runCatching { kbdFocus.requestFocus() }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            WseLeftToRight {
+                                InteractiveKeyboardDiagram(
+                                    context = kbdContext,
+                                    selectedKeyId = selectedKeyId,
+                                    livePressedKeyId = livePressedKeyId,
+                                    onTapKey = { id ->
+                                        selectedMouseId = null
+                                        selectedKeyId = id
+                                        runCatching { kbdFocus.requestFocus() }
+                                    },
+                                    modifier = Modifier.weight(0.79f)
+                                )
+                            }
+                            WseLeftToRight {
                                 InteractiveMouseDiagram(
                                     context = kbdContext,
                                     selectedMouseId = selectedMouseId,
@@ -1766,8 +1740,45 @@ fun VisualKeyboardPanel(
                                         selectedKeyId = null
                                         selectedMouseId = id
                                     },
-                                    modifier = Modifier.width(124.dp)
+                                    modifier = Modifier.weight(0.21f)
                                 )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            WseLeftToRight {
+                                InteractiveKeyboardDiagram(
+                                    context = kbdContext,
+                                    selectedKeyId = selectedKeyId,
+                                    livePressedKeyId = livePressedKeyId,
+                                    onTapKey = { id ->
+                                        selectedMouseId = null
+                                        selectedKeyId = id
+                                        runCatching { kbdFocus.requestFocus() }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                WseLeftToRight {
+                                    InteractiveMouseDiagram(
+                                        context = kbdContext,
+                                        selectedMouseId = selectedMouseId,
+                                        onTapMouse = { id ->
+                                            selectedKeyId = null
+                                            selectedMouseId = id
+                                        },
+                                        modifier = Modifier.width(124.dp)
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
