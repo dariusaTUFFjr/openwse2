@@ -29,7 +29,7 @@ namespace sf = wse::recomp::script_fast;
 using u64 = std::uint64_t;
 
 int g_failures = 0;
-void expect(bool ok, const std::string& what) {
+[[maybe_unused]] void expect(bool ok, const std::string& what) {
     if (ok) return;
     ++g_failures;
     std::printf("FAIL  %s\n", what.c_str());

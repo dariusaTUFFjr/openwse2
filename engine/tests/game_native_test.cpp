@@ -42,7 +42,7 @@ void expect(bool condition, const char* what) {
         std::printf("FAIL  %s\n", what);
     }
 }
-void expect(bool condition, const std::string& what) { expect(condition, what.c_str()); }
+[[maybe_unused]] void expect(bool condition, const std::string& what) { expect(condition, what.c_str()); }
 
 void run_all() {
     // game_native perlin: rglPerlin / rglPerlinOctave (game_native_perlin.h) give the x86 bits.
