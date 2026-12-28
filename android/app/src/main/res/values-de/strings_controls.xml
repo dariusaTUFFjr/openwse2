@@ -211,6 +211,7 @@
     <string name="pad_action_leave">Verlassen</string>
     <string name="pad_action_select">Auswählen</string>
     <string name="pad_action_back">Zurück</string>
+    <string name="pad_action_map_pan">Kamera bewegen (halten + Stick)</string>
     <string name="pad_action_map_wait">Warten (halten)</string>
     <string name="pad_action_map_fast_wait">Schneller warten (halten)</string>
     <string name="pad_action_map_center">Kamera zur Gruppe</string>
@@ -262,6 +263,11 @@
     <string name="pad_visual_mod_new_badge">NEU</string>
     <string name="pad_visual_mod_empty_note">Zusätzliche Mod-Tasten, die beim Spielen erkannt werden, erscheinen hier unbelegt, damit du sie einer Taste oder Kombo (wie Steuerkreuz ↑ + X) zuweisen kannst. Du kannst auch jede PC-Taste manuell hinzufügen.</string>
     <string name="controls_add_button">Eigene Taste hinzufügen</string>
+    <string name="controls_copy_layout">Layout aus anderer Mod kopieren</string>
+    <string name="controls_copy_layout_title">Layout von %1$s kopieren?</string>
+    <string name="controls_copy_layout_text">Die Touch-Tasten von %2$s sehen dann aus wie die von %1$s: Positionen, Größen, Namen, Bilder und Farben. Tasten für eigene Funktionen dieser Mod bleiben, wie sie sind. Dein jetziges Layout wird ersetzt.</string>
+    <string name="controls_copy_layout_confirm">Kopieren</string>
+    <string name="controls_copy_layout_failed">Das Layout konnte nicht kopiert werden.</string>
     <string name="controls_inspector_key">PC-Taste: %1$s</string>
     <string name="pad_visual_mod_add_button">Mod-PC-Taste hinzufügen…</string>
     <string name="pad_visual_mod_add_title">Mod-Tastenbelegung hinzufügen</string>

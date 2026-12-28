@@ -527,8 +527,8 @@ llvm::CallInst* Ctx::call_hook(std::size_t offset, llvm::ArrayRef<llvm::Value*> 
     return B.CreateCall(fty, fp, args);
 }
 
-void Ctx::emit_unsupported(std::uint64_t va, const std::string& what) {
-    flush();
+void Ctx::emit_unsupported(std::uint64_t va, const std::string& what, bool store_registers) {
+    if (store_registers) flush();
     B.CreateStore(B.getInt64(va), state_ptr(cpu_offset::rip));
     llvm::Constant* text = B.CreateGlobalStringPtr(what, "why");
     call_hook(offsetof(RuntimeHooks, unsupported), {B.getInt64(va), text}, {B.getInt64Ty(), ptr()});
@@ -743,7 +743,11 @@ void guest_call(Ctx& c, std::uint64_t ret_va, llvm::BasicBlock* resume, std::uin
         llvm::Value* full = c.B.CreateICmpNE(c.B.CreateAnd(target, c.B.getInt64(2)), c.B.getInt64(0));
         c.B.CreateCondBr(full, c.resume_full, resume);
     } else {
-        c.emit_unsupported(ret_va, "unwind into a frame with no exception handler");
+        // No `flush()` (`emit_unsupported`): this stops the game, so only the crash report reads the
+        // registers after it (after a call that keeps them, some there can be older ones). Flushing
+        // kept every register alive over every call: 1.1.5.9's script interpreter
+        // (`mbStatement::executeVanilla`, 3,990 of these) spent most of its translation on it.
+        c.emit_unsupported(ret_va, "unwind into a frame with no exception handler", false);
     }
     c.B.SetInsertPoint(bad);
     c.call_hook(offsetof(RuntimeHooks, bad_return), {c.B.getInt64(ret_va)}, {c.B.getInt64Ty()});

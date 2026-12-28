@@ -10,9 +10,9 @@
     <string name="ingame_game_closed">Игра закрыта.</string>
     <string name="ingame_game_stopped_unexpectedly">Игра неожиданно остановилась.</string>
 
-    <string name="overlay_action_resume">Продолжить</string>
-    <string name="overlay_action_keyboard">Клавиатура</string>
-    <string name="overlay_action_edit_hud">Правка HUD</string>
+    <string name="overlay_action_resume">Назад</string>
+    <string name="overlay_action_keyboard">Ввод</string>
+    <string name="overlay_action_edit_hud">Вид HUD</string>
     <string name="overlay_action_exit">Выход</string>
     <string name="overlay_action_confirm_exit">Точно?</string>
 
@@ -70,4 +70,9 @@
     <string name="ingame_mod_keys_dismiss">Скрыть</string>
     <string name="ingame_toast_save_failed">Не удалось сохранить игру. Освободите место и сохраните ещё раз.</string>
     <string name="saves_mirror_write_failed">Не удалось записать в папку зеркала.</string>
+    <string name="ingame_preparing">Подготовка игры: %1$d из %2$d частей</string>
+    <string name="ingame_preparing_time">Прошло времени: %1$s</string>
+    <string name="ingame_preparing_note">Некоторые части намного больше других, и каждая из них может занять много минут. Это нужно только один раз, готовые части сохраняются.</string>
+    <string name="ingame_shader_unreadable_title">Не удалось прочитать шейдеры игры</string>
+    <string name="ingame_shader_unreadable_text">Файл %1$s пуст или не читается, поэтому изображение останется чёрным. Скопируйте этот файл с ПК в папку Warband ещё раз и перезапустите игру.</string>
 </resources>

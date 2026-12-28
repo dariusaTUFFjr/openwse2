@@ -701,6 +701,15 @@ if(WSE_ENABLE_LLVM)
     string(SHA256 _wse_lifter_hash "${_wse_lifter_text}")
     string(SUBSTRING "${_wse_lifter_hash}" 0 16 _wse_lifter_hash)
     target_compile_definitions(wse_recomp PRIVATE "WSE_LIFTER_SOURCES_HASH=\"${_wse_lifter_hash}\"")
+    # 5d9cacc8630ef426 (0.1.19 to 0.1.25) makes code that runs the same as these exact sources do:
+    # only the never-taken "unwind into a frame with no exception handler" path and the reading of
+    # keys differ. Its batches are kept, so an update does not make players prepare again. Any other
+    # edit of a lifter source changes the hash, and this stops applying by itself.
+    if(_wse_lifter_hash STREQUAL "c7bda66757f81a0d")
+        target_compile_definitions(wse_recomp PRIVATE "WSE_LIFTER_COMPATIBLE_HASH=\"5d9cacc8630ef426\"")
+    else()
+        message(WARNING "The translator's sources are now ${_wse_lifter_hash}: players of older versions will have to prepare again. If their code still runs the same, put this hash in the line above.")
+    endif()
     # The backend part (`backend_fingerprint`): the sources between a batch's finished IR and its
     # shared object (optimiser pipeline, code generation, linking, the IR hash itself). A batch
     # keeps its object across other lifter changes when its IR hashes the same (`r4_startup.cpp`).

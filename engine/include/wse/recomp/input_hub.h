@@ -776,7 +776,7 @@ public:
                     held_phys_dik_vk_[k] = 0U;
                 }
             }
-            recompute_modifiers_locked();
+            recompute_modifiers_locked(false);
         }
         if (sink) {
             for (const auto& kv : released_vks) {
@@ -1631,6 +1631,13 @@ public:
         return cursor_visible_;
     }
 
+    // Whether the last finger down landed on an on-screen control (or in the layout editor), so
+    // the game never saw it.
+    [[nodiscard]] bool last_touch_on_control() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return last_touch_on_control_;
+    }
+
     void set_inferred_scene(TouchScene s) {
         const std::lock_guard<std::mutex> lock(m_);
         const bool left_battle_screen = battle_screen_open_locked() && s != TouchScene::battle;
@@ -1653,8 +1660,11 @@ public:
             // (e.g. Viking Conquest's 3D settlement menu, Backspace tactical map, or any mod's
             // interactive in-scene presentation), stay in cursor-tap UI mode instead of covering
             // the menu with battle controls.
-            const TouchScene effective =
-                (s == TouchScene::battle && cursor_visible_) ? TouchScene::screens : s;
+            // The Orders sub-pad belongs to the battle and the game knows nothing of it: "battle",
+            // which is told every frame, leaves it open (its Back button closes it).
+            const TouchScene effective = (s == TouchScene::battle && cursor_visible_) ? TouchScene::screens
+                                         : (s == TouchScene::battle && scene_ == TouchScene::orders) ? TouchScene::orders
+                                                                                                     : s;
             const TouchScene prev = scene_;
             scene_ = effective;
             if (effective == TouchScene::battle || effective == TouchScene::orders) {
@@ -1765,7 +1775,8 @@ public:
                 phys_alt_ = down;
                 recompute_modifiers_locked();
             } else {
-                set_key_locked(dik_code, down);
+                if (down) set_key_locked(dik_code, true);
+                else release_key_once_read_locked(dik_code);
             }
             if (dik_code != 0U && vk_code != 0U) {
                 held_phys_dik_vk_[dik_code] = down ? vk_code : 0U;
@@ -1896,7 +1907,8 @@ public:
             const std::lock_guard<std::mutex> lock(m_);
             if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
             input_mode_ = ActiveInputMode::keyboard_mouse;
-            set_mouse_button_locked(button, down);
+            if (down) set_mouse_button_locked(button, true);
+            else release_mouse_button_once_read_locked(button);
             cx = cursor_x_;
             cy = cursor_y_;
             sink = post_msg_;
@@ -2025,6 +2037,7 @@ public:
             const float nx = std::clamp(bx / static_cast<float>(screen_w_), 0.0F, 1.0F);
             const float ny = std::clamp(by / static_cast<float>(screen_h_), 0.0F, 1.0F);
 
+            if (action == 0) last_touch_on_control_ = true;  // until the game itself gets it, below
             if (edit_mode_) {
                 const float w = static_cast<float>(screen_w_);
                 const float h = static_cast<float>(screen_h_);
@@ -2065,6 +2078,8 @@ public:
             if (action == 0) {  // DOWN
                 handle_pointer_down_locked(pointer_id, bx, by, nx, ny, triggered_ui_action,
                                            move_cx, move_cy, flush_btn, flush_cx, flush_cy);
+                const ActiveTouch* const t = find_touch_locked(pointer_id);
+                last_touch_on_control_ = t == nullptr || t->button_index >= 0 || t->is_stick;
             } else if (action == 2) {  // MOVE
                 handle_pointer_move_locked(pointer_id, bx, by, nx, ny, move_cx, move_cy);
             } else {  // UP (1) or CANCEL (3)
@@ -2243,8 +2258,12 @@ public:
                 relative_cursor_read_ = false;
             }
 
-            // One-frame pulse release for discrete UI & cheat chord actions.
-            if (pulse_release_dik_ != 0U) {
+            tick_late_releases_locked();
+            // Pulse release for discrete UI & cheat chord actions, once the game has read the key.
+            if (pulse_release_dik_ != 0U && keys_read_[pulse_release_dik_] == 0U && ++pulse_wait_frames_ < kUnreadFrames) {
+                // The key went down after this frame's read: the next frame reads it.
+            } else if (pulse_release_dik_ != 0U) {
+                pulse_wait_frames_ = 0;
                 set_key_locked(pulse_release_dik_, false);
                 pulse_release_dik_ = 0U;
                 pulse_release_ctrl_ = false;
@@ -2282,6 +2301,7 @@ public:
         const std::lock_guard<std::mutex> lock(m_);
         const std::size_t n = std::min<std::size_t>(size, keys_.size());
         std::memcpy(out_256, keys_.data(), n);
+        keys_read_ = keys_;
         if (size > n) std::memset(out_256 + n, 0, size - n);
     }
 
@@ -2301,6 +2321,7 @@ public:
         std::memcpy(dst + 8U, &lz, 4U);
         const std::size_t btn_count = std::min<std::size_t>(size - 12U, mouse_buttons_.size());
         std::memcpy(dst + 12U, mouse_buttons_.data(), btn_count);
+        mouse_buttons_read_ = mouse_buttons_;
     }
 
     std::uint32_t read_dinput_events(bool is_mouse,
@@ -2582,8 +2603,10 @@ private:
     void set_key_locked(std::uint8_t dik_code, bool down) {
         if (dik_code == 0U) return;
         const std::uint8_t val = down ? 0x80U : 0x00U;
+        late_keys_[dik_code] = 0U;
         if (keys_[dik_code] == val) return;
         keys_[dik_code] = val;
+        keys_read_[dik_code] = 0U;
         if (key_events_.size() >= 256U) key_events_.pop_front();
         key_events_.push_back(BufferedInputEvent{dik_code, val, now_ms_locked(), ++event_seq_});
     }
@@ -2591,9 +2614,65 @@ private:
     void set_mouse_button_locked(int button, bool down) {
         if (button < 0 || button >= 8) return;
         const std::uint8_t val = down ? 0x80U : 0x00U;
+        late_mouse_buttons_[static_cast<std::size_t>(button)] = 0U;
         if (mouse_buttons_[static_cast<std::size_t>(button)] == val) return;
         mouse_buttons_[static_cast<std::size_t>(button)] = val;
+        mouse_buttons_read_[static_cast<std::size_t>(button)] = 0U;
         push_mouse_event_locked(static_cast<std::uint32_t>(12 + button), val);
+    }
+
+    // The game reads the keys once a frame (`GetDeviceState`): one that goes down and up between two
+    // reads never happened for it. In a big battle a frame lasts longer than a quick tap, so the
+    // release waits until the game has read the press (`tick_late_releases_locked`).
+    void release_key_once_read_locked(std::uint8_t dik_code) {
+        if (dik_code != 0U && keys_[dik_code] != 0U && keys_read_[dik_code] == 0U) {
+            if (late_keys_[dik_code] == 0U) late_keys_[dik_code] = kUnreadFrames;
+        } else {
+            set_key_locked(dik_code, false);
+        }
+    }
+
+    void release_mouse_button_once_read_locked(int button) {
+        if (button < 0 || button >= 8) return;
+        const auto i = static_cast<std::size_t>(button);
+        if (mouse_buttons_[i] != 0U && mouse_buttons_read_[i] == 0U) {
+            if (late_mouse_buttons_[i] == 0U) late_mouse_buttons_[i] = kUnreadFrames;
+        } else {
+            set_mouse_button_locked(button, false);
+        }
+    }
+
+    [[nodiscard]] static constexpr bool is_left_modifier(std::size_t k) {
+        return k == dik::kLCtrl || k == dik::kLShift || k == dik::kLAlt;
+    }
+
+    // Whether a key other than the modifiers is down that the game has not read yet: without its
+    // Ctrl, Shift or Alt it would be another key.
+    [[nodiscard]] bool unread_key_locked() const {
+        for (std::size_t k = 1U; k < keys_.size(); ++k) {
+            if (keys_[k] != 0U && keys_read_[k] == 0U && !is_left_modifier(k)) return true;
+        }
+        return false;
+    }
+
+    // Lets go of what waited for the game, or has waited for `kUnreadFrames` (a screen that does
+    // not read the keys).
+    void tick_late_releases_locked() {
+        for (std::size_t k = 1U; k < late_keys_.size(); ++k) {
+            if (late_keys_[k] != 0U && !is_left_modifier(k) && (keys_read_[k] != 0U || --late_keys_[k] == 0U)) {
+                set_key_locked(static_cast<std::uint8_t>(k), false);
+            }
+        }
+        for (const std::uint8_t k : {dik::kLCtrl, dik::kLShift, dik::kLAlt}) {  // after the keys they belong to
+            if (late_keys_[k] != 0U && ((keys_read_[k] != 0U && !unread_key_locked()) || --late_keys_[k] == 0U)) {
+                set_key_locked(k, false);
+            }
+        }
+        for (std::size_t b = 0U; b < late_mouse_buttons_.size(); ++b) {
+            if (late_mouse_buttons_[b] != 0U && (mouse_buttons_read_[b] != 0U || --late_mouse_buttons_[b] == 0U)) {
+                set_mouse_button_locked(static_cast<int>(b), false);
+            }
+        }
     }
 
     void push_mouse_event_locked(std::uint32_t ofs, std::uint32_t data) {
@@ -3452,18 +3531,18 @@ private:
     void activate_button_up_locked(TouchButtonSpec& b) {
         switch (b.action) {
         case OverlayActionKind::key_hold:
-            set_key_locked(b.dik_code, false);
+            release_key_once_read_locked(b.dik_code);
             recompute_modifiers_locked();
             break;
         case OverlayActionKind::mouse_button:
-            set_mouse_button_locked(b.mouse_btn, false);
+            release_mouse_button_once_read_locked(b.mouse_btn);
             break;
         case OverlayActionKind::slide_attack:
             attack_slide_active_ = false;
-            set_mouse_button_locked(0, false);
+            release_mouse_button_once_read_locked(0);
             break;
         case OverlayActionKind::easy_dismount:
-            set_key_locked(dik::kF, false);
+            release_key_once_read_locked(dik::kF);
             break;
         case OverlayActionKind::zoom_hold:
             if (cfg_.aim_hold) {
@@ -3473,7 +3552,7 @@ private:
             }
             break;
         case OverlayActionKind::map_stop_rest:
-            set_key_locked(dik::kSpace, false);
+            release_key_once_read_locked(dik::kSpace);
             break;
         default:
             break;
@@ -3486,11 +3565,12 @@ private:
         map_look_rmb_ = false;
     }
 
-    // Presses `dik` until the next frame. A second one in the same frame lets the first go.
+    // Presses `dik` until the game has read it. A second one in the same frame lets the first go.
     void pulse_key_locked(std::uint8_t dik) {
         if (pulse_release_dik_ != 0U && pulse_release_dik_ != dik) set_key_locked(pulse_release_dik_, false);
         set_key_locked(dik, true);
         pulse_release_dik_ = dik;
+        pulse_wait_frames_ = 0;
     }
 
     void on_scene_changed_locked(TouchScene prev, TouchScene next) {
@@ -3590,7 +3670,8 @@ private:
         recompute_modifiers_locked();
     }
 
-    void recompute_modifiers_locked() {
+    // `wait`: one that goes up stays until the game has read it and the keys pressed with it.
+    void recompute_modifiers_locked(bool wait = true) {
         bool ctrl = phys_ctrl_ || pulse_release_ctrl_ || pad_ctrl_;
         bool shift = phys_shift_ || pulse_release_shift_ || pad_shift_ || zoom_active_;
         bool alt = phys_alt_ || pulse_release_alt_ || pad_alt_;
@@ -3606,9 +3687,13 @@ private:
                 if (b.need_alt || b.dik_code == dik::kLAlt) alt = true;
             }
         }
-        set_key_locked(dik::kLCtrl, ctrl);
-        set_key_locked(dik::kLShift, shift);
-        set_key_locked(dik::kLAlt, alt);
+        for (const auto& [dik, down] : {std::pair{dik::kLCtrl, ctrl}, std::pair{dik::kLShift, shift}, std::pair{dik::kLAlt, alt}}) {
+            if (!down && wait && keys_[dik] != 0U && (keys_read_[dik] == 0U || unread_key_locked())) {
+                if (late_keys_[dik] == 0U) late_keys_[dik] = kUnreadFrames;
+            } else {
+                set_key_locked(dik, down);
+            }
+        }
     }
 
     // Advances the virtual cursor for relative mouse/touch look while avoiding a jump from the
@@ -4635,6 +4720,7 @@ private:
     float pad_scroll_accum_ = 0.0F;
     std::uint32_t pad_zoom_last_ms_ = 0U;
     bool cursor_visible_ = true;
+    bool last_touch_on_control_ = false;
     bool manual_scene_override_ = false;
     bool force_cursor_mode_ = false;
     TouchScene scene_ = TouchScene::main_menu;
@@ -4645,6 +4731,12 @@ private:
     MenuZoomView menu_zoom_{};
 
     std::array<std::uint8_t, 256> keys_{};
+    static constexpr std::uint8_t kUnreadFrames = 4U;
+    mutable std::array<std::uint8_t, 256> keys_read_{};  // the held keys as the game last read them
+    std::array<std::uint8_t, 256> late_keys_{};          // up already, frames left to wait for that read
+    std::array<std::uint8_t, 8> mouse_buttons_read_{};
+    std::array<std::uint8_t, 8> late_mouse_buttons_{};
+    std::uint8_t pulse_wait_frames_ = 0U;
     std::array<std::uint32_t, 256> held_phys_dik_vk_{};
     std::array<std::uint8_t, 8> mouse_buttons_{};
     int mouse_dx_ = 0;

@@ -6343,6 +6343,31 @@ void test_fx_effects() {
                                  bad == 0;
         expect(loaded && refused && refused_bad,
                "post effect: HLSL source loads the PC-compiled file of its key, and fails cleanly without a valid one");
+        // Issue 26: a compiled effect that is missing or empty still "loads" (the picture is black),
+        // so whoever runs the game is told its name; source files and good ones are not reported.
+        std::vector<std::string> reported;
+        d3d.on_effect_unreadable = [&](const std::string& path) { reported.push_back(path); };
+        d3d.read_file = [&](const std::string& path, std::vector<std::uint8_t>& out) {
+            out.clear();
+            if (path == "good.fxo") out = file;
+            if (path == "cut.fxo") out.assign(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(file.size() / 2U));
+            return path != "gone.fxo" && path != "gone.fx";
+        };
+        std::vector<std::uint32_t> results;
+        for (const char* name : {"good.fxo", "gone.fxo", "Modules\\Native\\EMPTY.FXO", "gone.fx"}) {
+            std::uint64_t made = 0;
+            results.push_back(static_cast<std::uint32_t>(call(rt, s, "d3dx9_43.dll", "D3DXCreateEffectFromFileA",
+                                                              {0, va(name), 0, 0, 0, 0, va(&made), 0})));
+        }
+        expect(results == std::vector<std::uint32_t>(4U, 0U) &&
+                   reported == std::vector<std::string>{"gone.fxo", "Modules\\Native\\EMPTY.FXO"},
+               "effects: a missing or empty compiled effect is reported by name");
+        std::uint64_t cut_made = 0;
+        reported.clear();
+        expect(static_cast<std::uint32_t>(call(rt, s, "d3dx9_43.dll", "D3DXCreateEffectFromFileA",
+                                               {0, va("cut.fxo"), 0, 0, 0, 0, va(&cut_made), 0})) != 0U &&
+                   cut_made == 0U && reported == std::vector<std::string>{"cut.fxo"},
+               "effects: a half copied one is reported too");
     }
 
     // The ID3DXEffect of the D3D9 shim answers from a parsed effect.
@@ -8589,6 +8614,93 @@ void test_r6_input_shims_and_adaptive_touch() {
         mhub.tick_frame();
         mhub.fill_dinput_keyboard_state(mk, sizeof(mk));
         expect(mk[dik::kF3] == 0x80U, "R6 Radial Orders: flick-up follows with F3 (Charge!)");
+
+        // Orders button: a quick tap opens the sub-pad, and it stays open while the game goes on
+        // telling every frame that the battle is on top; Back and leaving the battle close it.
+        {
+            const auto tap_on = [&](const char* id) {
+                for (const auto& b : mhub.visible_buttons_snapshot()) {
+                    if (b.id != id) continue;
+                    mhub.on_touch_event(32, 0, b.nx * 2412.0F, b.ny * 1080.0F);
+                    mhub.on_touch_event(32, 1, b.nx * 2412.0F, b.ny * 1080.0F);
+                    return true;
+                }
+                return false;
+            };
+            const bool tapped = tap_on("orders");
+            for (int i = 0; i < 3; ++i) {
+                mhub.set_inferred_scene(TouchScene::battle);
+                mhub.on_show_cursor(false);
+                mhub.tick_frame();
+            }
+            expect(tapped && mhub.current_scene() == TouchScene::orders, "Orders: a quick tap opens the sub-pad and it stays");
+            const bool back = tap_on("orders_back");
+            mhub.set_inferred_scene(TouchScene::battle);
+            expect(back && mhub.current_scene() == TouchScene::battle, "Orders: Back returns to the battle buttons");
+            (void)tap_on("orders");
+            mhub.set_inferred_scene(TouchScene::campaign_map);
+            expect(mhub.current_scene() == TouchScene::campaign_map, "Orders: leaving the battle closes the sub-pad");
+            mhub.set_inferred_scene(TouchScene::battle);
+            expect(mhub.current_scene() == TouchScene::battle, "Orders: the next battle starts with the battle buttons");
+        }
+
+        // A tap shorter than a frame: the game reads the keys once a frame, so the press has to
+        // last until that read, wherever in the frame the finger came and went.
+        {
+            std::uint8_t tk[256]{}, tm[20]{};
+            const auto read = [&] {
+                mhub.fill_dinput_keyboard_state(tk, sizeof(tk));
+                mhub.fill_dinput_mouse_state(tm, sizeof(tm));
+            };
+            const auto quick_tap = [&](const char* id) {
+                for (const auto& b : mhub.visible_buttons_snapshot()) {
+                    if (b.id != id) continue;
+                    mhub.on_touch_event(33, 0, b.nx * 2412.0F, b.ny * 1080.0F);
+                    mhub.on_touch_event(33, 1, b.nx * 2412.0F, b.ny * 1080.0F);
+                    return true;
+                }
+                return false;
+            };
+            read();
+            bool tapped = quick_tap("jump") && quick_tap("attack");
+            mhub.tick_frame();  // the frame ends before the game reads again
+            read();
+            expect(tapped && tk[dik::kSpace] == 0x80U && tm[12] == 0x80U, "Quick tap: Jump and Attack reach the game's next read");
+            mhub.tick_frame();
+            read();
+            expect(tk[dik::kSpace] == 0U && tm[12] == 0U, "Quick tap: both go up once the game has read them");
+            mhub.inject_key(dik::kTab, true, 0U, false);
+            mhub.inject_key(dik::kTab, false, 0U, false);
+            for (int i = 0; i < 5; ++i) mhub.tick_frame();
+            read();
+            expect(tk[dik::kTab] == 0U, "Quick tap: a key nobody reads goes up after a few frames");
+            // A chord keeps its Ctrl until the game has read the key, whichever goes up first.
+            for (const bool ctrl_first : {false, true}) {
+                mhub.inject_key(dik::kLCtrl, true, 0U, false);
+                read();
+                mhub.inject_key(dik::kTab, true, 0U, false);
+                mhub.inject_key(ctrl_first ? dik::kLCtrl : dik::kTab, false, 0U, false);
+                mhub.inject_key(ctrl_first ? dik::kTab : dik::kLCtrl, false, 0U, false);
+                mhub.tick_frame();
+                read();
+                expect(tk[dik::kTab] == 0x80U && tk[dik::kLCtrl] == 0x80U, "Quick tap: Ctrl+key is read as one");
+                mhub.tick_frame();
+                read();
+                expect(tk[dik::kTab] == 0U && tk[dik::kLCtrl] == 0U, "Quick tap: Ctrl+key goes up once read");
+            }
+            mhub.inject_key(dik::kLAlt, true, 0U, false);
+            mhub.inject_key(dik::kLAlt, false, 0U, false);
+            for (int i = 0; i < 5; ++i) mhub.tick_frame();
+            read();
+            expect(tk[dik::kLAlt] == 0U, "Quick tap: a modifier nobody reads goes up after a few frames");
+            mhub.inject_key(dik::kLAlt, true, 0U, false);
+            tapped = quick_tap("jump");
+            mhub.release_all();
+            read();
+            expect(tk[dik::kLAlt] == 0U, "Quick tap: a release of everything lets the modifiers go too");
+            read();
+            expect(tapped && tk[dik::kSpace] == 0U, "Quick tap: a release of everything does not wait");
+        }
 
         // Dialog tap with realistic 22 px finger wobble still clicks at start coords & holds 2 frames.
         mhub.set_inferred_scene(TouchScene::dialog);

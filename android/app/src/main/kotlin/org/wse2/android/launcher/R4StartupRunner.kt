@@ -405,20 +405,21 @@ class R4StartupRunner private constructor(private val app: Application) {
         UserStorage.migrateLegacyUserDirIfNeeded(app.filesDir)
         r4Dir.mkdirs()
         val previous = File(r4Dir, "report.txt")
+        var lowMemory = false
         if (previous.isFile && previous.length() > 0) {
             RunDiagnostics.appendExitReason(app, previous)
+            lowMemory = RunDiagnostics.closedForLowMemory(previous)
             val kept = File(r4Dir, PREVIOUS_REPORT)
             kept.delete()
             if (!previous.renameTo(kept)) previous.delete()
         } else {
             previous.delete()
         }
-        File(r4Dir, "progress.txt").delete()
-        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val memory = android.app.ActivityManager.MemoryInfo()
-        (app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
-        val fit = (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
-        val resolvedJobs = prefs.getInt(PREF_JOBS, fit).coerceIn(1, fit)
+        val fit = threadsThatFit()
+        val limit = threadLimit(savedJobs(), fit, preparingUnfinished(), lowMemory)
+        prefs.edit().apply { if (limit != null) putInt(PREF_JOBS, limit) else remove(PREF_JOBS) }.apply()
+        val resolvedJobs = minOf(limit ?: fit, fit)
+        // `progress.txt` stays: a run that ends before the engine writes it changed nothing.
         val resolvedCopy = if (state.useCopy && File(copyDir, "mb_warband_wse2_x64.exe").isFile) {
             copyDir.absolutePath
         } else {
@@ -582,13 +583,7 @@ class R4StartupRunner private constructor(private val app: Application) {
             stalls = 0
             resumes = 0
         }
-        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        // One thread per core, but no more than the free memory holds: on the PC (tools/r4_run, 2
-        // threads, 2026-11-20) translating this exe took ~1.8 GB, ~0.9 GB a thread. More threads
-        // than memory make Android swap until the run crawls, or kill the worker.
-        val memory = android.app.ActivityManager.MemoryInfo()
-        (app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
-        val fit = (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
+        val fit = threadsThatFit()
         jobs = prefs.getInt(PREF_JOBS, fit).coerceIn(1, fit)
         if (resumed) {
             // As in `workerEnded`: half the threads, down to 1 once a death brought no new batch.
@@ -781,6 +776,25 @@ class R4StartupRunner private constructor(private val app: Application) {
         connection = null
     }
 
+    // One thread per core, but no more than the free memory holds. More threads than memory make
+    // Android swap until the run crawls, or kill the worker.
+    private fun threadsThatFit(): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val memory = android.app.ActivityManager.MemoryInfo()
+        (app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
+        return (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
+    }
+
+    private fun savedJobs(): Int? = prefs.getInt(PREF_JOBS, 0).takeIf { it > 0 }
+
+    // The last run ended before every part was prepared (`progress.txt`: image, done, to do).
+    private fun preparingUnfinished(): Boolean = try {
+        val progress = File(r4Dir, "progress.txt").readText().trim().split(' ')
+        progress.size == 3 && progress[1] != progress[2]
+    } catch (_: Throwable) {
+        false
+    }
+
     private fun cachedBatches(): Int =
         File(r4Dir, "so").listFiles { f -> f.name.endsWith(".so") }?.size ?: 0
 
@@ -795,6 +809,9 @@ class R4StartupRunner private constructor(private val app: Application) {
         finished = true
         prefs.edit().putBoolean(PREF_WANTED, false).remove(PREF_SO_AT_BIND).remove(PREF_STALLS)
             .remove(PREF_RESUMES).apply()
+        // The lower thread count of a run that was killed is for that run only: once everything is
+        // prepared, the next one (an app or game update) starts from what the memory holds again.
+        if (error == null && !preparingUnfinished()) prefs.edit().remove(PREF_JOBS).apply()
         unbindQuietly()
         main.removeCallbacks(poll)
         val report = reportText(error)
@@ -994,8 +1011,21 @@ class R4StartupRunner private constructor(private val app: Application) {
         private const val PREF_RESUMES = "resumes"
         private const val MAX_STALLS = 3
         private const val RESUME_DELAY_MS = 3000L
-        // One translation thread's memory budget: `kPerThreadBatchRssBudgetBytes` (batch_budget.h).
-        private const val BYTES_PER_THREAD = 1500L * 1024 * 1024
+        // Free memory asked for per translation thread. Not the most one part can need (1.5 GB,
+        // `kPerThreadBatchRssBudgetBytes`): the engine itself runs those few parts alone and keeps
+        // what is in work at once under half of the free memory (`r4_startup.cpp`, `budget`).
+        private const val BYTES_PER_THREAD = 750L * 1024 * 1024
+
+        /**
+         * The most threads the next run in the game may use besides what the memory holds ([fit]),
+         * or null for no limit. One is kept while a preparation that Android closed for low memory
+         * is unfinished: [saved] from the run before, halved again when it was closed again.
+         */
+        fun threadLimit(saved: Int?, fit: Int, unfinished: Boolean, lowMemory: Boolean): Int? = when {
+            !unfinished -> null
+            lowMemory -> (minOf(saved ?: fit, fit) / 2).coerceAtLeast(1)
+            else -> saved
+        }
         private val BATCHES = Regex("""(\d+) batches \(""")
 
         @Volatile

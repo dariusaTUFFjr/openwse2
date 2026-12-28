@@ -5,6 +5,7 @@ import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -83,6 +84,7 @@ import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.wseBackdrop
 import org.wse2.android.launcher.ui.WseCategoryStrip
 import org.wse2.android.launcher.ui.WseCategoryTab
+import org.wse2.android.launcher.ui.WseContentDialog
 import org.wse2.android.launcher.ui.WseDialog
 import org.wse2.android.launcher.ui.WseDialogAction
 import org.wse2.android.launcher.ui.WsePrimaryButton
@@ -535,6 +537,47 @@ object ControlsEditorCodec {
             .toString()
     }
 
+    /** A layout taken from another module: `copiedIds` are the buttons that came from it. */
+    class CopiedLayout(
+        val buttons: List<EditableTouchButton>,
+        val theme: TouchThemeSpec,
+        val wheelLabels: Map<String, String>,
+        val copiedIds: List<String>
+    )
+
+    /**
+     * What a save after [copyLayout] keeps of keys the editor does not know: this module's own.
+     * The other module's stay out (both number their mod keys alike), and so do this one's wheel
+     * names, which the copy replaced.
+     */
+    fun baseAfterCopy(ownJson: String?): String? = try {
+        ownJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            JSONObject(raw).apply {
+                optJSONObject("meta")?.let { meta -> DEFAULT_WHEEL_LABELS.keys.forEach { meta.remove(it) } }
+            }.toString()
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * Another module's layout for this one: every button of the game and the player's own ones as
+     * they are there. `current`'s buttons for this module's own keys (the Mods page) stay, since
+     * the other module's keys do something else. Null when `sourceJson` is not a layout.
+     */
+    fun copyLayout(sourceJson: String, current: List<EditableTouchButton>): CopiedLayout? {
+        try {
+            if (JSONObject(sourceJson).optJSONObject("buttons") == null) return null
+        } catch (_: Throwable) {
+            return null
+        }
+        val (parsed, theme) = parseLayout(sourceJson)
+        val ownKeys = current.filter { it.scene == EditorScene.MODS }
+        val ownIds = ownKeys.map { it.id }.toSet()
+        val copied = parsed.filter { it.id !in ownIds }
+        return CopiedLayout(copied + ownKeys, theme, parseWheelLabels(sourceJson), copied.map { it.id })
+    }
+
     fun parseHexColor(hex: String, fallback: Color = Color(0xFF1A1C21)): Color {
         return try {
             val clean = hex.removePrefix("#")
@@ -646,7 +689,8 @@ fun ControlsEditorScreen(
     iconRefreshVersion: Int,
     onRequestPickExternalIcon: (buttonId: String) -> Unit,
     onClose: () -> Unit,
-    initialTab: ControlsInputTab = ControlsInputTab.TOUCH
+    initialTab: ControlsInputTab = ControlsInputTab.TOUCH,
+    knownModules: List<String> = emptyList()
 ) {
     val context = LocalContext.current
     val filesDir = context.filesDir
@@ -667,6 +711,8 @@ fun ControlsEditorScreen(
     val initialParsed = remember(moduleName, initialLayoutJson, detectedModCatalog) {
         ControlsEditorCodec.parseLayout(initialLayoutJson, detectedModCatalog.items)
     }
+    // What a save keeps of keys the editor does not know (`baseAfterCopy`).
+    var baseLayoutJson by remember(moduleName) { mutableStateOf(initialLayoutJson) }
     var buttons by remember(moduleName) { mutableStateOf(initialParsed.first) }
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
     var wheelLabels by remember(moduleName) {
@@ -680,14 +726,35 @@ fun ControlsEditorScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showAddButtonDialog by remember { mutableStateOf(false) }
     var showChangeKeyDialog by remember { mutableStateOf(false) }
+    // Other modules with a saved touch layout, whose layout can be copied to this one.
+    var layoutSources by remember(moduleName) { mutableStateOf<List<ModuleProfileStore.LayoutSource>>(emptyList()) }
+    LaunchedEffect(moduleName, knownModules) {
+        layoutSources = withContext(Dispatchers.IO) {
+            ModuleProfileStore.touchLayoutSources(filesDir, moduleName, knownModules)
+        }
+    }
+    var showCopyLayoutDialog by remember { mutableStateOf(false) }
+    var copyLayoutFrom by remember { mutableStateOf<ModuleProfileStore.LayoutSource?>(null) }
+    // Pictures of a copied layout: shown at once, copied when the player saves (Cancel changes nothing).
+    var pendingIcons by remember(moduleName) {
+        mutableStateOf<Pair<ModuleProfileStore.LayoutSource, List<String>>?>(null)
+    }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
     // Reload custom button PNG bitmaps off the UI thread whenever user picks a new external image.
-    LaunchedEffect(moduleName, iconRefreshVersion) {
+    LaunchedEffect(iconRefreshVersion) {
+        // A picture picked after the copy is the player's own.
+        val sid = selectedButtonId
+        if (iconRefreshVersion > 0 && sid != null) pendingIcons = pendingIcons?.let { (from, ids) -> from to (ids - sid) }
+    }
+    LaunchedEffect(moduleName, iconRefreshVersion, pendingIcons) {
+        val pending = pendingIcons
         val loaded = withContext(Dispatchers.IO) {
             val map = HashMap<String, ImageBitmap>()
-            val dir = ModuleProfileStore.buttonIconsDir(filesDir, moduleName)
-            dir.listFiles()?.forEach { f ->
+            val copied = pending?.second.orEmpty().map { ModuleProfileStore.buttonIconFile(filesDir, moduleName, it).name }.toSet()
+            val own = ModuleProfileStore.buttonIconsDir(filesDir, moduleName).listFiles().orEmpty().filter { it.name !in copied }
+            val others = pending?.let { ModuleProfileStore.sourceIconsDir(it.first).listFiles() }.orEmpty().filter { it.name in copied }
+            (own + others).forEach { f ->
                 if (f.isFile && f.name.endsWith(".png")) {
                     try {
                         val bmp: Bitmap? = BitmapFactory.decodeFile(f.absolutePath)
@@ -711,12 +778,19 @@ fun ControlsEditorScreen(
     fun persistAll() {
         ModuleProfileStore.saveControlsPrefs(filesDir, moduleName, prefs)
         GamepadBindings.save(filesDir, moduleName, gamepadBindings)
-        ModuleProfileStore.saveTouchLayoutJson(
+        val saved = ModuleProfileStore.saveTouchLayoutJson(
             filesDir,
             moduleName,
-            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = initialLayoutJson,
+            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = baseLayoutJson,
                 wheelLabels = TouchNames.withoutBuiltInWedges(context, wheelLabels))
         )
+        pendingIcons?.let { (from, ids) ->
+            // After the layout, so that a full storage never leaves the pictures without it.
+            if (!saved || !ModuleProfileStore.copyButtonIcons(filesDir, from, moduleName, ids)) {
+                Toast.makeText(context, R.string.controls_copy_layout_failed, Toast.LENGTH_LONG).show()
+            }
+            pendingIcons = null
+        }
     }
 
     BackHandler {
@@ -925,6 +999,13 @@ fun ControlsEditorScreen(
                         )
                     }
 
+                    if (layoutSources.isNotEmpty()) {
+                        WseSecondaryButton(
+                            text = stringResource(R.string.controls_copy_layout),
+                            onClick = { showCopyLayoutDialog = true }
+                        )
+                    }
+
                     // Progressive disclosure: Per-button inspector appears when any button on the canvas is tapped!
                     if (selectedButton != null) {
                         ButtonInspectorCard(
@@ -936,6 +1017,7 @@ fun ControlsEditorScreen(
                             onPickExternalImage = { onRequestPickExternalIcon(selectedButton.id) },
                             onClearExternalImage = {
                                 ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, selectedButton.id)
+                                pendingIcons = pendingIcons?.let { (from, ids) -> from to (ids - selectedButton.id) }
                                 customIconBitmaps = customIconBitmaps - selectedButton.id
                                 buttons = buttons.map {
                                     if (it.id == selectedButton.id) it.copy(customIcon = false) else it
@@ -944,6 +1026,7 @@ fun ControlsEditorScreen(
                             onChangeKey = { showChangeKeyDialog = true },
                             onDelete = {
                                 ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, selectedButton.id)
+                                pendingIcons = pendingIcons?.let { (from, ids) -> from to (ids - selectedButton.id) }
                                 customIconBitmaps = customIconBitmaps - selectedButton.id
                                 buttons = buttons.filter { it.id != selectedButton.id }
                                 selectedButtonId = null
@@ -1295,6 +1378,62 @@ fun ControlsEditorScreen(
         )
     }
 
+    if (showCopyLayoutDialog) {
+        WseContentDialog(
+            title = stringResource(R.string.controls_copy_layout),
+            confirm = WseDialogAction(stringResource(R.string.common_cancel)) { showCopyLayoutDialog = false }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (source in layoutSources) {
+                    WseSecondaryButton(
+                        text = source.name,
+                        onClick = {
+                            showCopyLayoutDialog = false
+                            copyLayoutFrom = source
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+
+    copyLayoutFrom?.let { source ->
+        WseDialog(
+            title = stringResource(R.string.controls_copy_layout_title, source.name),
+            text = stringResource(R.string.controls_copy_layout_text, source.name, moduleName),
+            confirm = WseDialogAction(stringResource(R.string.controls_copy_layout_confirm)) {
+                copyLayoutFrom = null
+                val json = ModuleProfileStore.readTouchLayout(source)
+                val copied = json?.let { ControlsEditorCodec.copyLayout(it, buttons) }
+                if (copied == null) {
+                    Toast.makeText(context, R.string.controls_copy_layout_failed, Toast.LENGTH_LONG).show()
+                } else {
+                    buttons = copied.buttons
+                    theme = copied.theme
+                    wheelLabels = copied.wheelLabels
+                    ModuleProfileStore.readControlsPrefs(source)?.let { p ->
+                        prefs = prefs.copy(
+                            touchOpacity = p.touchOpacity,
+                            buttonScale = p.buttonScale,
+                            showButtonLabels = p.showButtonLabels,
+                            reduceMapButtonsToGestures = p.reduceMapButtonsToGestures,
+                            tradeCtrlMode = p.tradeCtrlMode
+                        )
+                    }
+                    selectedButtonId = null
+                    pendingIcons = source to copied.copiedIds
+                    baseLayoutJson = ControlsEditorCodec.baseAfterCopy(initialLayoutJson)
+                }
+            },
+            dismiss = WseDialogAction(stringResource(R.string.common_cancel)) { copyLayoutFrom = null },
+            onDismissRequest = { copyLayoutFrom = null }
+        )
+    }
+
     if (showResetDialog) {
         WseDialog(
             title = stringResource(R.string.controls_reset_dialog_title, moduleName),
@@ -1308,6 +1447,8 @@ fun ControlsEditorScreen(
                 gamepadBindings = GamepadBindings()
                 selectedButtonId = null
                 ModuleProfileStore.buttonIconsDir(filesDir, moduleName).deleteRecursively()
+                pendingIcons = null
+                baseLayoutJson = null  // a Save now must not bring the old wheel names back
                 customIconBitmaps = emptyMap()
                 ModuleProfileStore.clearTouchLayout(filesDir, moduleName)
                 ModuleProfileStore.saveControlsPrefs(filesDir, moduleName, prefs)

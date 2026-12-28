@@ -28,8 +28,12 @@ CC=clang-18 CXX=clang++-18 cmake -S "$SRC" -B "$OUT" -DWSE_ENABLE_LLVM=ON \
 step build
 cmake --build "$OUT" -j"$JOBS" >"$OUT/build.log" 2>&1 || { grep -E "error" "$OUT/build.log" | head -30; exit 1; }
 step recomp_llvm_test
-"$OUT/recomp_llvm_test" 2>&1 | grep -E "FAIL|MISMATCH|differential:|coverage:|recomp_llvm tests" | head -30
+failed=0
+"$OUT/recomp_llvm_test" >"$OUT/recomp_llvm_test.log" 2>&1 || failed=1
+grep -E "FAIL|MISMATCH|differential:|coverage:|recomp_llvm tests" "$OUT/recomp_llvm_test.log" | head -30
 step ctest
-(cd "$OUT" && ctest --output-on-failure -j"$JOBS" 2>&1 | grep -E "tests passed|tests failed|Failed|\*\*\*")
+(cd "$OUT" && ctest --output-on-failure -j"$JOBS") >"$OUT/ctest.log" 2>&1 || failed=1
+grep -E "tests passed|tests failed|Failed|\*\*\*" "$OUT/ctest.log"
 step done
 df -h /mnt/c | tail -1
+exit $failed

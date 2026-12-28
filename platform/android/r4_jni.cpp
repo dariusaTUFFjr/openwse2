@@ -62,6 +62,7 @@
 #include "wse/platform/caching_vfs.h"
 #include "wse/platform/mod_controls_detector.h"
 #include "wse/platform/performance.h"
+#include "wse/platform/ui_game_shell.h"
 #include "wse/platform/rhi.h"
 #include "wse/platform/saf_vfs.h"
 #include "wse/platform/vfs.h"
@@ -1388,11 +1389,24 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
 
     bool base_fonts = false;
     std::string game_language = "en";
-    // Sync the launcher's chosen game language (`filesDir/config/performance.json`) into the
-    // writable install overlay (`install/language.txt`), which WSE2 1.1.5.8 reads at startup.
+    // Sync the launcher's chosen game language (`filesDir/config/performance.json`) into the file
+    // the game reads at startup and writes from its own options: `mbBasicGame::getAppDataPath`
+    // (read in 1.1.5.8 and 1.1.5.9), not the game folder, where 0.1.25 and before put it.
     // Only written when the launcher's choice changed since the last start, so a language picked in
-    // the game's own options, or a `language.txt` from the PC install, is not overwritten.
+    // the game's own options is not overwritten.
     {
+        constexpr std::string_view kLanguageFile = "AppData/Roaming/Mount&Blade Warband WSE2/language.txt";
+        const auto read_game_language = [kLanguageFile] {
+            std::string lang;
+            if (!user.read_text(kLanguageFile, lang)) return std::string();
+            const auto first = lang.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) return std::string();
+            lang = lang.substr(first, lang.find_first_of(" \t\r\n", first) - first);
+            for (char& ch : lang) {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return lang;
+        };
         wse::platform::HostVfs config_vfs(files_root.empty() ? user_root : files_root);
         wse::platform::PerformanceSettings perf{};
         std::string perf_err;
@@ -1403,47 +1417,36 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
             }
         } else {
             base_fonts = perf.base_fonts_enabled;
-            constexpr std::string_view kSyncedPath = "config/game_language_synced.txt";
+            // A folder with only WSE2's own texts would show "STR NOT FOUND" everywhere: English until
+            // a translation is copied in, as the launcher says.
+            const std::string chosen =
+                wse::platform::is_partial_warband_language(*game_install, "", perf.language) ? "en" : perf.language;
+            constexpr std::string_view kSyncedPath = "config/game_language_set.txt";
             std::string last_synced;
             (void)config_vfs.read_text(kSyncedPath, last_synced);
             bool synced = true;
             if (wse::platform::perf_detail::should_write_game_language(
-                    perf.language, last_synced, user.is_file("install/language.txt"))) {
-                (void)wse::platform::make_parent_dirs(user, "install/language.txt");
+                    chosen, last_synced, read_game_language())) {
+                (void)wse::platform::make_parent_dirs(user, kLanguageFile);
                 const std::span<const std::uint8_t> lang_bytes(
-                    reinterpret_cast<const std::uint8_t*>(perf.language.data()),
-                    perf.language.size());
-                if (user.write_file("install/language.txt", lang_bytes)) {
-                    report("language: synced '" + perf.language + "' to install/language.txt\n");
+                    reinterpret_cast<const std::uint8_t*>(chosen.data()),
+                    chosen.size());
+                if (user.write_file(kLanguageFile, lang_bytes)) {
+                    report("language: synced '" + chosen + "' to the game's language.txt\n");
                 } else {
                     synced = false;
-                    report("language: failed to write install/language.txt\n");
+                    report("language: failed to write the game's language.txt\n");
                 }
             }
-            if (synced && last_synced != perf.language) {
+            if (synced && last_synced != chosen) {
                 (void)wse::platform::make_parent_dirs(config_vfs, kSyncedPath);
-                (void)config_vfs.write_text(kSyncedPath, perf.language);
+                (void)config_vfs.write_text(kSyncedPath, chosen);
             }
         }
         // Set the Win32 ANSI code page (CP_ACP / GetACP) from the effective language.txt so
         // CP1251 (ru), CP1250 (pl/cs/...), CP1253 (el), and CP1254 (tr) decode cleanly in-game.
         {
-            std::vector<std::uint8_t> eff_lang_bytes;
-            const bool have_eff = user.read_file("install/language.txt", eff_lang_bytes) ||
-                                  install->read_file("language.txt", eff_lang_bytes);
-            std::string eff_lang;
-            if (have_eff) {
-                eff_lang.assign(eff_lang_bytes.begin(), eff_lang_bytes.end());
-                while (!eff_lang.empty() && (eff_lang.back() == '\r' || eff_lang.back() == '\n' || eff_lang.back() == ' ' || eff_lang.back() == '\t')) {
-                    eff_lang.pop_back();
-                }
-                while (!eff_lang.empty() && (eff_lang.front() == ' ' || eff_lang.front() == '\t')) {
-                    eff_lang.erase(eff_lang.begin());
-                }
-                for (char& ch : eff_lang) {
-                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
+            const std::string eff_lang = read_game_language();
             if (!eff_lang.empty()) game_language = eff_lang;
             const std::uint32_t acp = wse::recomp::shim::ansi_code_page_for_language(eff_lang);
             wse::recomp::shim::set_active_ansi_code_page(acp);
@@ -2326,7 +2329,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         std::error_code fxe;
         fx_log = std::filesystem::exists(work / "fxlog.enable", fxe);
     }
-    wse::recomp::shim::D3d9::created_hook() = [fx_dir = work / "fxcache", fx_log](wse::recomp::shim::D3d9& d3d) {
+    wse::recomp::shim::D3d9::created_hook() = [fx_dir = work / "fxcache", fx_log, hud](wse::recomp::shim::D3d9& d3d) {
+        d3d.on_effect_unreadable = [hud](const std::string& path) {
+            const std::size_t cut = path.find_last_of("/\\");
+            const std::string name = cut == std::string::npos ? path : path.substr(cut + 1U);
+            report("shaders: " + path + " could not be read, is empty or is damaged; without it the picture stays black\n");
+            // The game's own shaders; a missing earlyz.fxo only turns one pass off.
+            if (hud && wse::recomp::shim::files_detail::upper_utf8(name.substr(0U, 3U)) == "MB_") {
+                hud->ui_action("shader_unreadable:" + name);
+            }
+        };
         const std::lock_guard<std::mutex> lock(g_vk_m);
         g_d3d9_shim.store(&d3d, std::memory_order_release);
         if (fx_log) d3d.on_fx_note = [](const std::string& line) { report(line); };
@@ -2753,6 +2765,14 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_wse2_android_launcher_R4Native_nativeIsCursorVisible(JNIEnv*, jclass) {
     return wse::recomp::shim::RecompInputHub::shared().cursor_visible() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_org_wse2_android_launcher_R4Native_nativeLastTouchOnControl(JNIEnv*, jclass) {
+    return wse::recomp::shim::RecompInputHub::shared().last_touch_on_control() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_nativeCurrentScene(JNIEnv*, jclass) {
+    return static_cast<jint>(wse::recomp::shim::RecompInputHub::shared().current_scene());
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetGraphicsConfig(

@@ -31,11 +31,11 @@
     <string name="touch_name_reveal_map">Revelar mapa</string>
     <string name="touch_name_stack">Grupo</string>
     <string name="touch_name_heal">Curar</string>
-    <string name="touch_name_heal_horse">Curar cavalo</string>
+    <string name="touch_name_heal_horse">Curar mont.</string>
     <string name="touch_name_ko_enemy">KO inimigo</string>
     <string name="touch_name_ko_all">KO em todos</string>
-    <string name="touch_name_slowmo">Câmera lenta</string>
-    <string name="touch_name_ai_ctrl">Controle IA</string>
+    <string name="touch_name_slowmo">Câm. lenta</string>
+    <string name="touch_name_ai_ctrl">Contr. IA</string>
     <string name="touch_name_gold">+1000 ouro</string>
     <string name="touch_name_xp">+1000 XP</string>
 </resources>

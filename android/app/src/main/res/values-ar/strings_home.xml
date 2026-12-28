@@ -26,7 +26,7 @@
     <string name="home_all_modules">جميع المودات</string>
 
     <string name="dialog_safe_mode_title">أُغلقت اللعبة بشكل غير متوقع</string>
-    <string name="dialog_safe_mode_text">تعمل Warband بشكل أكثر استقراراً على بعض الهواتف في الوضع الآمن. يكون أبطأ قليلاً، ويتم تجهيز اللعبة مجدداً على هذا الهاتف في المرة القادمة التي تبدأها فيها، مما يستغرق بعض الوقت.\n\nيمكنك تغيير ذلك لاحقاً من متقدم &gt; Strict memory ordering.</string>
+    <string name="dialog_safe_mode_text">تعمل Warband بشكل أكثر استقراراً على بعض الهواتف في الوضع الآمن. يكون أبطأ قليلاً، ويتم تجهيز اللعبة مجدداً على هذا الهاتف في المرة القادمة التي تبدأها فيها، مما يستغرق بعض الوقت.\n\nيمكنك تغيير ذلك لاحقاً من متقدم &gt; ترتيب صارم للذاكرة (TSO).</string>
     <string name="dialog_safe_mode_confirm">استخدام الوضع الآمن</string>
     <string name="dialog_safe_mode_dismiss">ليس الآن</string>
 

@@ -14,7 +14,7 @@
     <string name="overlay_action_keyboard">键盘</string>
     <string name="overlay_action_edit_hud">编辑 HUD</string>
     <string name="overlay_action_exit">退出</string>
-    <string name="overlay_action_confirm_exit">确认退出？</string>
+    <string name="overlay_action_confirm_exit">确定？</string>
 
     <string name="overlay_tab_picture">画面</string>
     <string name="overlay_tab_controls">操控</string>
@@ -70,4 +70,9 @@
     <string name="ingame_mod_keys_dismiss">忽略</string>
     <string name="ingame_toast_save_failed">无法保存游戏。请清理一些存储空间，然后重新保存。</string>
     <string name="saves_mirror_write_failed">无法写入镜像文件夹。</string>
+    <string name="ingame_preparing">正在准备游戏：%1$d / %2$d 部分</string>
+    <string name="ingame_preparing_time">已用时间：%1$s</string>
+    <string name="ingame_preparing_note">有些部分比其他部分大得多，每个可能需要好几分钟。此步骤仅需一次，已完成的部分会保存。</string>
+    <string name="ingame_shader_unreadable_title">无法读取游戏着色器</string>
+    <string name="ingame_shader_unreadable_text">%1$s 为空或无法读取，因此画面会一直是黑色。请从电脑将此文件重新复制到 Warband 文件夹，然后重启游戏。</string>
 </resources>

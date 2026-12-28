@@ -263,6 +263,11 @@
     <string name="pad_visual_mod_new_badge">新</string>
     <string name="pad_visual_mod_empty_note">游玩时检测到的额外 Mod 按键会以未绑定状态显示在这里，方便你将其分配给单键或组合键（如方向键 ↑ + X）。你也可以手动添加任意 PC 按键。</string>
     <string name="controls_add_button">添加自定义按键</string>
+    <string name="controls_copy_layout">从其他模组复制布局</string>
+    <string name="controls_copy_layout_title">复制 %1$s 的布局？</string>
+    <string name="controls_copy_layout_text">%2$s 的触屏按键将与 %1$s 相同：位置、大小、名称、图片和颜色。本模组专用按键保持不变。当前布局将被替换。</string>
+    <string name="controls_copy_layout_confirm">复制</string>
+    <string name="controls_copy_layout_failed">无法复制布局。</string>
     <string name="controls_inspector_key">键位：%1$s</string>
     <string name="pad_visual_mod_add_button">添加 Mod PC 按键…</string>
     <string name="pad_visual_mod_add_title">添加 Mod 按键</string>

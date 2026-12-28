@@ -10,11 +10,11 @@
     <string name="ingame_game_closed">Jogo fechado.</string>
     <string name="ingame_game_stopped_unexpectedly">O jogo parou inesperadamente.</string>
 
-    <string name="overlay_action_resume">Continuar</string>
+    <string name="overlay_action_resume">Voltar</string>
     <string name="overlay_action_keyboard">Teclado</string>
     <string name="overlay_action_edit_hud">Editar HUD</string>
     <string name="overlay_action_exit">Sair</string>
-    <string name="overlay_action_confirm_exit">Confirmar?</string>
+    <string name="overlay_action_confirm_exit">Certeza?</string>
 
     <string name="overlay_tab_picture">Imagem</string>
     <string name="overlay_tab_controls">Controlos</string>
@@ -70,4 +70,9 @@
     <string name="ingame_mod_keys_dismiss">Dispensar</string>
     <string name="ingame_toast_save_failed">Não foi possível guardar o jogo. Liberte espaço e guarde novamente.</string>
     <string name="saves_mirror_write_failed">Não foi possível escrever na pasta de espelho.</string>
+    <string name="ingame_preparing">A preparar o jogo: %1$d de %2$d partes</string>
+    <string name="ingame_preparing_time">Tempo decorrido: %1$s</string>
+    <string name="ingame_preparing_note">Algumas partes são muito maiores do que outras e podem demorar muitos minutos cada. Só é necessário uma vez e as partes concluídas ficam guardadas.</string>
+    <string name="ingame_shader_unreadable_title">Não foi possível ler os shaders do jogo</string>
+    <string name="ingame_shader_unreadable_text">%1$s está vazio ou não pôde ser lido, por isso a imagem ficará preta. Copie este ficheiro novamente do PC para a pasta do Warband e reinicie o jogo.</string>
 </resources>

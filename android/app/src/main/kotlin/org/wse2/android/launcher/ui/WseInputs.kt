@@ -372,10 +372,7 @@ fun WseSegmented(
                 val segmentWidth = maxWidth / options.size
                 val indicatorOffset by animateDpAsState(
                     targetValue = segmentWidth * safeIdx,
-                    animationSpec = wseAnimationSpec(
-                        animationsEnabled = animationsEnabled,
-                        durationMillis = 200
-                    ),
+                    animationSpec = wseSpringSpec(animationsEnabled),
                     label = "wse-segmented-offset"
                 )
                 val indicatorBg = if (enabled) {
@@ -470,7 +467,7 @@ fun WseTileGrid(
     val colors = LocalWseColors.current
     val animationsEnabled = rememberWseAnimationsEnabled()
     val safeCols = columns.coerceAtLeast(1)
-    val safeIdx = if (options.isNotEmpty()) selectedIndex.coerceIn(0, options.lastIndex) else -1
+    val safeIdx = selectedIndex.coerceIn(-1, options.lastIndex)  // -1: none of them
 
     Column(
         modifier = modifier

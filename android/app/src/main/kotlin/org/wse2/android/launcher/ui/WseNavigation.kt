@@ -91,10 +91,7 @@ fun WseNavigationBar(
                 val indicatorWidth = 32.dp.coerceAtMost(slotWidth)
                 val indicatorX by animateDpAsState(
                     targetValue = slotWidth * safeIdx + (slotWidth - indicatorWidth) / 2f,
-                    animationSpec = wseAnimationSpec(
-                        animationsEnabled = animationsEnabled,
-                        durationMillis = 220
-                    ),
+                    animationSpec = wseSpringSpec(animationsEnabled),
                     label = "wse-nav-bar-indicator"
                 )
 
@@ -202,10 +199,7 @@ fun WseNavigationRail(
                 val safeIdx = selectedIndex.coerceIn(0, items.lastIndex)
                 val indicatorY by animateDpAsState(
                     targetValue = itemHeight * safeIdx + (itemHeight - indicatorHeight) / 2f,
-                    animationSpec = wseAnimationSpec(
-                        animationsEnabled = animationsEnabled,
-                        durationMillis = 220
-                    ),
+                    animationSpec = wseSpringSpec(animationsEnabled),
                     label = "wse-nav-rail-indicator"
                 )
 

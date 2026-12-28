@@ -4,9 +4,12 @@ package org.wse2.android.launcher
 
 import org.wse2.android.launcher.ui.wseFocusRing
 import android.content.res.Configuration
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +17,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -444,23 +450,31 @@ private fun HomeHeroBanner(
                     .fillMaxSize()
                     .background(colors.background)
             )
-            ModuleArtGraphic(
-                art = art,
-                fallbackTitle = heroTitle,
-                contentDescription = heroTitle,
-                blurRadius = 3.dp,
+            // Picking another mod fades its art in over the old one.
+            Crossfade(
+                targetState = art to (if (art == null) heroTitle else ""),
                 modifier = artModifier.fillMaxSize(),
-                imageModifier = Modifier.graphicsLayer {
-                    val t = kenBurns?.value ?: 0f
-                    // 6 % overscan even at rest: crops the art's outermost pixels and any blur
-                    // fringe so a light border in main.bmp never shows along the hero's top edge.
-                    val s = 1.06f + 0.08f * t
-                    scaleX = s
-                    scaleY = s
-                    translationX = -size.width * 0.03f * t
-                    translationY = -size.height * 0.015f * t
-                }
-            )
+                animationSpec = wseAnimationSpec(animationsEnabled = animationsEnabled, durationMillis = 420),
+                label = "home-hero-art"
+            ) { (shownArt, shownTitle) ->
+                ModuleArtGraphic(
+                    art = shownArt,
+                    fallbackTitle = shownTitle,
+                    contentDescription = heroTitle,
+                    blurRadius = 3.dp,
+                    modifier = Modifier.fillMaxSize(),
+                    imageModifier = Modifier.graphicsLayer {
+                        val t = kenBurns?.value ?: 0f
+                        // 6 % overscan even at rest: crops the art's outermost pixels and any blur
+                        // fringe so a light border in main.bmp never shows along the hero's top edge.
+                        val s = 1.06f + 0.08f * t
+                        scaleX = s
+                        scaleY = s
+                        translationX = -size.width * 0.03f * t
+                        translationY = -size.height * 0.015f * t
+                    }
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -478,13 +492,24 @@ private fun HomeHeroBanner(
                     bottom = 14.dp
                 )
         ) {
-            Text(
-                text = heroTitle,
-                style = MaterialTheme.typography.displayMedium,
-                color = colors.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            AnimatedContent(
+                targetState = heroTitle,
+                transitionSpec = {
+                    (fadeIn(wseAnimationSpec(animationsEnabled, durationMillis = 260, delayMillis = 80)) togetherWith
+                        fadeOut(wseAnimationSpec(animationsEnabled, durationMillis = 120)))
+                        .using(SizeTransform(clip = false))
+                },
+                contentAlignment = Alignment.BottomStart,
+                label = "home-hero-title"
+            ) { title ->
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.displayMedium,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = heroSubtitle,

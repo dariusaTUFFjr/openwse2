@@ -403,6 +403,50 @@ void test_missing_warband_files() {
            "UiGameShell::start refuses a wrong folder with the missing-file message");
 }
 
+// `find_bad_shader_files` (issue 26): the game draws only black without a usable `mb*.fxo`, so the
+// launcher names it before Play; an install with any one the game can use passes.
+void test_bad_shader_files() {
+    const auto bad = [](wse::platform::Vfs& v) {
+        return wse::platform::find_bad_shader_files(v, "", "Modules/Native");
+    };
+    wse::platform::MemoryVfs none;
+    expect(none.write_text("Modules/Native/module.ini", "x") && bad(none).size() == 1U &&
+               bad(none)[0].find("mb_wse2_3_0.fxo") == 0U,
+           "no shader file at all is reported");
+    for (const char* one : {"mb_wse2_3_0.fxo", "mb_wse2_2a.fxo", "mb_wse2_2b.fxo", "mb_2a.fxo", "Modules/Native/mb_wse2_3_0.fxo",
+                            "Modules/Native/mb_2b.fxo", "Modules/Native/mb.fx"}) {
+        wse::platform::MemoryVfs v;
+        expect(v.write_text(one, "\x01\x09\xff\xfe") && bad(v).empty(), one);
+    }
+    wse::platform::MemoryVfs cut;
+    expect(cut.write_text("mb_wse2_3_0.fxo", "") && cut.write_text("mb_2a.fxo", "data") && bad(cut).size() == 1U &&
+               bad(cut)[0].find("mb_wse2_3_0.fxo") == 0U,
+           "an empty main shader file is reported even with an older one beside it");
+    expect(cut.write_text("Modules/Native/mb_wse2_3_0.fxo", "data") && bad(cut).empty(),
+           "the module's own shader file is the one that counts");
+    wse::platform::MemoryVfs own;
+    expect(own.write_text("mb_wse2_3_0.fxo", "") && own.write_text("Modules/Native/mb_2b.fxo", "data") && bad(own).empty(),
+           "an older shader file of the module counts before the root's");
+    expect(own.write_text("mb_wse2_3_0.fxo", "data") && own.write_text("Modules/Native/mb_2b.fxo", "") &&
+               bad(own).size() == 1U && bad(own)[0].find("Modules/Native/mb_2b.fxo (empty") == 0U,
+           "and is reported when it is the empty one");
+    struct NoSizes final : wse::platform::Vfs {
+        wse::platform::MemoryVfs in;
+        bool read_file(std::string_view p, std::vector<std::uint8_t>& out) override { return in.read_file(p, out); }
+        bool write_file(std::string_view p, std::span<const std::uint8_t> data) override { return in.write_file(p, data); }
+        bool remove_file(std::string_view p) override { return in.remove_file(p); }
+        bool list_dir(std::string_view p, std::vector<wse::platform::VfsEntry>& out) override { return in.list_dir(p, out); }
+        bool is_file(std::string_view p) override { return in.is_file(p); }
+        bool is_dir(std::string_view p) override { return in.is_dir(p); }
+        bool file_size(std::string_view, std::uint64_t& size) override {
+            size = 0;
+            return true;
+        }
+    } unsized;
+    expect(unsized.in.write_text("mb_wse2_3_0.fxo", "data") && bad(unsized).empty(),
+           "a storage that tells no sizes does not make a good file an empty one");
+}
+
 // P10.3: the launcher's install check is `find_missing_warband_files` as one JSON object, and
 // the language list comes from the install's `languages/*/` folders.
 void test_launcher_install_check_json() {
@@ -456,11 +500,12 @@ void test_list_warband_languages() {
            "copying a translation in completes the language");
 
     using wse::platform::perf_detail::should_write_game_language;
-    expect(should_write_game_language("ru", "", false) && should_write_game_language("ru", "", true) &&
-               should_write_game_language("en", "ru", true) && should_write_game_language("de", "ru", true),
+    expect(should_write_game_language("ru", "", "") && should_write_game_language("ru", "", "en") &&
+               should_write_game_language("en", "ru", "ru") && should_write_game_language("de", "ru", "ru"),
            "a language newly picked in the launcher is written");
-    expect(!should_write_game_language("en", "", true) && !should_write_game_language("en", "en", true) &&
-               !should_write_game_language("ru", "ru", true) && !should_write_game_language("en", "", false),
+    expect(!should_write_game_language("en", "", "de") && !should_write_game_language("en", "en", "de") &&
+               !should_write_game_language("ru", "ru", "en") && !should_write_game_language("en", "", "") &&
+               !should_write_game_language("ru", "", "de") && !should_write_game_language("de", "ru", "de"),
            "an unchanged launcher language never overwrites the game's own choice");
 }
 
@@ -1056,6 +1101,7 @@ int run_headless_suite(const char* fixture_path) {
     test_headless_module_runner_steps();
     test_ui_game_shell();
     test_missing_warband_files();
+    test_bad_shader_files();
     test_launcher_install_check_json();
     test_list_warband_languages();
     test_ui_game_shell_start_async();

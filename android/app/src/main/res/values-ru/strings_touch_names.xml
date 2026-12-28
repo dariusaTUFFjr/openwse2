@@ -31,11 +31,11 @@
     <string name="touch_name_reveal_map">Открыть карту</string>
     <string name="touch_name_stack">Вся группа</string>
     <string name="touch_name_heal">Лечение</string>
-    <string name="touch_name_heal_horse">Лечить коня</string>
-    <string name="touch_name_ko_enemy">Оглушить врага</string>
-    <string name="touch_name_ko_all">Оглушить всех</string>
-    <string name="touch_name_slowmo">Замедление</string>
-    <string name="touch_name_ai_ctrl">Управление ИИ</string>
+    <string name="touch_name_heal_horse">Леч. коня</string>
+    <string name="touch_name_ko_enemy">КО врага</string>
+    <string name="touch_name_ko_all">КО всех</string>
+    <string name="touch_name_slowmo">Слоу-мо</string>
+    <string name="touch_name_ai_ctrl">Упр. ИИ</string>
     <string name="touch_name_gold">+1000 золота</string>
     <string name="touch_name_xp">+1000 опыта</string>
 </resources>

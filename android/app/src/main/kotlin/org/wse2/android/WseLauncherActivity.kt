@@ -236,6 +236,13 @@ class WseLauncherActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        // Opened with the installer's "Open" button, the app's task does not match the home
+        // screen's icon: tapping the icon then puts a second launcher over a running game, where
+        // Play would start the game again. Closing this one shows the game.
+        if (!isTaskRoot && intent?.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            finish()
+            return
+        }
 
         if (savedInstanceState != null) {
             val savedTab = savedInstanceState

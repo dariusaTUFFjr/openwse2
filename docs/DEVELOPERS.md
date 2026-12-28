@@ -15,7 +15,6 @@ over Android, Vulkan and AAudio ([`RECOMP_PLAN.md`](RECOMP_PLAN.md)). The clean-
 | --- | --- |
 | [`STATUS.md`](../STATUS.md) | What passes, what is covered, what is blocked, what is next |
 | [`ROADMAP.md`](../ROADMAP.md) | Phases, ordered engineering backlog, milestone log |
-| [`AGENTS.md`](../AGENTS.md) | Rules for contributors and coding agents: evidence, gates, doc upkeep |
 | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | Recovered layouts, addresses, and evidence records |
 | [`engine/README.md`](../engine/README.md) | What each portable module implements and how to test it |
 
@@ -36,8 +35,8 @@ Windows (Zig's `clang++`):
 powershell -NoProfile -ExecutionPolicy Bypass -File engine/build_host.ps1
 ```
 
-Linux: see the host-gate loop in [`AGENTS.md`](../AGENTS.md) §2. Both must end with
-`engine host tests: PASS`.
+Linux: configure with CMake and run CTest, as the CI does ([`ci.yml`](../.github/workflows/ci.yml)); the
+translator's tests run with `tools/wsl_gate.sh`. The Windows script must end with `engine host tests: PASS`.
 
 ## License
 

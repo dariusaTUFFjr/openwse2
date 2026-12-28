@@ -71,4 +71,9 @@
     <string name="ingame_mod_keys_dismiss">Dismiss</string>
     <string name="ingame_toast_save_failed">Could not save the game. Free some storage, then save again.</string>
     <string name="saves_mirror_write_failed">Could not write to the mirror folder.</string>
+    <string name="ingame_preparing">Preparing the game: %1$d of %2$d parts</string>
+    <string name="ingame_preparing_time">Time so far: %1$s</string>
+    <string name="ingame_preparing_note">Some parts are much bigger than others and can take many minutes each. This is needed only once, and finished parts are saved.</string>
+    <string name="ingame_shader_unreadable_title">The game\'s shaders could not be read</string>
+    <string name="ingame_shader_unreadable_text">%1$s is empty or could not be read, so the picture will stay black. Copy this file from your PC to the Warband folder again, then restart the game.</string>
 </resources>

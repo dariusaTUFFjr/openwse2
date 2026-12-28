@@ -14,7 +14,7 @@
     <string name="overlay_action_keyboard">キーボード</string>
     <string name="overlay_action_edit_hud">HUD編集</string>
     <string name="overlay_action_exit">終了</string>
-    <string name="overlay_action_confirm_exit">本当に終了？</string>
+    <string name="overlay_action_confirm_exit">本当に？</string>
 
     <string name="overlay_tab_picture">映像</string>
     <string name="overlay_tab_controls">操作</string>
@@ -70,4 +70,9 @@
     <string name="ingame_mod_keys_dismiss">閉じる</string>
     <string name="ingame_toast_save_failed">セーブできませんでした。空き容量を増やしてから、もう一度セーブしてください。</string>
     <string name="saves_mirror_write_failed">ミラーフォルダーに書き込めませんでした。</string>
+    <string name="ingame_preparing">ゲームを準備中: %1$d / %2$d パーツ</string>
+    <string name="ingame_preparing_time">経過時間: %1$s</string>
+    <string name="ingame_preparing_note">一部のパーツは他よりずっと大きく、それぞれ何分もかかることがあります。必要なのは初回のみで、完了したパーツは保存されます。</string>
+    <string name="ingame_shader_unreadable_title">ゲームのシェーダーを読み込めませんでした</string>
+    <string name="ingame_shader_unreadable_text">%1$s が空か、読み込めなかったため、画面は黒いままになります。このファイルをPCからWarbandフォルダーにもう一度コピーして、ゲームを再起動してください。</string>
 </resources>

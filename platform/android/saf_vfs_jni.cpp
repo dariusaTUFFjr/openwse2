@@ -643,9 +643,9 @@ Java_org_wse2_android_WseSafBridge_nativeCheckModuleInstall(JNIEnv* env,
         return error_json(vfs_error);
     }
 
-    return utf8_to_jstring(
-        env, wse::platform::install_check_json(
-                 wse::platform::find_missing_warband_files(*cache.vfs, "", module_dir)));
+    std::vector<std::string> missing = wse::platform::find_missing_warband_files(*cache.vfs, "", module_dir);
+    if (missing.empty()) missing = wse::platform::find_bad_shader_files(*cache.vfs, "", module_dir);
+    return utf8_to_jstring(env, wse::platform::install_check_json(missing));
 }
 
 // Decodes `<rel_path>/main.bmp` (or root `main.bmp` when `rel_path` is empty) through the

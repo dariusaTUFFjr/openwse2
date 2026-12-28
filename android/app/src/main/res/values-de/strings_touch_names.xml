@@ -31,11 +31,11 @@
     <string name="touch_name_reveal_map">Karte zeigen</string>
     <string name="touch_name_stack">Stapel</string>
     <string name="touch_name_heal">Heilen</string>
-    <string name="touch_name_heal_horse">Pferd heilen</string>
+    <string name="touch_name_heal_horse">Pferd heil.</string>
     <string name="touch_name_ko_enemy">KO Gegner</string>
     <string name="touch_name_ko_all">KO alle</string>
     <string name="touch_name_slowmo">Zeitlupe</string>
-    <string name="touch_name_ai_ctrl">KI-Steuerung</string>
+    <string name="touch_name_ai_ctrl">KI-Modus</string>
     <string name="touch_name_gold">+1000 Gold</string>
     <string name="touch_name_xp">+1000 EP</string>
 </resources>

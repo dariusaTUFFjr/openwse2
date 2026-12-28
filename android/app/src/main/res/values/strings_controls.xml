@@ -265,6 +265,11 @@
     <string name="pad_visual_mod_new_badge">NEW</string>
     <string name="pad_visual_mod_empty_note">Extra mod keybinds detected when you play will appear here unbound so you can assign them to a button or combo (like D-pad ↑ + X). You can also add any PC key manually.</string>
     <string name="controls_add_button">Add custom button</string>
+    <string name="controls_copy_layout">Copy layout from another mod</string>
+    <string name="controls_copy_layout_title">Copy the layout from %1$s?</string>
+    <string name="controls_copy_layout_text">The touch buttons of %2$s will look like those of %1$s: places, sizes, names, pictures and colors. Buttons for this mod\'s own keys stay as they are. This replaces the layout you have now.</string>
+    <string name="controls_copy_layout_confirm">Copy</string>
+    <string name="controls_copy_layout_failed">The layout could not be copied.</string>
     <string name="controls_inspector_key">Key: %1$s</string>
     <string name="pad_visual_mod_add_button">Add mod PC key…</string>
     <string name="pad_visual_mod_add_title">Add mod keybind</string>

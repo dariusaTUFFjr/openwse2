@@ -154,6 +154,42 @@ private:
     return missing;
 }
 
+// The game's compiled shaders (`mb*.fxo`), for the launcher's check before Play. Without a usable
+// one the game starts and draws only black, with no message of its own (issue 26). Looks in the
+// game's order (`resolve_module_effect_path`): the module's files, then the root's. Lists the one
+// it would take when that is empty, as a copy that was cut off leaves it, or the first choice when
+// there is none. Some storages do not tell sizes (0), so an "empty" file is read to be sure.
+inline constexpr std::string_view kEmptyFileNote = " (empty: copy it again)";  // `LauncherApp.kt` looks for it
+
+[[nodiscard]] inline std::vector<std::string> find_bad_shader_files(
+    Vfs& vfs, std::string_view warband_root, std::string_view module_dir) {
+    const auto empty = [&](const std::string& p) {
+        std::uint64_t size = 0;
+        std::vector<std::uint8_t> bytes;
+        return vfs.file_size(p, size) && size < 4U && vfs.read_file(p, bytes) && bytes.size() < 4U;
+    };
+    for (const bool in_module : {true, false}) {
+        const auto path = [&](std::string_view name) {
+            return in_module ? game::vfs_join_path(module_dir, name) : warband_root_path(warband_root, name);
+        };
+        if (const std::string p = path("mb_wse2_3_0.fxo"); vfs.is_file(p)) {
+            if (empty(p)) return {p + std::string(kEmptyFileNote)};
+            return {};
+        }
+        // Which of these it takes depends on its settings: one good one will do.
+        std::string bad;
+        for (const std::string_view name : {"mb_wse2_2b.fxo", "mb_wse2_2a.fxo", "mb.fx", "mb_2b.fxo", "mb_2a.fxo"}) {
+            if (!in_module && name == "mb.fx") continue;
+            const std::string p = path(name);
+            if (!vfs.is_file(p)) continue;
+            if (!empty(p)) return {};
+            if (bad.empty()) bad = p;
+        }
+        if (!bad.empty()) return {bad + std::string(kEmptyFileNote)};
+    }
+    return {warband_root_path(warband_root, "mb_wse2_3_0.fxo") + " (the game's shaders)"};
+}
+
 // Escapes a UTF-8 string for a JSON string value (without surrounding quotes).
 [[nodiscard]] inline std::string json_escape(std::string_view text) {
     constexpr char kHex[] = "0123456789abcdef";
@@ -255,8 +291,9 @@ private:
 [[nodiscard]] inline bool is_partial_warband_language(
     Vfs& vfs, std::string_view warband_root, std::string_view lang) {
     if (ascii_lower(lang) == "en") return false;
+    const std::string folder = warband_root_path(warband_root, "languages/" + std::string(lang));
     std::vector<VfsEntry> entries;
-    if (!vfs.list_dir(warband_root_path(warband_root, "languages/" + std::string(lang)), entries)) return true;
+    if (!vfs.list_dir(folder, entries)) return !vfs.is_dir(folder);  // there, but unreadable now: not known to be partial
     return std::none_of(entries.begin(), entries.end(), [](const VfsEntry& e) {
         const std::string name = ascii_lower(e.name);
         return !e.is_directory && name.size() > 4U && name.ends_with(".csv") && name != "wse2.csv";

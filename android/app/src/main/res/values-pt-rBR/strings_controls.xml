@@ -211,6 +211,7 @@
     <string name="pad_action_leave">Sair</string>
     <string name="pad_action_select">Selecionar</string>
     <string name="pad_action_back">Voltar</string>
+    <string name="pad_action_map_pan">Mover a câmera (segurar + analógico)</string>
     <string name="pad_action_map_wait">Esperar (segurar)</string>
     <string name="pad_action_map_fast_wait">Esperar mais rápido (segurar)</string>
     <string name="pad_action_map_center">Câmera no seu grupo</string>
@@ -262,6 +263,11 @@
     <string name="pad_visual_mod_new_badge">NOVO</string>
     <string name="pad_visual_mod_empty_note">Teclas extras de mods detectadas durante o jogo aparecem aqui sem vínculo para você atribuí-las a um botão ou combo (como D-pad ↑ + X). Você também pode adicionar qualquer tecla de PC manualmente.</string>
     <string name="controls_add_button">Adicionar botão personalizado</string>
+    <string name="controls_copy_layout">Copiar layout de outro mod</string>
+    <string name="controls_copy_layout_title">Copiar o layout de %1$s?</string>
+    <string name="controls_copy_layout_text">Os botões de toque de %2$s ficarão como os de %1$s: posições, tamanhos, nomes, imagens e cores. Os botões das teclas próprias deste mod não mudam. Isso substitui o seu layout atual.</string>
+    <string name="controls_copy_layout_confirm">Copiar</string>
+    <string name="controls_copy_layout_failed">Não foi possível copiar o layout.</string>
     <string name="controls_inspector_key">Tecla: %1$s</string>
     <string name="pad_visual_mod_add_button">Adicionar tecla de PC de mod…</string>
     <string name="pad_visual_mod_add_title">Adicionar tecla de mod</string>

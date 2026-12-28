@@ -142,7 +142,8 @@ public:
     // Calls hook `offset` of `RuntimeHooks` (`offsetof`) with (state, extra args...).
     llvm::CallInst* call_hook(std::size_t offset, llvm::ArrayRef<llvm::Value*> extra,
                               llvm::ArrayRef<llvm::Type*> extra_types, llvm::Type* ret = nullptr);
-    void emit_unsupported(std::uint64_t va, const std::string& what);  // hook + unreachable
+    // hook + unreachable; `store_registers` false when the CpuState already holds the right ones
+    void emit_unsupported(std::uint64_t va, const std::string& what, bool store_registers = true);
 
     // Slots, created in the entry block.
     llvm::AllocaInst* gpr_slot[16] = {};

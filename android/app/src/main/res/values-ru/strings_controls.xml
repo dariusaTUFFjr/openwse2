@@ -263,6 +263,11 @@
     <string name="pad_visual_mod_new_badge">НОВОЕ</string>
     <string name="pad_visual_mod_empty_note">Дополнительные клавиши модов, обнаруженные во время игры, появятся здесь без привязки, чтобы вы могли назначить их на кнопку или комбинацию (например, Крестовина ↑ + X). Также можно вручную добавить любую клавишу ПК.</string>
     <string name="controls_add_button">Добавить свою кнопку</string>
+    <string name="controls_copy_layout">Скопировать раскладку из другого мода</string>
+    <string name="controls_copy_layout_title">Скопировать раскладку из %1$s?</string>
+    <string name="controls_copy_layout_text">Сенсорные кнопки %2$s станут такими же, как в %1$s: места, размеры, названия, картинки и цвета. Кнопки собственных клавиш этого мода останутся как есть. Текущая раскладка будет заменена.</string>
+    <string name="controls_copy_layout_confirm">Скопировать</string>
+    <string name="controls_copy_layout_failed">Не удалось скопировать раскладку.</string>
     <string name="controls_inspector_key">Клавиша: %1$s</string>
     <string name="pad_visual_mod_add_button">Добавить клавишу ПК для мода…</string>
     <string name="pad_visual_mod_add_title">Добавить бинд мода</string>

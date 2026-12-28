@@ -2,6 +2,7 @@ package org.wse2.android
 
 import org.wse2.android.launcher.UserStorage
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -32,6 +33,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.text.format.DateUtils
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -46,6 +48,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.Window
@@ -109,6 +112,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var activityResumed = false
     // True only while the on-screen keyboard is open because the game asked for text.
     private var keyboardOpenedByGame = false
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+    private var tapSingleFinger = false
+    private var gameTextScene = 0  // the screen that text box is on
+    private var gameTextFocused = false  // a text box of the game has the focus (UI thread)
 
     private val started = AtomicBoolean(false)
     private val finishing = AtomicBoolean(false)
@@ -764,7 +772,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         unregisterGyro()
         if (R4Native.loadError == null) {
             try {
-                noteInReport("app: closing the game")
+                noteInReport(RunDiagnostics.CLOSING)
                 R4Native.nativeFinishReport()
             } catch (_: Throwable) {
             }
@@ -788,6 +796,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val idx = event.actionIndex
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    tapDownX = event.x
+                    tapDownY = event.y
+                }
+                tapSingleFinger = event.pointerCount == 1
                 R4Native.nativeTouchEvent(event.getPointerId(idx), 0, event.getX(idx), event.getY(idx))
             }
             MotionEvent.ACTION_MOVE -> {
@@ -798,6 +811,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val idx = event.actionIndex
                 R4Native.nativeTouchEvent(event.getPointerId(idx), 1, event.getX(idx), event.getY(idx))
+                if (gameTextFocused && isShortTap(event)) reopenKeyboardAfterTap()
             }
             MotionEvent.ACTION_CANCEL -> {
                 for (i in 0 until event.pointerCount) {
@@ -1506,6 +1520,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun onGameTextFocus(focused: Boolean) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            gameTextFocused = focused
+            if (focused) gameTextScene = R4Native.nativeCurrentScene()
             if (focused) {
                 if (externalKeyboard || detectConnectedInputDevices().hasKeyboard || keyboardOverlay?.isShowing == true) {
                     return@runOnUiThread
@@ -1518,6 +1534,28 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 keyboardOverlay?.dismiss()
             }
         }
+    }
+
+    // One finger, down and up again at the same place, that the game itself got.
+    private fun isShortTap(up: MotionEvent): Boolean {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        return up.actionMasked == MotionEvent.ACTION_UP && tapSingleFinger &&
+            up.eventTime - up.downTime < ViewConfiguration.getLongPressTimeout() &&
+            abs(up.x - tapDownX) <= slop && abs(up.y - tapDownY) <= slop &&
+            !R4Native.nativeLastTouchOnControl()
+    }
+
+    // The player closed the keyboard and tapped the same text box again. The game reports only
+    // changes, so nothing comes from it; a tap elsewhere in the game takes the focus away first. On
+    // another screen the text box is gone, whether or not the game said so.
+    private fun reopenKeyboardAfterTap() {
+        telemetryHandler.postDelayed({
+            if (gameTextFocused && keyboardOverlay?.isShowing != true && R4Native.nativeIsCursorVisible() &&
+                R4Native.nativeCurrentScene() == gameTextScene
+            ) {
+                onGameTextFocus(true)
+            }
+        }, 250L)
     }
 
     // Full-screen launcher Controls Editor over the paused game; on close the game takes the new
@@ -1918,6 +1956,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 triggerHapticPulse(durationMs, amplitude)
             }
             override fun onUiAction(action: String) {
+                if (action.startsWith(SHADER_UNREADABLE)) {
+                    showShaderUnreadable(action.removePrefix(SHADER_UNREADABLE))
+                    return
+                }
                 when (action) {
                     "pause_drawer" -> showQuickDrawer()
                     "soft_keyboard" -> showSoftKeyboardDialog()
@@ -2148,9 +2190,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             hudPill.x = (fpsPillXFrac * rw).coerceIn(minPad, maxX)
             hudPill.y = (fpsPillYFrac * rh).coerceIn(minPad, maxY)
         } else {
-            // Reset view translations so Gravity.TOP | CENTER_HORIZONTAL keeps the pill centered
-            // even as its text width changes between compact and expanded modes.
-            hudPill.translationX = 0f
+            // Right of the middle, around the same point as the text width changes: in the middle it
+            // covered the name box of the character screen and took the taps meant for it.
+            hudPill.translationX = (rw * 0.25f).coerceAtMost(((rw - pw) / 2f - dp(4)).coerceAtLeast(0f))
             hudPill.translationY = 0f
         }
     }
@@ -2176,12 +2218,44 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private fun updateHud(text: String) {
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
-                lastHudText = text
+                val parts = PreparingProgress.parse(text)
+                telemetryHandler.removeCallbacks(preparingTick)
+                preparing = parts
+                lastHudText = if (parts != null) getString(R.string.ingame_preparing, parts.done, parts.total) else text
                 refreshHudPillText()
                 if (!firstFrameShown.get()) {
-                    loadingStatusText.text = text
+                    if (parts != null) preparingTick.run() else loadingStatusText.text = text
                 }
             }
+        }
+    }
+
+    // While the game is being prepared, a clock runs under the count: the biggest parts mostly go first,
+    // and "0 of 131" for many minutes looked like a hang (issue 27).
+    private var preparing: PreparingProgress? = null
+    private val preparingSinceMs = SystemClock.elapsedRealtime()
+    private val preparingTick: Runnable = object : Runnable {
+        override fun run() {
+            val parts = preparing ?: return
+            if (firstFrameShown.get()) return
+            val seconds = (SystemClock.elapsedRealtime() - preparingSinceMs) / 1000L
+            loadingStatusText.text = getString(R.string.ingame_preparing, parts.done, parts.total) + "\n" +
+                getString(R.string.ingame_preparing_time, DateUtils.formatElapsedTime(seconds)) + "\n\n" +
+                getString(R.string.ingame_preparing_note)
+            telemetryHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    private var shaderDialog: AlertDialog? = null  // once per run: the game may read several files
+
+    private fun showShaderUnreadable(file: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || shaderDialog != null) return@runOnUiThread
+            shaderDialog = AlertDialog.Builder(this)
+                .setTitle(R.string.ingame_shader_unreadable_title)
+                .setMessage(getString(R.string.ingame_shader_unreadable_text, file))
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
         }
     }
 
@@ -2347,6 +2421,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_SHADER_CACHE_DIR = "wse.recomp.shader_cache_dir"
         const val EXTRA_MAX_TEXTURE_SIZE = "wse.recomp.max_texture_size"
         private const val MAX_RENDER_LINES = 1080
+        private const val SHADER_UNREADABLE = "shader_unreadable:"  // r4_jni.cpp, `on_effect_unreadable`
         private const val REQUEST_PICK_BUTTON_ICON = 4101
         const val EXTRA_SHARPNESS = "wse.recomp.sharpness"
         const val EXTRA_FXAA = "wse.recomp.fxaa"

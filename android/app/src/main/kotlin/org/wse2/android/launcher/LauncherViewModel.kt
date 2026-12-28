@@ -1946,6 +1946,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             _statusLog.value = AppLanguage.getString(app, R.string.vm_status_found_modules, parsedModules.size, indexMs)
             startPendingInstallChecks(uri, gen)
             scheduleArtLoads(uri, gen, parsedModules, idx)
+            settingsExecutor.execute {
+                ModuleProfileStore.rememberModuleNames(app.filesDir, parsedModules.map { it.folderName })
+            }
         } else {
             _modulesState.value = ModulesUiState(
                 modules = emptyList(),

@@ -187,6 +187,10 @@ public:
 
     // Reads a file the game names (D3DX texture headers); unset: sizes default to 256 x 256.
     std::function<bool(const std::string& path, std::vector<std::uint8_t>& bytes)> read_file;
+    // A compiled effect (`.fxo`) the game named could not be read, is empty or is damaged. For the
+    // first two the game is told it loaded (the R4 behaviour) and draws nothing with it: a black
+    // picture (issue 26).
+    std::function<void(const std::string& path)> on_effect_unreadable;
     // Names another file to read for a texture the game asks for; unset or empty: that one.
     std::function<std::string(const std::string& path)> replace_texture_file;
     // Reads `<key>.fxo`, a post effect the PC compiled (`post_effect.h`); unset: none.
@@ -384,6 +388,11 @@ private:
             std::shared_ptr<EffectState> st;
             std::vector<std::uint8_t> bytes;
             const std::string file = win64_arg(s, 1) != 0 ? crt_detail::guest_string(win64_arg(s, 1)) : std::string();
+            const auto unreadable = [&] {
+                std::string end = file.size() >= 4U ? file.substr(file.size() - 4U) : std::string();
+                for (char& c : end) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+                if (on_effect_unreadable && end == ".fxo") on_effect_unreadable(file);
+            };
             if (read_file && read_file(file, bytes) && bytes.size() >= 4) {
                 std::uint32_t tag = 0;
                 std::memcpy(&tag, bytes.data(), 4);
@@ -400,6 +409,7 @@ private:
                     std::vector<std::uint8_t> compiled;
                     if (key.empty() || !read_compiled_effect || !read_compiled_effect(key + ".fxo", compiled) ||
                         compiled.size() < 4U) {
+                        unreadable();
                         return win64_return(s, kD3dxErrInvalidData);
                     }
                     bytes = std::move(compiled);
@@ -408,7 +418,10 @@ private:
                 }
                 if (tag == fx::kFx20Tag) {
                     st = std::make_shared<EffectState>();
-                    if (!fx::parse(bytes, st->effect)) return win64_return(s, kD3dxErrInvalidData);
+                    if (!fx::parse(bytes, st->effect)) {
+                        unreadable();
+                        return win64_return(s, kD3dxErrInvalidData);
+                    }
                     post_effect::apply_scene_values(st->effect, defines);
                     index_effect(*st);
                     if (backend != nullptr) {
@@ -417,6 +430,7 @@ private:
                     }
                 }
             }
+            if (read_file && bytes.size() < 4U) unreadable();
             const std::uint64_t obj_addr = create(Kind::effect, 0, {}, win64_arg(s, 0));
             if (st) {
                 const std::lock_guard<std::mutex> lock(m_);

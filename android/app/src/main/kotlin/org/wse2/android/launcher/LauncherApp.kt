@@ -6,8 +6,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -16,8 +16,8 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -65,6 +65,7 @@ import org.wse2.android.launcher.ui.WseNavItem
 import org.wse2.android.launcher.ui.WseNavigationBar
 import org.wse2.android.launcher.ui.WseNavigationRail
 import org.wse2.android.launcher.ui.rememberWseAnimationsEnabled
+import org.wse2.android.launcher.ui.wsePageTransition
 import java.text.DateFormat
 import java.util.Date
 
@@ -78,6 +79,8 @@ private sealed interface LauncherDialogState {
 
     data class WarbandFilesNotFound(val reason: String) : LauncherDialogState
 }
+
+private const val EMPTY_FILE_NOTE = " (empty: copy it again)"
 
 @Composable
 fun LauncherApp(
@@ -255,13 +258,28 @@ fun LauncherApp(
         onPictureFxaaChange = viewModel::setPictureFxaa
     )
 
-    if (controlsEditorOpen) {
+    val editorAnimations = rememberWseAnimationsEnabled()
+    AnimatedVisibility(
+        visible = controlsEditorOpen,
+        enter = if (editorAnimations) {
+            fadeIn(tween(durationMillis = 200)) + slideInVertically(tween(durationMillis = 280)) { it / 14 }
+        } else {
+            EnterTransition.None
+        },
+        exit = if (editorAnimations) {
+            fadeOut(tween(durationMillis = 160)) + slideOutVertically(tween(durationMillis = 200)) { it / 14 }
+        } else {
+            ExitTransition.None
+        },
+        label = "controls-editor"
+    ) {
         val activeMod = modulesState.selectedModule?.folderName?.ifBlank { "Native" } ?: "Native"
         ControlsEditorScreen(
             moduleName = activeMod,
             iconRefreshVersion = controlsIconRefreshVersion,
             onRequestPickExternalIcon = viewModel::requestPickButtonIcon,
-            onClose = viewModel::dismissControlsEditor
+            onClose = viewModel::dismissControlsEditor,
+            knownModules = modulesState.modules.map { it.folderName }
         )
     }
 
@@ -394,7 +412,12 @@ fun LauncherApp(
         }
         is LauncherDialogState.MissingFiles -> {
             val modName = dialog.module.displayName.ifBlank { dialog.module.folderName }
-            val message = if (dialog.missingFiles.isEmpty()) {
+            // `kEmptyFileNote` (ui_game_shell.h): the right folder, with a file that was not copied whole.
+            val emptyFile = dialog.missingFiles.singleOrNull()
+                ?.takeIf { it.endsWith(EMPTY_FILE_NOTE) }?.removeSuffix(EMPTY_FILE_NOTE)
+            val message = if (emptyFile != null) {
+                stringResource(R.string.ingame_shader_unreadable_text, emptyFile)
+            } else if (dialog.missingFiles.isEmpty()) {
                 stringResource(R.string.common_required_files_unverified)
             } else {
                 val header = stringResource(R.string.dialog_missing_files_header)
@@ -408,7 +431,11 @@ fun LauncherApp(
                 }
             }
             WseDialog(
-                title = stringResource(R.string.dialog_missing_files_title, modName),
+                title = if (emptyFile != null) {
+                    stringResource(R.string.ingame_shader_unreadable_title)
+                } else {
+                    stringResource(R.string.dialog_missing_files_title, modName)
+                },
                 text = message,
                 confirm = WseDialogAction(stringResource(R.string.common_choose_folder)) {
                     activeDialog = null
@@ -680,7 +707,13 @@ fun LauncherAppContent(
                 ) { innerPadding ->
                     AnimatedContent(
                         targetState = selectedTab,
-                        transitionSpec = { fadeThroughSpec(animationsEnabled) },
+                        transitionSpec = {
+                            wsePageTransition(
+                                animationsEnabled = animationsEnabled,
+                                forward = targetState.ordinal > initialState.ordinal,
+                                vertical = true
+                            )
+                        },
                         label = "launcher-tab-landscape",
                         modifier = Modifier
                             .fillMaxSize()
@@ -718,7 +751,12 @@ fun LauncherAppContent(
             ) { innerPadding ->
                 AnimatedContent(
                     targetState = selectedTab,
-                    transitionSpec = { fadeThroughSpec(animationsEnabled) },
+                    transitionSpec = {
+                        wsePageTransition(
+                            animationsEnabled = animationsEnabled,
+                            forward = targetState.ordinal > initialState.ordinal
+                        )
+                    },
                     label = "launcher-tab-portrait",
                     modifier = Modifier
                         .fillMaxSize()
@@ -741,17 +779,6 @@ fun LauncherAppContent(
         }
     }
 }
-
-private fun fadeThroughSpec(animationsEnabled: Boolean): ContentTransform =
-    if (animationsEnabled) {
-        (fadeIn(animationSpec = tween(durationMillis = 210, delayMillis = 90)) +
-            scaleIn(
-                initialScale = 0.94f,
-                animationSpec = tween(durationMillis = 210, delayMillis = 90)
-            )) togetherWith fadeOut(animationSpec = tween(durationMillis = 90))
-    } else {
-        EnterTransition.None togetherWith ExitTransition.None
-    }
 
 private fun navIconFor(tab: LauncherTab): ImageVector = when (tab) {
     LauncherTab.HOME -> NavIcons.Home

@@ -3,5 +3,5 @@
     <string name="tab_home">Главная</string>
     <string name="tab_modules">Модули</string>
     <string name="tab_settings">Настройки</string>
-    <string name="tab_advanced">Дополнительно</string>
+    <string name="tab_advanced">Прочее</string>
 </resources>

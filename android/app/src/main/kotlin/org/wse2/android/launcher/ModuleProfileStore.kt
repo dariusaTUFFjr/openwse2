@@ -49,6 +49,8 @@ object ModuleProfileStore {
     private const val TOUCH_LAYOUT_FILE = "touch_layout.json"
     private const val CONTROLS_PREFS_FILE = "controls_prefs.json"
     private const val PICTURE_PREFS_FILE = "picture_prefs.json"
+    // The module's real name: a profile folder's own name has "_" for spaces and other letters.
+    private const val MODULE_NAME_FILE = "module_name.txt"
 
     fun loadTouchLayoutJson(filesDir: File, moduleName: String): String? {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
@@ -62,7 +64,93 @@ object ModuleProfileStore {
 
     fun saveTouchLayoutJson(filesDir: File, moduleName: String, json: String): Boolean {
         val dir = UserStorage.moduleProfileDir(filesDir, moduleName)
-        return writeAtomicText(File(dir, TOUCH_LAYOUT_FILE), json)
+        val ok = writeAtomicText(File(dir, TOUCH_LAYOUT_FILE), json)
+        if (ok) writeAtomicText(File(dir, MODULE_NAME_FILE), moduleName.trim().ifEmpty { "Native" })
+        return ok
+    }
+
+    /**
+     * Notes the real names of [modules] beside layouts saved before v0.1.26, for the controls
+     * editor inside the game, which does not know the installed modules.
+     */
+    fun rememberModuleNames(filesDir: File, modules: List<String>) {
+        for (module in modules) {
+            val dir = UserStorage.moduleProfileDir(filesDir, module)
+            val name = File(dir, MODULE_NAME_FILE)
+            if (File(dir, TOUCH_LAYOUT_FILE).isFile && !name.isFile) writeAtomicText(name, module)
+        }
+    }
+
+    /** Another module whose touch layout can be copied: its name and its profile folder. */
+    data class LayoutSource(val name: String, val dir: File)
+
+    /**
+     * The other modules with a saved touch layout, by name. `knownModules` (the installed ones,
+     * where the caller has them) gives the real name of a profile saved before v0.1.26.
+     */
+    fun touchLayoutSources(
+        filesDir: File,
+        moduleName: String,
+        knownModules: List<String> = emptyList()
+    ): List<LayoutSource> {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        val own = UserStorage.moduleProfileDir(filesDir, moduleName)
+        val known = knownModules.associateBy { UserStorage.moduleProfileDir(filesDir, it).name }
+        return UserStorage.profilesRoot(filesDir).listFiles().orEmpty()
+            .filter { dir ->
+                dir.isDirectory && dir.name != own.name && !dir.name.endsWith(".tmp") &&
+                    File(dir, TOUCH_LAYOUT_FILE).let { it.isFile && it.length() > 0L }
+            }
+            .map { dir ->
+                val saved = try {
+                    File(dir, MODULE_NAME_FILE).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim()
+                } catch (_: Throwable) {
+                    null
+                }
+                LayoutSource(known[dir.name] ?: saved?.ifEmpty { null } ?: dir.name.replace('_', ' ').trim(), dir)
+            }
+            .filter { it.name.isNotEmpty() }  // "___": an old shared profile of names in other letters
+            .sortedBy { it.name.lowercase() }
+    }
+
+    fun readTouchLayout(source: LayoutSource): String? = try {
+        File(source.dir, TOUCH_LAYOUT_FILE).takeIf { it.isFile && it.length() > 0L }?.readText(Charsets.UTF_8)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun sourceIconsDir(source: LayoutSource): File = File(source.dir, "icons")
+
+    /** The source module's own control settings, or null when it never saved any. */
+    fun readControlsPrefs(source: LayoutSource): ModuleControlsPrefs? =
+        parseControlsPrefs(File(source.dir, CONTROLS_PREFS_FILE), ModuleControlsPrefs())
+
+    /**
+     * Gives `moduleName` the source's pictures for the buttons in `buttonIds`, and removes its own
+     * for those the source has none for. Other buttons (a mod's own keys) keep theirs.
+     */
+    fun copyButtonIcons(filesDir: File, source: LayoutSource, moduleName: String, buttonIds: List<String>): Boolean {
+        var ok = true
+        for (id in buttonIds) {
+            val dst = buttonIconFile(filesDir, moduleName, id)
+            val src = File(sourceIconsDir(source), dst.name)
+            try {
+                if (src.isFile) {
+                    dst.parentFile?.mkdirs()
+                    val part = File(dst.path + ".tmp")  // a full storage must not leave half a picture
+                    src.copyTo(part, overwrite = true)
+                    if (!part.renameTo(dst)) {
+                        part.delete()
+                        ok = false
+                    }
+                } else if (dst.exists() && !dst.delete()) {
+                    ok = false
+                }
+            } catch (_: Throwable) {
+                ok = false
+            }
+        }
+        return ok
     }
 
     fun clearTouchLayout(filesDir: File, moduleName: String): Boolean {
@@ -77,11 +165,16 @@ object ModuleProfileStore {
     ): ModuleControlsPrefs {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
         val file = File(UserStorage.moduleProfileDir(filesDir, moduleName), CONTROLS_PREFS_FILE)
+        return parseControlsPrefs(file, fallback) ?: fallback
+    }
+
+    // Null when there is no readable file; a damaged one gives `fallback`.
+    private fun parseControlsPrefs(file: File, fallback: ModuleControlsPrefs): ModuleControlsPrefs? {
         val raw = try {
             file.takeIf { it.isFile }?.readText(Charsets.UTF_8)
         } catch (_: Throwable) {
             null
-        } ?: return fallback
+        } ?: return null
         return try {
             val obj = JSONObject(raw)
             ModuleControlsPrefs(

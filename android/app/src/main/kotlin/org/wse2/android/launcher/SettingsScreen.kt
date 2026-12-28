@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,8 @@ import org.wse2.android.launcher.ui.WseScreenHeader
 import org.wse2.android.launcher.ui.WseSecondaryButton
 import org.wse2.android.launcher.ui.WseStatusDot
 import org.wse2.android.launcher.ui.WseStatusTone
+import org.wse2.android.launcher.ui.rememberWseAnimationsEnabled
+import org.wse2.android.launcher.ui.wsePageTransition
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -145,55 +148,72 @@ fun SettingsScreen(
                 onSelect = { idx -> selectedCategory = categories[idx] }
             )
 
-            when (selectedCategory) {
-                SettingsCategory.PERFORMANCE -> PerformanceSettingsSection(
-                    state = state,
-                    perf = perf,
-                    enabled = enabled,
-                    pictureSharpen = pictureSharpen,
-                    pictureFxaa = pictureFxaa,
-                    onQualityPresetChange = onQualityPresetChange,
-                    onFrameRateCapChange = onFrameRateCapChange,
-                    onPresentModeChange = onPresentModeChange,
-                    onPictureSharpenChange = onPictureSharpenChange,
-                    onPictureFxaaChange = onPictureFxaaChange,
-                    onMaxTextureSizeChange = onMaxTextureSizeChange,
-                    onThermalThrottlingChange = onThermalThrottlingChange,
-                    onLodBiasScalingChange = onLodBiasScalingChange,
-                    onBaseFontsChange = onBaseFontsChange,
-                    onUiAspectChange = onUiAspectChange,
-                    onUiScaleChange = onUiScaleChange,
-                    onLanguageChange = onLanguageChange
-                )
-                SettingsCategory.GRAPHICS -> RglGraphicsSettingsSection(
-                    rgl = rgl,
-                    onUpdate = onUpdateRglConfig
-                )
-                SettingsCategory.WORLD -> RglBattleSettingsSection(
-                    rgl = rgl,
-                    selectedModule = selectedModule,
-                    onUpdate = onUpdateRglConfig
-                )
-                SettingsCategory.GAMEPLAY -> RglGameplaySettingsSection(
-                    rgl = rgl,
-                    onUpdate = onUpdateRglConfig
-                )
-                SettingsCategory.AUDIO_INPUT -> AudioInputSettingsSection(
-                    state = state,
-                    perf = perf,
-                    rgl = rgl,
-                    perfEnabled = enabled,
-                    onGyroAimChange = onGyroAimChange,
-                    onPinchZoomChange = onPinchZoomChange,
-                    onUpdateRgl = onUpdateRglConfig,
-                    onOpenControlsEditor = onOpenControlsEditor
-                )
-                SettingsCategory.SYSTEM -> RglSystemSettingsSection(
-                    state = state,
-                    rgl = rgl,
-                    onUpdate = onUpdateRglConfig,
-                    onRequestReset = { showResetDialog = true }
-                )
+            val animationsEnabled = rememberWseAnimationsEnabled()
+            AnimatedContent(
+                targetState = selectedCategory,
+                transitionSpec = {
+                    wsePageTransition(
+                        animationsEnabled = animationsEnabled,
+                        forward = targetState.ordinal > initialState.ordinal
+                    )
+                },
+                label = "settings-category"
+            ) { category ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    when (category) {
+                        SettingsCategory.PERFORMANCE -> PerformanceSettingsSection(
+                            state = state,
+                            perf = perf,
+                            enabled = enabled,
+                            pictureSharpen = pictureSharpen,
+                            pictureFxaa = pictureFxaa,
+                            onQualityPresetChange = onQualityPresetChange,
+                            onFrameRateCapChange = onFrameRateCapChange,
+                            onPresentModeChange = onPresentModeChange,
+                            onPictureSharpenChange = onPictureSharpenChange,
+                            onPictureFxaaChange = onPictureFxaaChange,
+                            onMaxTextureSizeChange = onMaxTextureSizeChange,
+                            onThermalThrottlingChange = onThermalThrottlingChange,
+                            onLodBiasScalingChange = onLodBiasScalingChange,
+                            onBaseFontsChange = onBaseFontsChange,
+                            onUiAspectChange = onUiAspectChange,
+                            onUiScaleChange = onUiScaleChange,
+                            onLanguageChange = onLanguageChange
+                        )
+                        SettingsCategory.GRAPHICS -> RglGraphicsSettingsSection(
+                            rgl = rgl,
+                            onUpdate = onUpdateRglConfig
+                        )
+                        SettingsCategory.WORLD -> RglBattleSettingsSection(
+                            rgl = rgl,
+                            selectedModule = selectedModule,
+                            onUpdate = onUpdateRglConfig
+                        )
+                        SettingsCategory.GAMEPLAY -> RglGameplaySettingsSection(
+                            rgl = rgl,
+                            onUpdate = onUpdateRglConfig
+                        )
+                        SettingsCategory.AUDIO_INPUT -> AudioInputSettingsSection(
+                            state = state,
+                            perf = perf,
+                            rgl = rgl,
+                            perfEnabled = enabled,
+                            onGyroAimChange = onGyroAimChange,
+                            onPinchZoomChange = onPinchZoomChange,
+                            onUpdateRgl = onUpdateRglConfig,
+                            onOpenControlsEditor = onOpenControlsEditor
+                        )
+                        SettingsCategory.SYSTEM -> RglSystemSettingsSection(
+                            state = state,
+                            rgl = rgl,
+                            onUpdate = onUpdateRglConfig,
+                            onRequestReset = { showResetDialog = true }
+                        )
+                    }
+                }
             }
         }
     }
@@ -252,7 +272,7 @@ private fun PerformanceSettingsSection(
             supporting = stringResource(R.string.settings_quality_preset_supporting),
             options = presetLabels,
             selectedIndex = presetIdx,
-            columns = 4,
+            columns = 3,  // four cut "Very high" off on a phone held upright
             enabled = enabled,
             onSelected = { idx ->
                 onQualityPresetChange(LauncherDefaults.QUALITY_PRESET_KEYS[idx])
@@ -260,17 +280,22 @@ private fun PerformanceSettingsSection(
         )
         LauncherSectionDivider()
 
+        // The game waits for the limit in its own file, which its in-game menu changes too.
+        val capHz = when {
+            !state.rglConfigReady -> perf.frameRateCapHz
+            state.rglConfig.maxFramerate in 1..239 -> state.rglConfig.maxFramerate
+            else -> 0  // `setFrameRateCap` writes 240 for no limit
+        }
         val capIdx = state.frameRateValues
-            .indexOf(perf.frameRateCapHz)
-            .coerceAtLeast(0)
+            .indexOf(capHz)  // none for a limit in between, set with the game's own slider
         val maxCapLabel = stringResource(R.string.settings_framerate_max)
         val compactCapLabels = state.frameRateValues.map { hz ->
             if (hz <= 0) maxCapLabel else "$hz"
         }
-        val capReadout = if (perf.frameRateCapHz <= 0) {
+        val capReadout = if (capHz <= 0) {
             stringResource(R.string.settings_framerate_uncapped)
         } else {
-            stringResource(R.string.common_fps_upper_value, perf.frameRateCapHz)
+            stringResource(R.string.common_fps_upper_value, capHz)
         }
         TileGridListItem(
             headline = stringResource(R.string.settings_framerate_cap),
@@ -383,7 +408,7 @@ private fun PerformanceSettingsSection(
         val langIdx = langOptions.indexOf(perf.language).coerceAtLeast(0)
         ExposedDropdownListItem(
             headline = stringResource(R.string.settings_game_language),
-            options = langOptions,
+            options = langOptions.map(::gameLanguageLabel),
             selectedIndex = langIdx,
             enabled = enabled,
             onSelected = { idx ->
@@ -1143,4 +1168,28 @@ private fun PreviewSettingsRglGraphics() {
             )
         }
     }
+}
+
+/** A folder of the game's `languages/`, by the language's own name. Its codes are not all standard ones. */
+internal fun gameLanguageLabel(code: String): String {
+    val name = when (code.lowercase()) {
+        "en" -> "English"
+        "de" -> "Deutsch"
+        "es" -> "Español"
+        "fr" -> "Français"
+        "it" -> "Italiano"
+        "pt", "br" -> "Português"
+        "pl" -> "Polski"
+        "cz", "cs" -> "Čeština"
+        "hu" -> "Magyar"
+        "tr" -> "Türkçe"
+        "ru" -> "Русский"
+        "uk", "ua" -> "Українська"
+        "ja", "jp" -> "日本語"
+        "ko", "kr" -> "한국어"
+        "cns" -> "简体中文"
+        "cnt" -> "繁體中文"
+        else -> return code
+    }
+    return "$name ($code)"
 }

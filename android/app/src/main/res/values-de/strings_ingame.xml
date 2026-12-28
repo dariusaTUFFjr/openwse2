@@ -12,7 +12,7 @@
 
     <string name="overlay_action_resume">Weiter</string>
     <string name="overlay_action_keyboard">Tastatur</string>
-    <string name="overlay_action_edit_hud">HUD ändern</string>
+    <string name="overlay_action_edit_hud">HUD anp.</string>
     <string name="overlay_action_exit">Beenden</string>
     <string name="overlay_action_confirm_exit">Sicher?</string>
 
@@ -70,4 +70,9 @@
     <string name="ingame_mod_keys_dismiss">Schließen</string>
     <string name="ingame_toast_save_failed">Das Spiel konnte nicht gespeichert werden. Gib Speicherplatz frei und speichere erneut.</string>
     <string name="saves_mirror_write_failed">In den Spiegelordner konnte nicht geschrieben werden.</string>
+    <string name="ingame_preparing">Spiel wird vorbereitet: %1$d von %2$d Teilen</string>
+    <string name="ingame_preparing_time">Bisherige Zeit: %1$s</string>
+    <string name="ingame_preparing_note">Manche Teile sind viel größer als andere und können jeweils viele Minuten dauern. Das ist nur einmal nötig, und fertige Teile bleiben gespeichert.</string>
+    <string name="ingame_shader_unreadable_title">Die Shader des Spiels konnten nicht gelesen werden</string>
+    <string name="ingame_shader_unreadable_text">%1$s ist leer oder konnte nicht gelesen werden, deshalb bleibt das Bild schwarz. Kopiere diese Datei noch einmal vom PC in den Warband-Ordner und starte das Spiel neu.</string>
 </resources>

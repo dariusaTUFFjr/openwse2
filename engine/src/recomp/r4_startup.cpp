@@ -808,6 +808,18 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     auto key_for_opt = [&](int opt_lv) -> const std::string& {
         return opt_keys[static_cast<std::size_t>(std::clamp(opt_lv, 0, 3))];
     };
+    // An earlier translator whose batches run the same (`WSE_LIFTER_COMPATIBLE_HASH`, set by CMake
+    // only for the exact sources it was checked with): they are kept as they are.
+#ifndef WSE_LIFTER_COMPATIBLE_HASH
+#define WSE_LIFTER_COMPATIBLE_HASH ""
+#endif
+    static const std::string kCompatibleLifter = WSE_LIFTER_COMPATIBLE_HASH;
+    auto compatible_key = [&](std::string key) {
+        const std::size_t at = key.rfind("lifter ");  // "... batch64 lifter lifter <hash> llvm ..."
+        const std::size_t end = at == std::string::npos ? at : key.find(' ', at + 7U);
+        if (end == std::string::npos) return std::string();
+        return key.replace(at + 7U, end - at - 7U, kCompatibleLifter);
+    };
     std::vector<std::string> keep_ir(n_batches);  // the IR hash that keeps a batch's object
     for (std::size_t b = 0; b < n_batches; ++b) {
         sos[b] = so_dir / (batch_name[b] + ".so");
@@ -822,7 +834,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         if (have && !legacy) std::getline(in, ir_line);
         const bool same_fns = legacy ? legacy_ok(b) : fns == batch_hash(b);
         const std::string& bkey = key_for_opt(batch_opt[b]);
-        if (o.retranslate || !have || !same_fns || (line != bkey && !o.reuse)) {
+        const bool same_key = line == bkey || (!kCompatibleLifter.empty() && line == compatible_key(bkey));
+        if (o.retranslate || !have || !same_fns || (!same_key && !o.reuse)) {
             const std::string prefix = backend_key(batch_opt[b]) + " ir ";
             if (!o.retranslate && have && ir_line.rfind(prefix, 0) == 0) keep_ir[b] = ir_line.substr(prefix.size());
             todo.push_back(b);
@@ -833,8 +846,13 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     }
     // Largest first: the costly batches start early instead of holding up the end (on the phone
     // the three largest stalled the run at 77/80, 2026-11-21), and the memory budget sees them
-    // while it can still run them apart.
-    std::stable_sort(todo.begin(), todo.end(), [&](std::size_t a, std::size_t b) { return weight[a] > weight[b]; });
+    // while it can still run them apart. One thread gains nothing from that order, and it is what is
+    // left after Android closed the app for low memory: smallest first there, so that a phone that
+    // cannot hold the largest one still gets everything else done instead of dying at 0 each time.
+    const bool smallest_first = o.jobs <= 1;
+    std::stable_sort(todo.begin(), todo.end(), [&](std::size_t a, std::size_t b) {
+        return smallest_first ? weight[a] < weight[b] : weight[a] > weight[b];
+    });
     // Memory budget: the call instructions of the batches being translated at once stay under half
     // of what the system reports as available (kBytesPerCall each). A batch larger than the whole
     // budget still runs, alone.

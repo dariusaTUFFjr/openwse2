@@ -111,6 +111,12 @@ object R4Native {
     external fun nativeTouchEvent(pointerId: Int, action: Int, x: Float, y: Float)
 
     @JvmStatic
+    external fun nativeLastTouchOnControl(): Boolean
+
+    @JvmStatic
+    external fun nativeCurrentScene(): Int
+
+    @JvmStatic
     external fun nativeKeyEvent(dikCode: Int, vkCode: Int, down: Boolean)
 
     @JvmStatic

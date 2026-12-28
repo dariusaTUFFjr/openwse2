@@ -18,7 +18,10 @@ import java.util.TimeZone
  */
 object RunDiagnostics {
     private const val STARTED = "started_ms="
-    private const val EXIT = "android exit: "
+    internal const val EXIT = "android exit: "
+    internal const val KILLED = "process killed (also after a normal exit)"
+    internal const val CLOSING = "app: closing the game"  // `RecompGameActivity.onDestroy`
+    private const val LOW_MEMORY = "closed for low memory"
 
     /** The first lines of a report. */
     fun header(context: Context, module: String): String {
@@ -69,14 +72,29 @@ object RunDiagnostics {
         }
     }
 
+    /**
+     * Whether [report] says that Android closed the game for low memory ([appendExitReason]). Phones
+     * that do not report that reason only say "killed by signal 9"; the game's own exit does too, but
+     * leaves [CLOSING] first.
+     */
+    fun closedForLowMemory(report: File): Boolean = try {
+        saysLowMemory(report.readText())
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun saysLowMemory(report: String): Boolean =
+        report.contains("\n$EXIT$LOW_MEMORY") ||
+            (report.contains("\n$EXIT$KILLED status=9 ") && !report.contains(CLOSING))
+
     fun startedMs(report: String): Long? =
         report.lineSequence().take(20).firstOrNull { it.contains(STARTED) }
             ?.substringAfter(STARTED)?.trim()?.toLongOrNull()
 
     fun reasonName(reason: Int): String = when (reason) {
         ApplicationExitInfo.REASON_EXIT_SELF -> "the game closed itself"
-        ApplicationExitInfo.REASON_SIGNALED -> "process killed (also after a normal exit)"
-        ApplicationExitInfo.REASON_LOW_MEMORY -> "closed for low memory"
+        ApplicationExitInfo.REASON_SIGNALED -> KILLED
+        ApplicationExitInfo.REASON_LOW_MEMORY -> LOW_MEMORY
         ApplicationExitInfo.REASON_CRASH -> "app crash"
         ApplicationExitInfo.REASON_CRASH_NATIVE -> "engine crash"
         ApplicationExitInfo.REASON_ANR -> "not responding"

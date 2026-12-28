@@ -211,6 +211,7 @@
     <string name="pad_action_leave">退出</string>
     <string name="pad_action_select">決定</string>
     <string name="pad_action_back">戻る</string>
+    <string name="pad_action_map_pan">カメラを動かす（押したまま + スティック）</string>
     <string name="pad_action_map_wait">待機（押したまま）</string>
     <string name="pad_action_map_fast_wait">早く待機（押したまま）</string>
     <string name="pad_action_map_center">カメラを自分の部隊へ</string>
@@ -262,6 +263,11 @@
     <string name="pad_visual_mod_new_badge">新着</string>
     <string name="pad_visual_mod_empty_note">プレイ中に検出された追加のMODキーは未割り当ての状態でここに表示され、ボタンやコンボ（例: 十字キー ↑ + X）に割り当てられます。任意のPCキーを手動で追加することもできます。</string>
     <string name="controls_add_button">カスタムボタンを追加</string>
+    <string name="controls_copy_layout">他のModから配置をコピー</string>
+    <string name="controls_copy_layout_title">%1$s の配置をコピーしますか？</string>
+    <string name="controls_copy_layout_text">%2$s のタッチボタンが %1$s と同じ配置、サイズ、名前、画像、色になります。このMod専用キーのボタンは変わりません。現在の配置は置き換えられます。</string>
+    <string name="controls_copy_layout_confirm">コピー</string>
+    <string name="controls_copy_layout_failed">配置をコピーできませんでした。</string>
     <string name="controls_inspector_key">キー: %1$s</string>
     <string name="pad_visual_mod_add_button">MOD用PCキーを追加…</string>
     <string name="pad_visual_mod_add_title">MODキーを追加</string>
