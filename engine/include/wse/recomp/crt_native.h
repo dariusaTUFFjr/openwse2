@@ -22,7 +22,7 @@
 
 namespace wse::recomp::crt_native {
 
-// The r9 the x86 memcpy (1.1.5.6 and 1.1.5.8 alike, the emulated CPU has no ERMS) leaves behind.
+// The r9 the x86 memcpy (1.1.5.6 to 1.1.5.9 alike, the emulated CPU has no ERMS) leaves behind.
 // Callers must not read it, but the game's `rglFormat` does when a mod's text holds a stray `%s`
 // ("8%_shorter" becomes "8% shorter"): it takes r9 as that string. x86: copies of up to 16 bytes and
 // copies ending in a 1..7-byte tail leave the image base (`lea r9, [rip - ...]`, readable memory),

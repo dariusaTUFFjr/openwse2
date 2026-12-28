@@ -325,6 +325,31 @@ public:
                                          win64_arg(s, 3));
             if (s.unwind_rsp == 0) win64_return(s, r);
         });
+        // PostMessageA and GetActiveWindow: v1.1.5.9's scene editor.
+        user("PostMessageA", [this](CpuState& s) {
+            const std::uint64_t hwnd = win64_arg(s, 0);
+            const auto message = static_cast<std::uint32_t>(win64_arg(s, 1));
+            if (hwnd == 0) {
+                enqueue(std::this_thread::get_id(), Msg{0, message, win64_arg(s, 2), win64_arg(s, 3), now_ms()});
+            } else if (!post(hwnd, message, win64_arg(s, 2), win64_arg(s, 3))) {
+                return fail(s, kErrorInvalidWindowHandle);
+            }
+            win64_return(s, 1);
+        });
+        // The calling thread's window: there is one, and it is always in front.
+        user("GetActiveWindow", [this](CpuState& s) {
+            std::uint64_t active = 0;
+            {
+                const std::lock_guard<std::mutex> lock(m_);
+                for (const auto& [hwnd, w] : windows_) {
+                    if (w.visible && w.owner == std::this_thread::get_id()) {
+                        active = hwnd;
+                        break;
+                    }
+                }
+            }
+            win64_return(s, active);
+        });
         user("PostQuitMessage", [this](CpuState& s) {
             enqueue(std::this_thread::get_id(), Msg{0, kWmQuit, static_cast<std::uint32_t>(win64_arg(s, 0)), 0, now_ms()});
             win64_return(s, 0);

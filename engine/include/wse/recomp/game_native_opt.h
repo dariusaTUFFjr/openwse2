@@ -1,7 +1,7 @@
 // Host versions of game functions that WSE2's own code makes slower than it has to, installed over
 // the translated ones with `Runtime::override_function` (`install` below). What to speed up comes
 // from github.com/favorPotato/wse2-cpu-opt-poc (MIT License, see THIRD_PARTY_NOTICES.md), a Windows
-// add-on for 1.1.5.8; the code here is written for this engine, 1.1.5.6 and 1.1.5.8:
+// add-on for 1.1.5.8; the code here is written for this engine, 1.1.5.6, 1.1.5.8 and 1.1.5.9:
 //   physics    a moved body's box is not re-inserted into the ray cast tree while it stays inside a
 //              slightly larger one; a body that did not move skips the sweep; the capsule against
 //              sphere test runs natively until there is a contact; the search of the overlapping pairs
@@ -18,7 +18,7 @@
 // the larger boxes in the ray cast tree, which only decide what gets the exact test afterwards.
 //
 // Float maths follows the x86 operation order one scalar operation at a time (no fused multiply-add).
-// Exactness: `engine/tests/game_native_opt_test.cpp` runs the original bytes of both exes against these.
+// Exactness: `engine/tests/game_native_opt_test.cpp` runs the original bytes of every exe against these.
 
 #pragma once
 
@@ -55,17 +55,31 @@ struct Addr {
 };
 inline Addr at{};
 
-// Where 1.1.5.8 moved fields, and the two globals without a name.
+// Where the builds moved fields, and the two globals without a name.
 struct Layout {
     std::uint64_t agent_stride, rand_seed, physics_world;
     std::uint64_t skel_channels, skel_frozen, skel_dt, skel_transform, skel_camera;
     std::uint64_t ctx_texture, ctx_camera, ctx_visibility;
     std::uint64_t renderer_lists, ctx_list;  // a render context's list of render meshes, from g_renderer / the context
     std::uint64_t rm_shift;  // rglRenderMesh fields from +0x14, and 1.1.5.8's extra rglMesh field
+    // 1.1.5.9 makes these faster itself, and the game's own way comes first: the mesh sort, copying the
+    // meshes for the drawing thread (`install` leaves both alone, and nothing is read ahead of the
+    // drawing here) and the special triggers (`has_trigger_fn_cached` uses the game's own bits).
+    bool own_speedups;
+    std::uint64_t mission_objects;                         // mbMission's list of scene objects (chunks of 16)
+    std::uint64_t prop_size, prop_triggers;                // sizeof(mbSceneProp), its trigger count (list 8 further)
 };
-inline constexpr Layout kLayout1156{0x9620, 0x140618D54ULL, 0x140658C38ULL, 0x58, 0x70, 0x8C, 0x90, 0xD0, 0x40, 0x90, 0x224, 0x5C8, 0x238, 0};
-inline constexpr Layout kLayout1158{0x9640, 0x140630D84ULL, 0x140670ED8ULL, 0x80, 0x98, 0xB4, 0xB8, 0xF8, 0x48, 0x98, 0x22C, 0x5E0, 0x240, 4};
-inline const Layout& layout() noexcept { return &game_build::current() == &game_build::kV1156 ? kLayout1156 : kLayout1158; }
+inline constexpr Layout kLayout1156{0x9620, 0x140618D54ULL, 0x140658C38ULL, 0x58, 0x70, 0x8C, 0x90, 0xD0, 0x40, 0x90, 0x224, 0x5C8, 0x238, 0,
+                                       false, 0xA6A0, 0x98, 0x80};
+inline constexpr Layout kLayout1158{0x9640, 0x140630D84ULL, 0x140670ED8ULL, 0x80, 0x98, 0xB4, 0xB8, 0xF8, 0x48, 0x98, 0x22C, 0x5E0, 0x240, 4,
+                                       false, 0xA6A0, 0x98, 0x80};
+// The renderer's lists are only read ahead (never with `own_speedups`).
+inline constexpr Layout kLayout1159{0x9640, 0x1406907B4ULL, 0x1406D1C48ULL, 0x80, 0x98, 0xB4, 0xB8, 0xF8, 0x48, 0x98, 0x22C, 0, 0, 4,
+                                    true, 0xA720, 0xC0, 0x88};
+inline const Layout& layout() noexcept {
+    const game_build::Build* const b = &game_build::current();
+    return b == &game_build::kV1156 ? kLayout1156 : b == &game_build::kV1159 ? kLayout1159 : kLayout1158;
+}
 
 struct Vec {
     float x, y, z;
@@ -356,7 +370,7 @@ inline void prefetch_prepare(std::uint64_t rm) noexcept {
 }
 inline void prefetch_draws(std::uint64_t ctx, std::uint64_t rm) noexcept {
     static thread_local MeshWalk w;
-    if (!prefetch_on.load(std::memory_order_relaxed) || !w.follow_draws(ctx + layout().ctx_list, rm)) return;
+    if (layout().own_speedups || !prefetch_on.load(std::memory_order_relaxed) || !w.follow_draws(ctx + layout().ctx_list, rm)) return;
     if (const std::uint64_t next = w.entry(w.i + 3); next != 0) {
         for (const std::uint64_t line : {0x1230U, 0x8U, 0x90U, 0x1100U}) prefetch(next + line);
     }
@@ -491,7 +505,7 @@ inline void precise_shadow_fn(CpuState* s) {
     if (!call(*s, at.compute_planes, {cam})) return;
     st(ctx + l.ctx_texture, texture);
     alignas(16) std::uint8_t reflections[64] = {};
-    if (ld<std::uint8_t>(ent + 0xC9) != 0 && !call(*s, at.entity_render, {ent, ctx, host(reflections), 1})) return;
+    if (ld<std::uint8_t>(ent + 0xC9) != 0 && !call(*s, at.entity_render, {ent, ctx, host(reflections), 1, 0})) return;  // 1.1.5.9 has a fifth argument, null here
     const auto rider_no = ld<std::int32_t>(ent + 0x2EC);
     if (rider_no >= 0) {
         const std::uint64_t map = ld<std::uint64_t>(ent) + 0x90;
@@ -675,11 +689,47 @@ inline void walking_fn(CpuState* s) {
 
 // ---- triggers
 
+// The bit of a trigger's check interval: 0 for -1 up to 255 for -256, or -1 for any other.
+inline int special_trigger_bit(float v) noexcept {
+    if (!(v < 0.0F && v > -258.0F)) return -1;
+    const float whole = std::floor(v);
+    const int bit = -1 - (static_cast<int>(whole) + (v - whole > 0.5F ? 1 : 0));
+    return bit < 256 ? bit : -1;
+}
+
 // mbTriggerManager::hasTrigger for the special events (-1 to -256): one bit each, remembered per
 // manager. The list's address, its length and `trigger_changes` (moved on by everything that changes
 // a list) tell when to look again.
 inline std::atomic<std::uint64_t> trigger_changes{1};
+// 1.1.5.9 keeps such bits itself, in the manager: a byte at +0x14 says that the 256 bits at +0x18 are
+// made, and changing the list clears it. `install` puts the game's own function back; this copy of it runs
+// only when that one was not kept (outside -256 to -1 it searches as before).
+inline void has_trigger_own_bits(CpuState* s) {
+    const std::uint64_t self = s->gpr[1];
+    const auto want = static_cast<std::int32_t>(s->gpr[2]);
+    if (want >= 0 || want < -256) {
+        has_trigger_fn(s);
+        return;
+    }
+    const std::atomic_ref made(*reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(self + 0x14)));
+    if (made.load(std::memory_order_acquire) == 0) {
+        std::uint32_t bits[8] = {};
+        const auto list = ld<std::uint64_t>(self + 8);
+        for (std::int32_t i = 0; i < ld<std::int32_t>(self); ++i) {
+            const int bit = special_trigger_bit(ld<float>(list + 0x100ULL * static_cast<std::uint32_t>(i)));
+            if (bit >= 0) bits[bit >> 5] |= 1U << (bit & 31);
+        }
+        std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(self + 0x18)), bits, sizeof bits);
+        made.store(1, std::memory_order_release);
+    }
+    const unsigned bit = static_cast<unsigned>(-1 - want);
+    win64_return(*s, (ld<std::uint32_t>(self + 0x18 + 4 * (bit >> 5)) >> (bit & 31U)) & 1U);
+}
 inline void has_trigger_fn_cached(CpuState* s) {
+    if (layout().own_speedups) {
+        has_trigger_own_bits(s);
+        return;
+    }
     struct Entry {
         std::uint64_t manager, list, change, bits[4];
         std::int32_t n;
@@ -698,11 +748,8 @@ inline void has_trigger_fn_cached(CpuState* s) {
     if (e.manager != self || e.list != list || e.n != n || e.change != change) {
         e = {self, list, change, {}, n};
         for (std::int32_t i = 0; i < n; ++i) {
-            const float v = ld<float>(list + 0x100ULL * static_cast<std::uint32_t>(i));
-            if (!(v < 0.0F && v > -258.0F)) continue;
-            const float whole = std::floor(v);
-            const int bit = -1 - (static_cast<int>(whole) + (v - whole > 0.5F ? 1 : 0));
-            if (bit >= 0 && bit < 256) e.bits[bit >> 6] |= std::uint64_t{1} << (bit & 63);
+            const int bit = special_trigger_bit(ld<float>(list + 0x100ULL * static_cast<std::uint32_t>(i)));
+            if (bit >= 0) e.bits[bit >> 6] |= std::uint64_t{1} << (bit & 63);
         }
     }
     const unsigned bit = static_cast<unsigned>(-1 - want);

@@ -125,7 +125,7 @@ program.
 
 - An Android phone with **Android 10 or newer**, a **64-bit processor** and **Vulkan** graphics
   (almost every phone from the last few years).
-- Your own **Mount & Blade: Warband** with **WSE2** version 1.1.5.6 or 1.1.5.8
+- Your own **Mount & Blade: Warband** with **WSE2** version 1.1.5.6, 1.1.5.8 or 1.1.5.9
   (`mb_warband_wse2_x64.exe`), and any mods you want to play.
 - About **400 MB** of free space for the prepared game, plus your Warband folder.
 - Recommended: a **Windows PC with WSL** to prepare the game in about 15 minutes instead of hours.

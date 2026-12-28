@@ -148,7 +148,7 @@ inline float party_detectability(const game_build::Build& b, std::uint64_t p) no
     std::uint32_t big = 0;
     std::uint32_t small = 0;
     if (n > 0) {
-        const std::uint64_t troops = ld64(ld64(b.party_game_slot) + 0x13E30);
+        const std::uint64_t troops = ld64(ld64(b.party_game_slot) + 0x13E30 + b.game_shift);
         std::uint64_t st = ld64(p + 0x160);
         for (std::int64_t i = 0; i < n; ++i, st += 0x1C) {
             const std::int64_t troop = ldi(st + 4);
@@ -238,7 +238,7 @@ inline void ai_collect_possible_targets(Calls& c, const game_build::Build& b, st
                 return static_cast<std::uint32_t>((v & 7) - 2) <= 4U || v == 7;
             };
             if (side(ldi(p + 0x5268)) != side(ldi(self + 0x5268))) return;
-            if (id == ldi(game + 0x418) && !(0.0F >= ldf(game + 0x13F78)) && ldi(game + 0x13F7C) != 0) return;
+            if (id == ldi(game + 0x418) && !(0.0F >= ldf(game + 0x13F78 + b.game_shift)) && ldi(game + 0x13F7C + b.game_shift) != 0) return;
             if (((flags >> 10) & 1U) != 0) return;
             const std::int32_t att = ldi(p + 0x130);
             if (att >= 0) {

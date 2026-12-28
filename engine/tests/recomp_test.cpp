@@ -80,6 +80,7 @@ int wse_run_game_native_tests();  // game_native_test.cpp
 int wse_run_game_native_opt_tests();  // game_native_opt_test.cpp
 int wse_run_script_fast_tests();   // script_fast_test.cpp
 int wse_run_script_block_tests();  // script_block_test.cpp
+int wse_run_script_exe_tests();    // script_exe_test.cpp
 
 namespace {
 
@@ -6072,7 +6073,8 @@ void test_game_screen_scene() {
     expect(top_open_window(screen.data()) == 6 && scene_for_open_window(6) == TouchScene::campaign_map,
            "scene: the top of m_openWindows (+0x130) is read; map window 6 is the campaign map");
     set_stack(3);
-    expect(scene_for_open_window(top_open_window(screen.data())) == TouchScene::trade,
+    expect(scene_for_open_window(top_open_window(screen.data())) == TouchScene::trade &&
+               top_open_window(screen.data(), 0x138U) == -1,  // 1.1.5.9's place
            "scene: window 7 (mbInventoryWindow) is the trade layout");
     set_stack(0);
     expect(top_open_window(screen.data()) == -1, "scene: an empty window stack reads as none");
@@ -9381,13 +9383,16 @@ void test_r6_mod_controls_detector_and_icons() {
         // (`mov qword ptr [rdx+0x3f0], -1`) and 1.1.5.8 (`mov qword ptr [rdi+0x400], -1`).
         const std::uint8_t v1156[] = {0x90, 0x48, 0xC7, 0x82, 0xF0, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x90};
         const std::uint8_t v1158[] = {0x48, 0xC7, 0x87, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
+        const std::uint8_t v1159[] = {0x90, 0x49, 0xC7, 0x84, 0x24, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
         const std::uint8_t twice[] = {0x48, 0xC7, 0x87, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
                                       0x48, 0xC7, 0x87, 0x10, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
         expect(wse::recomp::shim::use_state_offset_from_code(v1156, sizeof(v1156), 1U) == 0x3F0U &&
                    wse::recomp::shim::use_state_offset_from_code(v1158, sizeof(v1158), 1U) == 0x400U &&
+                   wse::recomp::shim::use_state_offset_from_code(v1159, sizeof(v1159), 1U) == 0x400U &&
+                   wse::recomp::shim::use_state_offset_from_code(v1159, sizeof(v1159) - 1U, 1U) == 1U &&
                    wse::recomp::shim::use_state_offset_from_code(twice, sizeof(twice), 1U) == 1U &&
                    wse::recomp::shim::use_state_offset_from_code(nullptr, 0U, 7U) == 7U,
-               "R6 Use: the use state's place is read from updateUse's code (1.1.5.6 +0x3F0, 1.1.5.8 +0x400)");
+               "R6 Use: the use state's place is read from updateUse's code (1.1.5.6 +0x3F0, 1.1.5.8 and 1.1.5.9 +0x400)");
     }
 
     // 3. Every simplistic procedural vector icon & stroke label emits finite, in-bounds geometry
@@ -10912,6 +10917,8 @@ int run_recomp_suite(const char* fixture_path) {
     g_failures += wse_run_script_fast_tests();
     // script_block: the native statement-block executor against the exe (script_block_test.cpp).
     g_failures += wse_run_script_block_tests();
+    // script_fast_path's operations against the exe's own (script_exe_test.cpp).
+    g_failures += wse_run_script_exe_tests();
     // Runtime::override_function, ScriptTelemetry (trigger_burst + trigger_opcodes), and
     // rglAsyncTaskPool::endBatch host spin-yield replacement.
     {
@@ -10954,7 +10961,7 @@ int run_recomp_suite(const char* fixture_path) {
             //   rglString: +0x00 m_cursor (0), +0x08 m_buffer, +0x14 m_strLength
             //   mbMissionTemplate (0x108 B): +0x00 m_id, +0xf0 m_triggers (mbTriggerManager)
             std::vector<std::uint8_t> mission_buf(0x9b00, 0);
-            std::vector<std::uint8_t> tpl_buf(sl::kMissionTemplateSize * 2, 0);
+            std::vector<std::uint8_t> tpl_buf(wse::recomp::game_build::current().mission_template_size * 2, 0);
             std::vector<std::uint8_t> trigs_buf(sl::kTriggerSize * 2, 0);
             std::vector<std::uint8_t> non_mission_tm(sl::kTriggerMgrSize, 0);
             std::vector<std::uint8_t> standalone_blk(0x60, 0);
@@ -10963,7 +10970,7 @@ int run_recomp_suite(const char* fixture_path) {
             const auto tpl_name_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(tpl_name));
             const std::int32_t tpl_name_len = static_cast<std::int32_t>(std::strlen(tpl_name));
             // Template #1 at tpl_buf + kMissionTemplateSize (leave +0x00 m_cursor = 0 to guard against offset bug)
-            std::uint8_t* tpl1 = tpl_buf.data() + sl::kMissionTemplateSize;
+            std::uint8_t* tpl1 = tpl_buf.data() + wse::recomp::game_build::current().mission_template_size;
             std::memcpy(tpl1 + sl::kMissionTemplateIdOff + sl::kRglStringLenOff, &tpl_name_len, 4);
             std::memcpy(tpl1 + sl::kMissionTemplateIdOff + sl::kRglStringDataOff, &tpl_name_va, 8);
 
@@ -11200,6 +11207,45 @@ int run_recomp_suite(const char* fixture_path) {
             expect(task_sum.load() == 100 && after_in_batch == 0 && after_fns_end == fns_beg &&
                        after_args_end == args_beg && s.rip == expected_ret && nv_ok && !kern.try_acquire_now(s, sem),
                    "run_async_task_pool_end_batch steals tasks, waits for workers, preserves Win64 NV regs, and resets pool");
+
+            // 1.1.5.9: a batch belongs to one thread. Another thread's endBatch changes nothing; the owner's
+            // runs the tasks, empties the lists and gives the batch up.
+            {
+                const game_build::Build* const was = &game_build::current();
+                game_build::set_current(&game_build::kV1159);
+                const std::uint32_t me = kernel::Kernel::tid_of(s);
+                std::vector<std::uint8_t> owned(0x90, 0);
+                const auto owned_va = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(owned.data()));
+                std::memcpy(owned.data() + sl::kTaskPoolArgsBeginOff, &args_beg, 8);
+                std::memcpy(owned.data() + sl::kTaskPoolArgsEndOff, &args_end, 8);
+                std::memcpy(owned.data() + sl::kTaskPoolFnsBeginOff, &fns_beg, 8);
+                std::memcpy(owned.data() + sl::kTaskPoolFnsEndOff, &fns_end, 8);
+                std::memcpy(owned.data() + sl::kTaskPoolSemHandleOff, &sem, 8);
+                std::memcpy(owned.data() + 0x78, &total_tasks, 4);
+                std::memcpy(owned.data() + 0x7C, &total_tasks, 4);  // none released yet
+                const auto run_as = [&](std::uint32_t owner) {
+                    std::memcpy(owned.data() + 0x88, &owner, 4);
+                    s.gpr[4] -= 8;
+                    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(s.gpr[4])), &expected_ret, 8);
+                    s.rip = 0;
+                    run_async_task_pool_end_batch(s, rt, kern, owned_va);
+                    return s.rip == expected_ret;
+                };
+                const int sum = task_sum.load();
+                const bool other = run_as(me + 4);
+                std::int32_t unreleased = 0;
+                std::memcpy(&unreleased, owned.data() + 0x7C, 4);
+                const bool untouched = task_sum.load() == sum && unreleased == 4 && owned[0x88] == static_cast<std::uint8_t>(me + 4);
+                const bool mine = run_as(me);
+                std::uint64_t end_now = 0;
+                std::uint32_t owner_now = 1;
+                std::memcpy(&end_now, owned.data() + sl::kTaskPoolFnsEndOff, 8);
+                std::memcpy(&owner_now, owned.data() + 0x88, 4);
+                expect(me != 0 && other && untouched && mine && task_sum.load() == sum + 100 && end_now == fns_beg && owner_now == 0,
+                       "endBatch 1.1.5.9: only the thread that owns the batch ends it");
+                game_build::set_current(was);
+                task_sum.store(sum);
+            }
 
             // release_semaphore_now (the 1.1.5.8 endBatch's leftover wake-ups) posts and keeps the
             // caller's registers, rsp and rip: ReleaseSemaphore's own Win64 return must not pop.

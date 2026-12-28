@@ -429,6 +429,13 @@ public:
         bind("SetCurrentDirectoryA", [this, a](CpuState& s) { set_current_directory(s, a(s, 0)); });
         bind("SetCurrentDirectoryW", [this, w](CpuState& s) { set_current_directory(s, w(s, 0)); });
         bind("GetTempPathA", [this](CpuState& s) { temp_path(s, false); });
+        // (buffer, cap): v1.1.5.9's crash report leaves Windows' own files out of its list by these.
+        bind("GetSystemDirectoryA", [](CpuState& s) {
+            win64_return(s, write_path(win64_arg(s, 0), static_cast<std::uint32_t>(win64_arg(s, 1)), "C:\\Windows\\system32", false));
+        });
+        bind("GetWindowsDirectoryA", [](CpuState& s) {
+            win64_return(s, write_path(win64_arg(s, 0), static_cast<std::uint32_t>(win64_arg(s, 1)), "C:\\Windows", false));
+        });
         bind("GetTempPathW", [this](CpuState& s) { temp_path(s, true); });
         auto disk = [](CpuState& s) {
             const std::uint32_t v[4] = {8, 512, 0x10000000U, 0x20000000U};  // 1 TiB free of 2 TiB

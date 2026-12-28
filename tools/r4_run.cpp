@@ -51,6 +51,7 @@
 #include "wse/platform/audio.h"
 #include "wse/platform/rhi.h"
 #include "wse/platform/vfs.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/d3d9_capture.h"
 #include "wse/recomp/host_stack.h"
 #include "wse/recomp/input_hub.h"
@@ -930,7 +931,7 @@ int main(int argc, char** argv) {
                     std::int32_t cur_win = -1;
                     if (game_screen_va >= 0x10000000ULL) {
                         cur_win = wse::recomp::shim::top_open_window(
-                            reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(game_screen_va)));
+                            reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(game_screen_va)), wse::recomp::game_build::current().open_windows);
                     }
                     if (cur_win != last_win) {
                         last_win = cur_win;

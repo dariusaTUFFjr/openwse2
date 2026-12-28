@@ -523,6 +523,7 @@ if((WSE_BUILD_TESTS AND BUILD_TESTING) OR WSE_BUILD_ANDROID_APP)
         engine/tests/game_native_opt_test.cpp
         engine/tests/script_fast_test.cpp
         engine/tests/script_block_test.cpp
+        engine/tests/script_exe_test.cpp
     )
     set_target_properties(wse_selftest PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_compile_definitions(wse_selftest PRIVATE WSE_SELF_TEST_LIBRARY=1)

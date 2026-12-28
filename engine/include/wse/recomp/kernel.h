@@ -441,10 +441,14 @@ private:
         const auto it = handles_.find(h);
         return it == handles_.end() ? nullptr : it->second;
     }
+public:
+    // The calling guest thread's id (GetCurrentThreadId), 0 outside one.
     static std::uint32_t tid_of(const CpuState& s) {
         const teb::GuestThread* t = teb::current(s);
         return t == nullptr ? 0 : t->id;
     }
+
+private:
     static std::uint64_t default_affinity() {
         const unsigned n = std::thread::hardware_concurrency();
         return n == 0 || n >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << n) - 1;

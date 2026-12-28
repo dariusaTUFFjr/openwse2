@@ -60,7 +60,6 @@ inline constexpr std::uint64_t kRglStringLenOff = 0x14;
 inline constexpr std::uint64_t kRglStringSize = 0x48;
 
 inline constexpr std::uint64_t kMissionTemplateNoOff = 0x9ae8;
-inline constexpr std::uint64_t kMissionTemplateSize = 0x108;
 inline constexpr std::uint64_t kMissionTemplateIdOff = 0x00;
 inline constexpr std::uint64_t kMissionTemplateTriggerMgrOff = 0xf0;
 
@@ -466,15 +465,15 @@ private:
         std::memcpy(&mission_ptr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(g_mission_va)), 8);
         std::memcpy(&tpls_ptr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(g_mission_templates_va)), 8);
         if (!is_valid_guest_ptr(mission_ptr, script_layout::kMissionTemplateNoOff + 4) ||
-            !is_valid_guest_ptr(tpls_ptr, script_layout::kMissionTemplateSize)) {
+            !is_valid_guest_ptr(tpls_ptr, game_build::current().mission_template_size)) {
             return "?";
         }
         std::int32_t tpl_no = -1;
         std::memcpy(&tpl_no,
                     reinterpret_cast<const void*>(static_cast<std::uintptr_t>(mission_ptr + script_layout::kMissionTemplateNoOff)), 4);
         if (tpl_no < 0 || tpl_no >= 4096) return "?";
-        const std::uint64_t tpl_off = static_cast<std::uint64_t>(tpl_no) * script_layout::kMissionTemplateSize;
-        if (!is_valid_guest_ptr(tpls_ptr, tpl_off + script_layout::kMissionTemplateSize)) return "?";
+        const std::uint64_t tpl_off = static_cast<std::uint64_t>(tpl_no) * game_build::current().mission_template_size;
+        if (!is_valid_guest_ptr(tpls_ptr, tpl_off + game_build::current().mission_template_size)) return "?";
         const std::uint64_t tpl_va = tpls_ptr + tpl_off;
         if (tm_va != 0 && tpl_va + script_layout::kMissionTemplateTriggerMgrOff != tm_va) {
             return "non_mission";
@@ -604,9 +603,15 @@ inline std::int32_t atomic_load_acquire_i32(const std::int32_t* p) noexcept {
 //   1.1.5.8 (`m_tasksUnreleased` at +0x7C, the later fields 4 further on): addTask wakes the
 //   workers eight tasks at a time, so endBatch first releases the semaphore for the tasks still
 //   unreleased (ReleaseSemaphore(sem, n, NULL), then n = 0), as its own first instructions do.
+//   1.1.5.9: the batch belongs to one thread (`Build::pool_owner`); any other returns at once.
 inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kernel& kern, std::uint64_t pool_va) {
     const game_build::Build& b = game_build::current();
     if (!is_valid_guest_ptr(pool_va, b.pool_span)) {
+        win64_return(s, 0);
+        return;
+    }
+    auto* const owner = reinterpret_cast<std::uint32_t*>(static_cast<std::uintptr_t>(pool_va + b.pool_in_batch_off));
+    if (b.pool_owner && std::atomic_ref(*owner).load(std::memory_order_acquire) != kernel::Kernel::tid_of(s)) {
         win64_return(s, 0);
         return;
     }
@@ -674,13 +679,15 @@ inline void run_async_task_pool_end_batch(CpuState& s, Runtime& rt, kernel::Kern
     }
 
     const std::uint8_t zero = 0;
-    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pool_va + b.pool_in_batch_off)), &zero, 1);
+    if (!b.pool_owner) std::memcpy(owner, &zero, 1);
     std::uint64_t fns_begin = 0;
     std::uint64_t args_begin = 0;
     std::memcpy(&fns_begin, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolFnsBeginOff)), 8);
     std::memcpy(&args_begin, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolArgsBeginOff)), 8);
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolFnsEndOff)), &fns_begin, 8);
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(pool_va + script_layout::kTaskPoolArgsEndOff)), &args_begin, 8);
+    // Last: from here on another thread may start its batch.
+    if (b.pool_owner) std::atomic_ref(*owner).store(0, std::memory_order_seq_cst);
     win64_return(s, 0);
 }
 

@@ -275,6 +275,32 @@ public:
             std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(data)), v->second.data.data(), need);
             win64_return(s, 0);
         });
+        // RegEnumValueA(hKey, dwIndex, lpValueName, lpcchValueName, lpReserved, lpType, lpData, lpcbData),
+        // new in v1.1.5.9. The name's size counts its NUL on the way in and not on the way out.
+        bind("RegEnumValueA", [this](CpuState& s) {
+            const auto index = static_cast<std::uint32_t>(win64_arg(s, 1));
+            const std::uint64_t name_out = win64_arg(s, 2), name_io = win64_arg(s, 3);
+            const std::uint64_t type_out = win64_arg(s, 5), data = win64_arg(s, 6), size_io = win64_arg(s, 7);
+            const std::lock_guard<std::mutex> lock(m_);
+            std::string path;
+            if (!path_of(win64_arg(s, 0), path)) return win64_return(s, kErrorInvalidHandle);
+            if (name_out == 0 || name_io == 0 || (data != 0 && size_io == 0)) return win64_return(s, teb::kErrorInvalidParameter);
+            const auto k = keys_.find(lower(path));
+            if (k == keys_.end() || index >= k->second.values.size()) return win64_return(s, teb::kErrorNoMoreItems);
+            const Value& v = std::next(k->second.values.begin(), static_cast<std::ptrdiff_t>(index))->second;
+            if (get<std::uint32_t>(name_io) <= v.name.size()) return win64_return(s, kErrorMoreData);
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(name_out)), v.name.c_str(), v.name.size() + 1);
+            put<std::uint32_t>(name_io, static_cast<std::uint32_t>(v.name.size()));
+            if (type_out != 0) put<std::uint32_t>(type_out, v.type);
+            if (size_io == 0) return win64_return(s, 0);
+            const auto need = static_cast<std::uint32_t>(v.data.size());
+            const std::uint32_t have = get<std::uint32_t>(size_io);
+            put<std::uint32_t>(size_io, need);
+            if (data == 0) return win64_return(s, 0);
+            if (have < need) return win64_return(s, kErrorMoreData);
+            std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(data)), v.data.data(), need);
+            win64_return(s, 0);
+        });
         // RegSetValueExA(hKey, lpValueName, Reserved, dwType, lpData, cbData)
         bind("RegSetValueExA", [this](CpuState& s) {
             const auto type = static_cast<std::uint32_t>(win64_arg(s, 3));

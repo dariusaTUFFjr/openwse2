@@ -12,11 +12,20 @@
 //     `mbTriggerManager::hasTrigger` (a range test instead of rounding, `has_trigger_range`) and
 //     `rglAsyncTaskPool::endBatch` (`m_tasksUnreleased`: addTask now wakes the workers in eights
 //     and endBatch releases the rest first, so every later field moved by 4).
+//   1.1.5.9: TimeDateStamp 0x6B2F8052, SizeOfImage 0x859000 (2026-12-28). Every replaced function was
+//     compared with 1.1.5.8's instruction by instruction. The ones that differ: `hasTrigger` (keeps
+//     one bit per special interval in the manager; the answers are the same), the task pool (a batch
+//     belongs to the thread that starts it, `pool_owner`), and mbGame's lists from the troops on
+//     (0x40 further, `game_shift`). What drawing changed is in game_native_opt.h.
 
 #pragma once
 
 #include <cstdint>
 #include <cstring>
+
+namespace wse::recomp {
+struct CpuState;
+}
 
 namespace wse::recomp::game_build {
 
@@ -60,6 +69,10 @@ struct Build {
     std::uint64_t pool_completed_off;
     std::uint64_t pool_in_batch_off;
     std::uint64_t pool_span;
+    // What +pool_in_batch_off holds: false = a byte, 1 in a batch; true = the id of the thread whose
+    // batch it is, 0 for none (1.1.5.9). Another thread's addTask then runs its task at once and its
+    // endBatch does nothing.
+    bool pool_owner;
 
     // mbParty::aiCollectPossibleTargets (game_native_party.h): the function, its callees, the
     // globals and .rdata constants it reads.
@@ -80,11 +93,15 @@ struct Build {
     std::uint64_t party_k_det_scale;       // 0.02
     std::uint64_t party_k_det_add;         // 0.4
 
+    std::uint64_t game_shift;             // mbGame's fields from the troop list (+0x13E30) on
+    std::uint64_t mission_template_size;  // sizeof(mbMissionTemplate)
+    std::uint64_t capsule_capsule_off;    // rglCheckCapsuleCapsuleIntersection - shortest_segment
+    std::uint64_t open_windows;           // mbGameScreen::m_openWindows, after the window slots (39 since 1.1.5.9)
+
     // Return addresses the inner calls of the collision functions push (x86 frames reproduced):
-    // the call sites are at the same offsets in both builds.
+    // the call sites are at the same offsets in every build.
     std::uint64_t ret_quad_capsule_to_segment() const { return quad_capsule + 0x38D; }
-    // rglCheckCapsuleCapsuleIntersection (0x1402604C0; 0x140274AC0) starts 0x1B20 after it.
-    std::uint64_t ret_capsules_to_segment() const { return shortest_segment + 0x1B20 + 0x55; }
+    std::uint64_t ret_capsules_to_segment() const { return shortest_segment + capsule_capsule_off + 0x55; }
     std::uint64_t ret_segment_to_orthonormalize() const { return shortest_segment + 0x21C; }
     std::uint64_t ret_orthonormalize_to_normalize1() const { return orthonormalize + 0x20; }
     std::uint64_t ret_orthonormalize_to_normalize2() const { return orthonormalize + 0x97; }
@@ -97,10 +114,11 @@ inline constexpr Build kV1156{
     0x1402B6720ULL, 0x1403197D0ULL, 0x140258680ULL, 0x140258690ULL,
     0x140619970ULL, 0x140618D70ULL, 0x140668888ULL, 0x140735C00ULL,
     false,
-    0x1406251E0ULL, 0, 0x7C, 0x80, 0x84, 0x88,
+    0x1406251E0ULL, 0, 0x7C, 0x80, 0x84, 0x88, false,
     0x1401C1460ULL, 0x140085710ULL, 0x1400DC800ULL, 0x1401C2FD0ULL, 0x1401BB220ULL, 0x1400DC230ULL, 0x1400DBFD0ULL,
     0x140620070ULL, 0x140663BE0ULL,
-    0x140577390ULL, 0x1405776ACULL, 0x1406183D8ULL, 0x14057755CULL, 0x1405778E8ULL, 0x1405772D4ULL, 0x140577500ULL};
+    0x140577390ULL, 0x1405776ACULL, 0x1406183D8ULL, 0x14057755CULL, 0x1405778E8ULL, 0x1405772D4ULL, 0x140577500ULL,
+    0, 0x108, 0x1B20, 0x130};
 
 inline constexpr Build kV1158{
     "1.1.5.8", 0x6B1A8927U, 0x7F5000U,
@@ -109,12 +127,26 @@ inline constexpr Build kV1158{
     0x1402CC6C0ULL, 0x140335060ULL, 0x1402605D0ULL, 0x1402605E0ULL,
     0x1406319A0ULL, 0x140630DA0ULL, 0x140680B38ULL, 0x14074DF28ULL,
     true,
-    0x14063D340ULL, 0x7C, 0x80, 0x84, 0x88, 0x90,
+    0x14063D340ULL, 0x7C, 0x80, 0x84, 0x88, 0x90, false,
     0x1401C79E0ULL, 0x1400861E0ULL, 0x1400E08F0ULL, 0x1401C9550ULL, 0x1401C17A0ULL, 0x1400E0320ULL, 0x1400E00C0ULL,
     0x1406381A0ULL, 0x14067BE90ULL,
-    0x14058CE44ULL, 0x14058D164ULL, 0x140630454ULL, 0x14058D010ULL, 0x14058D3B8ULL, 0x14058CD88ULL, 0x14058CFB0ULL};
+    0x14058CE44ULL, 0x14058D164ULL, 0x140630454ULL, 0x14058D010ULL, 0x14058D3B8ULL, 0x14058CD88ULL, 0x14058CFB0ULL,
+    0, 0x108, 0x1B20, 0x130};
 
-inline constexpr const Build* kBuilds[] = {&kV1156, &kV1158};
+inline constexpr Build kV1159{
+    "1.1.5.9", 0x6B2F8052U, 0x859000U,
+    0x140325680ULL, 0x140325500ULL, 0x14010E320ULL, 0x1403350C0ULL, 0x14028AE50ULL, 0x140134EF0ULL,
+    0x1402A2D20ULL, 0x140310D00ULL, 0x140311050ULL, 0x1402A1C80ULL, 0x1402B4350ULL, 0x1402B50B0ULL,
+    0x1403100F0ULL, 0x14037F080ULL, 0x1402A1980ULL, 0x1402A1990ULL,
+    0x1406907D0ULL, 0x1406908D0ULL, 0x1406E18A8ULL, 0x1407AEC58ULL,
+    true,
+    0x14069D650ULL, 0x7C, 0x80, 0x84, 0x88, 0x90, true,
+    0x1401F8930ULL, 0x140086160ULL, 0x14010DCB0ULL, 0x1401FA4A0ULL, 0x1401F26F0ULL, 0x14010D6E0ULL, 0x14010D480ULL,
+    0x140697E40ULL, 0x1406DCC00ULL,
+    0x1405E14B8ULL, 0x1405E185CULL, 0x1406902D0ULL, 0x1405E16D8ULL, 0x1405E1AB0ULL, 0x1405E13A0ULL, 0x1405E1670ULL,
+    0x40, 0x128, 0x1B10, 0x138};
+
+inline constexpr const Build* kBuilds[] = {&kV1156, &kV1158, &kV1159};
 
 inline const Build* find(std::uint32_t pe_timestamp, std::uint32_t size_of_image) {
     for (const Build* b : kBuilds) {
@@ -146,5 +178,9 @@ inline const Build*& current_ref() {
 }
 inline const Build& current() { return *current_ref(); }
 inline void set_current(const Build* b) { current_ref() = b != nullptr ? b : &kV1156; }
+
+// The game's own hasTrigger, kept by `ScriptBlocks::resolve` before r4_startup puts the host version in
+// its place, so that `game_native::opt::install` can give it back where the game's is fast by itself.
+inline void (*own_has_trigger)(CpuState*) = nullptr;
 
 }  // namespace wse::recomp::game_build

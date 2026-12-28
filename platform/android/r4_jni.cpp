@@ -529,8 +529,8 @@ void poll_guest_scene_and_cheats() noexcept {
         return;
     }
     const auto* gs_bytes = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(gs_va));
-    // `g_gameScreen->m_openWindows` (+0x130) and the window slots: input_hub.h, with the evidence.
-    const std::int32_t top = wse::recomp::shim::top_open_window(gs_bytes);
+    // `g_gameScreen->m_openWindows` and the window slots: input_hub.h, with the evidence.
+    const std::int32_t top = wse::recomp::shim::top_open_window(gs_bytes, wse::recomp::game_build::current().open_windows);
     if (top < 0) {
         set_pgo_sampling(false);
         return;

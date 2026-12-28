@@ -1031,7 +1031,7 @@ private:
     }
     // A write Lock of part of a static write-only vertex buffer gets just those bytes: with a copy
     // of the whole buffer, the 12 MB mesh pools WSE2 keeps adding to held 144-164 MB through a
-    // battle. Its only such writer (rglVertexBuffer::write, 1.1.5.6 and 1.1.5.8) fills the whole
+    // battle. Its only such writer (rglVertexBuffer::write, 1.1.5.6 to 1.1.5.9) fills the whole
     // range with one memmove and never reads it. (Its index and instancing buffers are
     // dynamic: mapped directly, no copy either.)
     [[nodiscard]] bool locks_range_only(const Obj& o, std::uint32_t off, std::uint32_t size, std::uint32_t flags) const {

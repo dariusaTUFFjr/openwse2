@@ -1,7 +1,7 @@
-// game_native_opt.h and game_native_scene.h against the exe's own x86 bytes, for both builds: the exe
+// game_native_opt.h and game_native_scene.h against the exe's own x86 bytes, for every build: the exe
 // is mapped at its base and its functions run on this CPU (x86-64 Windows or Linux); what they call
 // beyond the tested code (allocation, drawing, sound, physics) is replaced by logging stand-ins.
-// Without the exe and its PDB (WSE_WARBAND_ROOT; WSE_WARBAND_EXE_1158) only the first part runs.
+// Without the exe and its PDB (WSE_WARBAND_ROOT; WSE_WARBAND_EXE_1158, WSE_WARBAND_EXE_1159) only the first part runs.
 
 #include <algorithm>
 #include <cstdint>
@@ -61,7 +61,8 @@ void trigger_cache() {
     struct {
         std::int32_t n, pad;
         u64 list;
-    } manager{0, 0, host(list.data())};
+        std::uint8_t own[0x28];  // 1.1.5.9: +0x14 the bits are made, +0x18 the bits
+    } manager{0, 0, host(list.data()), {}};
     bool same = true;
     for (int round = 0; round < 400; ++round) {
         manager.n = pick(0, 40);
@@ -70,6 +71,7 @@ void trigger_cache() {
         }
         if (manager.n > 0 && chance(5)) st(host(list.data()), 0x7FC00000U);
         opt::trigger_changes.fetch_add(1);
+        manager.own[4] = 0;  // as the game's own code does when it changes the list
         for (int want = -270; want < 10; ++want) {
             bool got[2];
             for (int k = 0; k < 2; ++k) {
@@ -118,6 +120,17 @@ namespace {
 
 Runtime* g_rt = nullptr;
 
+// The guest thread of every state here; `thread_id_stub` gives the same id.
+constexpr std::uint32_t kThreadId = 0x44, kOtherThread = 0x48;
+std::uint64_t test_teb() {
+    static teb::GuestThread thread;
+    alignas(16) static std::uint8_t mem[0x4000] = {};
+    thread.id = kThreadId;
+    thread.teb = host(mem);
+    st(host(mem) + teb::tebo::host_thread, host(&thread));
+    return host(mem);
+}
+
 // Runs `body` with a guest state on a stack of its own.
 template <class Body>
 void with_state(const Body& body) {
@@ -126,6 +139,7 @@ void with_state(const Body& body) {
     s.gpr[4] = host(stack + sizeof stack - 0x100);
     st(s.gpr[4], u64{0x1234});
     g_rt->attach(s);
+    s.teb = test_teb();
     body(s);
 }
 
@@ -541,7 +555,7 @@ void test_frame_limit(const Game& g) {
 void test_drawing(const Game& g) {
     const auto& l = opt::layout();
     bool sorted = true;
-    for (int i = 0; i < 300; ++i) {
+    for (int i = 0; i < 300 && !l.own_speedups; ++i) {
         arena_used = 0;
         const int n = pick(0, 700);
         const u64 list = make(static_cast<std::size_t>(n) * 16 + 16);
@@ -571,7 +585,7 @@ void test_drawing(const Game& g) {
         st(mesh + 0x2E8 + 2 * k, pick(0, 64));
         st(mesh + 0x2F0 + 2 * k, lights);
         st(mesh + 0x2F8 + 2 * k, pick(0, 4));
-        copied = copied && same_effect(g.find(opt::kHooks[4].name), {rm, mesh}, 0);
+        if (!l.own_speedups) copied = copied && same_effect(g.find(opt::kHooks[4].name), {rm, mesh}, 0);
 
         const u64 ctx = make(0x400), material = make(0x100), out = make(64), rend = make(64);
         put_random(ctx, 0x100, -100, 100);
@@ -588,6 +602,7 @@ void test_drawing(const Game& g) {
 
     // Reading ahead finds its place in the game's lists: the prepare loop's, over several contexts,
     // and the draw loop's, which leaves entries out.
+    if (!l.own_speedups) {
     arena_used = 0;
     std::vector<u64> order;
     for (const unsigned c : {0U, 1U, 4U, 63U}) {
@@ -608,6 +623,7 @@ void test_drawing(const Game& g) {
     }
     expect(drawn_in_order, "the draw loop's list is followed");
     for (const unsigned c : {0U, 1U, 4U, 63U}) for (const u64 v : {0U, 8U, 16U}) st(opt::at.renderer + l.renderer_lists + c * 0x360 + v, u64{0});
+    }
 
     int drawn = 0, wrong = 0;
     for (int i = 0; i < 20000; ++i) {
@@ -896,6 +912,8 @@ u64 make_mesh(int percent) {
     return mesh;
 }
 
+void thread_id_stub(CpuState* s) { win64_return(*s, kThreadId); }
+
 u64 g_body_vtable = 0;
 void test_scene(const Game& g) {
     const auto& l = opt::layout();
@@ -905,7 +923,7 @@ void test_scene(const Game& g) {
     const u64 particle_hook = const_cast<Game&>(g).island(&opt::particle_move_fn);
     bool same = true;
     std::string where;
-    u64 added = 0, handled = 0;
+    u64 added = 0, handled = 0, owners = 0;
     const int rounds = 60;
     for (int round = 0; round < rounds && same; ++round) {
         arena_used = 0;
@@ -914,7 +932,7 @@ void test_scene(const Game& g) {
         const u64 mission = make_mission(agents);
         for (int i = 0; i < agents; ++i) st(opt::slot(mission, i) + 0x95B0, real(0.5F, 1.5F));
         const u64 objects = make(64);
-        st(mission + 0xA6A0, objects);
+        st(mission + l.mission_objects, objects);
         st(objects, make(0x220 * 16));
         const u64 scene = make(0x500);
         put_random(scene + 0x480, 4, -50, 50);
@@ -978,6 +996,10 @@ void test_scene(const Game& g) {
         st(opt::at.cfg_particle_degrade, 30.0F);
         st(opt::at.timers, u64{rng()});
         make_list({1, 2, 3}, opt::at.task_pool);
+        // 1.1.5.9: in some rounds another thread has a batch open, and keeps it.
+        const auto& build = game_build::current();
+        const bool foreign = build.pool_owner && round % 4 == 3;
+        if (build.pool_owner) st(opt::at.task_pool + build.pool_in_batch_off, foreign ? kOtherThread : 0U);
         const float dt = real(0.005F, 0.05F);
         const auto before = save();
         const auto run = [&](bool original) {
@@ -1007,6 +1029,7 @@ void test_scene(const Game& g) {
         const auto log = events;
         const auto seed_after = ld<std::uint32_t>(l.rand_seed);
         const auto b = run(false);
+        if (build.pool_owner) owners += ld<std::uint32_t>(opt::at.task_pool + build.pool_in_batch_off) == (foreign ? kOtherThread : kThreadId) ? 1 : 0;
         same = log == events && seed_after == ld<std::uint32_t>(l.rand_seed) && a == b;
         if (!same) {
             std::size_t at = 0;
@@ -1016,7 +1039,48 @@ void test_scene(const Game& g) {
         }
     }
     expect(same, "scene: the original's memory, order of physics and grid calls, and random sequence" + where);
+    expect(!same || !game_build::current().pool_owner || owners == static_cast<u64>(rounds), "scene: our thread's batch, or the other thread's left alone (" + std::to_string(owners) + ")");
     expect(!same || (handled == static_cast<u64>(rounds) - 1 && added > 500), "scene: in batches unless it is small (" + std::to_string(handled) + ", " + std::to_string(added) + " emissions)");
+}
+
+// ---- triggers
+
+// 1.1.5.9 remembers the special triggers itself: the same answer and the same bits in the manager.
+void test_own_bits(const Game& g) {
+    if (!opt::layout().own_speedups) return;
+    const u64 has = g.find("?hasTrigger@mbTriggerManager@@QEAA_NH@Z");
+    int wrong = 0, yes = 0;
+    for (int round = 0; round < 3000; ++round) {
+        arena_used = 0;
+        const int n = pick(0, 40);
+        const u64 manager = make(0x40), list = make(0x100U * 40U);
+        st(manager, n);
+        st(manager + 8, list);
+        put_random(manager + 0x18, 8, 0, 1);  // left from an earlier list
+        for (int i = 0; i < n; ++i) {
+            const u64 at = list + 0x100U * static_cast<unsigned>(i);
+            st(at, chance(70) ? static_cast<float>(-pick(0, 520)) * 0.5F : real(-300.0F, 5.0F));
+            if (chance(2)) st(at, 0x7FC00000U);
+        }
+        for (int k = 0; k < 40; ++k) {
+            const int want = k == 0 ? -256 : k == 1 ? -1 : pick(-262, 6);
+            if (chance(10)) st<std::uint8_t>(manager + 0x14, 0);
+            const auto before = save();
+            const bool a = (native(has, {manager, static_cast<std::uint32_t>(want)}) & 0xFF) != 0;
+            const auto after = save();
+            restore(before);
+            bool b = false;
+            with_state([&](CpuState& s) {
+                s.gpr[1] = manager;
+                s.gpr[2] = static_cast<std::uint32_t>(want);
+                opt::has_trigger_fn_cached(&s);
+                b = (s.gpr[0] & 0xFF) != 0;
+            });
+            wrong += a != b || after != save() ? 1 : 0;
+            yes += a ? 1 : 0;
+        }
+    }
+    expect(wrong == 0 && yes > 5000, "triggers: the game's own bits, " + std::to_string(wrong) + " wrong, " + std::to_string(yes) + " found");
 }
 
 // ---- start-up
@@ -1203,11 +1267,14 @@ void test_build(const std::string& exe) {
     g_rt = g.rt.get();
     const auto find = [&g](std::string_view n) { return g.find(n); };
     row_va.clear();
+    const bool own = opt::layout().own_speedups;
     for (const opt::Symbol& s : opt::kSymbols) {
-        expect(find(s.name) != 0, "in the PDB: " + std::string(s.name));
-        row_va.push_back(find(s.name));
+        const std::string_view name = own && s.to == &opt::Addr::entity_render ? opt::kEntityRender1159 : s.name;
+        expect(find(name) != 0, "in the PDB: " + std::string(name));
+        row_va.push_back(find(name));
     }
     for (const opt::Hook& h : opt::kHooks) {
+        if (own && h.original == &opt::Originals::sort) continue;  // built into its callers
         expect(find(h.name) != 0, "in the PDB: " + std::string(h.name));
         row_va.push_back(find(h.name));
     }
@@ -1224,11 +1291,18 @@ void test_build(const std::string& exe) {
     const u64 particle_original = g.without_patch(particle, 11);
     const u64 vtable[] = {g.island(&body_type), g.island(&body_min), g.island(&body_max)};
     row_va.insert(row_va.end(), {vtable[0], vtable[1], vtable[2]});
+    const u64 has = find("?hasTrigger@mbTriggerManager@@QEAA_NH@Z");
+    row_va.push_back(has);
     static const std::vector<GuestFn> fns = all_rows(std::make_integer_sequence<int, 80>{});
     std::vector<FnRow> table;
     for (std::size_t i = 0; i < row_va.size(); ++i) table.push_back({row_va[i], fns[i]});
     g.rt->add_table(table.data(), table.size());
-    expect(opt::install(*g.rt, find) == std::size(opt::kHooks), "install: every function");
+    game_build::own_has_trigger = &thread_id_stub;  // stands for the game's own
+    (void)g.rt->override_function(has, &opt::has_trigger_fn_cached);
+    expect(opt::install(*g.rt, find) == std::size(opt::kHooks) - (own ? 5U : 0U), "install: every function but those the game has a faster one for");
+    expect(has != 0 && g.rt->find(has) != nullptr && (g.rt->find(has) == &thread_id_stub) == own, "install: the game's own hasTrigger only where it is fast by itself");
+    game_build::own_has_trigger = nullptr;
+    expect((g.rt->find(find(opt::kHooks[4].name)) == &opt::set_mesh_fn) == !own, "install: the game's own mesh copy stays where it is the faster one");
     // The particle function is patched while ours runs: its original starts elsewhere.
     row_va.push_back(particle_original);
     opt::orig.particle_move = fns[row_va.size() - 1];
@@ -1247,6 +1321,7 @@ void test_build(const std::string& exe) {
         {"?btAlignedFreeInternal@@YAXPEAX@Z", &free_stub},
         {"?render@rglMesh@@QEAAXPEAVrglRenderContext@@AEBVrglTransform@@@Z", &draw_stub},
         {"?render@rglEntity@@QEAAXPEAVrglRenderContext@@AEAVrglSceneReflectionsData@@_N@Z", &entity_render_stub},
+        {opt::kEntityRender1159.data(), &entity_render_stub},
         {"?render@rglSkeleton@@QEAAXPEAVrglRenderContext@@AEBVrglTransform@@M@Z", &skeleton_render_stub},
         {"?contains@?$rglMap@HPEAVrglEntity@@@@QEBA_NAEBH@Z", &contains_stub},
         {"??A?$unordered_map@HPEAVrglEntity@@U?$hash@H@std@@U?$equal_to@H@3@V?$allocator@U?$pair@$$CBHPEAVrglEntity@@@std@@@3@@std@@QEAAAEAPEAVrglEntity@@AEBH@Z", &map_at_stub},
@@ -1278,11 +1353,16 @@ void test_build(const std::string& exe) {
         {"_flush", &flush_stub},
         {"_read_nolock", &read_stub},
         {"_write", &write_stub}};
-    for (const auto& [name, fn] : stubs) g.replace(name, fn);
+    for (const auto& [name, fn] : stubs) {
+        if (fn == &entity_render_stub && find(name) == 0) continue;  // the other build's
+        g.replace(name, fn);
+    }
+    // Who owns a batch (1.1.5.9).
+    if (const u64 slot = find("__imp_GetCurrentThreadId"); slot != 0) st(slot, g.island(&thread_id_stub));
     const std::pair<const char*, std::function<void()>> parts[] = {
         {"capsules", [&] { test_capsules(g); }}, {"broadphase", [&] { test_broadphase(g); }}, {"pairs", [&] { test_pairs(g); }}, {"limit", [&] { test_frame_limit(g); }}, {"drawing", [&] { test_drawing(g); }},
         {"characters", [&] { test_characters(g); }}, {"scene", [&] { test_scene(g); }},
-        {"start", [&] { test_start_step(g); }}, {"files", [&] { test_files(g); }}};
+        {"triggers", [&] { test_own_bits(g); }}, {"start", [&] { test_start_step(g); }}, {"files", [&] { test_files(g); }}};
     const char* only = std::getenv("WSE_OPT_ONLY");
     for (const auto& [name, run] : parts) {
         if (only != nullptr && std::strcmp(only, name) != 0) continue;
@@ -1325,6 +1405,11 @@ int wse_run_game_native_opt_tests() {
         test_build(p);
     } else {
         std::printf("SKIP  game_native_opt: 1.1.5.8 (WSE_WARBAND_EXE_1158 is not set)\n");
+    }
+    if (const char* p = std::getenv("WSE_WARBAND_EXE_1159"); p != nullptr) {
+        test_build(p);
+    } else {
+        std::printf("SKIP  game_native_opt: 1.1.5.9 (WSE_WARBAND_EXE_1159 is not set)\n");
     }
 #else
     std::printf("SKIP  game_native_opt: the exe comparison runs on x86-64 only\n");

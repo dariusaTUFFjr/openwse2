@@ -23,7 +23,7 @@
 // that would grow the locals pool (an allocation). These are the block's own fields and two
 // globals: four loads, cheaper than any per-block cache.
 //
-// Only for the two builds below: `select` checks the PDB addresses and the bytes of every
+// Only for the builds below: `select` checks the PDB addresses and the bytes of every
 // function whose behaviour is copied here before anything is turned on.
 
 #pragma once
@@ -35,6 +35,7 @@
 #include <string>
 
 #include "wse/recomp/cpu_state.h"
+#include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
 #include "wse/recomp/seh.h"
 
@@ -72,7 +73,7 @@ struct Layout {
     std::uint64_t stmt_execute;     // ?execute@mbStatement@@QEAA_NPEA_JH_N@Z
     // FNV-1a 64 of the bytes of block_execute .. raw_index (sizes in kHashedSizes).
     std::uint64_t code_hash;
-    // sizeof(mbAgent): 0x9620 in v1.1.5.6, 0x9640 in v1.1.5.8 (not a VA, not relocated).
+    // sizeof(mbAgent): 0x9620 in v1.1.5.6, 0x9640 since v1.1.5.8 (not a VA, not relocated).
     std::uint64_t agent_size;
 
     std::uint64_t pool_index() const { return timer_initialized + 4; }
@@ -86,7 +87,7 @@ struct Layout {
 // table), parseOperand, returnValue, forward, getRawIndex.
 inline constexpr std::uint32_t kHashedSizes[7] = {0x8C0, 0x5A6, 0x1BC, 0x88, 0x46, 0x78, 0x8F};
 
-inline constexpr Layout kBuilds[2] = {
+inline constexpr Layout kBuilds[3] = {
     {"1.1.5.6", 0x14061FEBCULL, 0x14061FE83ULL, 0x140620070ULL, 0x140620078ULL, 0x14061FEC0ULL, 0x14061FF3FULL,
      0x1406B4D20ULL, 0x1406B58C0ULL, 0x14061FEB0ULL, 0x1406226A0ULL, 0x140618819ULL, 0x1406A0AF0ULL, 0x1406639F0ULL,
      0x14055B8A8ULL, 0x1401F6B50ULL, 0x1401F7A90ULL, 0x1401F8080ULL, 0x1401C61F0ULL, 0x1401C6280ULL, 0x140085680ULL,
@@ -97,6 +98,11 @@ inline constexpr Layout kBuilds[2] = {
      0x1405709E8ULL, 0x1401FD410ULL, 0x1401FE350ULL, 0x1401FE940ULL, 0x1401CC770ULL, 0x1401CC800ULL, 0x140086150ULL,
      0x1400861E0ULL, 0x1401FDCD0ULL, 0x1401CC690ULL, 0x1401CB3B0ULL, 0x14036D110ULL, 0x1401CC850ULL,
      0xDFE3F1CDBDB6395BULL, 0x9640ULL},
+    {"1.1.5.9", 0x140697C70ULL, 0x140697C74ULL, 0x140697E40ULL, 0x140697E48ULL, 0x140697C68ULL, 0x140697D1BULL,
+     0x14072DD60ULL, 0x14072E900ULL, 0x140697C5CULL, 0x14069A9E0ULL, 0x14068DEE8ULL, 0x140719B30ULL, 0x1406DCA10ULL,
+     0x1405C44A0ULL, 0x14022D610ULL, 0x14022E550ULL, 0x14022EB40ULL, 0x1401FD6E0ULL, 0x1401FD770ULL, 0x1400860D0ULL,
+     0x140086160ULL, 0x14022DED0ULL, 0x1401FD600ULL, 0x1401FC320ULL, 0x1403B72D0ULL, 0x1401FD7C0ULL,
+     0xDA06A93FA29483E3ULL, 0x9640ULL},
 };
 
 namespace detail {
@@ -186,6 +192,7 @@ public:
 
     // Fills the helpers from `find(va)` (the translated functions); false when one is missing.
     bool resolve(const std::function<GuestFn(std::uint64_t)>& find) {
+        game_build::own_has_trigger = find(game_build::current().has_trigger);
         start_loop = find(layout.start_loop);
         end_loop = find(layout.end_loop);
         print = find(layout.print);

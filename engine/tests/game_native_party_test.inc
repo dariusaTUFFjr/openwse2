@@ -1,6 +1,6 @@
     // game_native party: mbParty::aiCollectPossibleTargets and rglHashVector<mbParty>::getRawIndex
     // (game_native_party.h) against the exe's own x86 bytes, on random fake worlds: each installed
-    // build (1.1.5.6 from the GOG folder or WSE_WARBAND_ROOT, 1.1.5.8 from WSE_WARBAND_EXE_1158) is
+    // build (1.1.5.6 from the GOG folder or WSE_WARBAND_ROOT, 1.1.5.8 and 1.1.5.9 from WSE_WARBAND_EXE_1158 and _1159) is
     // mapped at its image base; getSkill, isNight and executeMappedScript become jumps to the same
     // fake functions the native version calls; getRawIndex, isValidParty and getDetectability run
     // their original bytes. Compared: every byte of the world, the result array and count, the
@@ -102,6 +102,7 @@
                                                                    : std::string("/mnt/c/GOG Games/Mount and Blade - Warband/mb_warband_wse2_x64.exe"),
                         &gb::kV1156});
         if (const char* p = std::getenv("WSE_WARBAND_EXE_1158"); p != nullptr) exes.push_back({p, &gb::kV1158});
+        if (const char* p = std::getenv("WSE_WARBAND_EXE_1159"); p != nullptr) exes.push_back({p, &gb::kV1159});
         for (const Exe& e : exes) {
             std::vector<std::uint8_t> exe;
             {
@@ -275,9 +276,9 @@
                 for (int k = 0; k < 8; ++k) put64(kTroops + static_cast<std::size_t>(k) * 0xA28 + 0x128, (next() % 4 == 0 ? 0x10U : 0U) | (next() % 3 == 0 ? 0x400U : 0U));
                 put32(kGame + 0x418, static_cast<std::uint32_t>(ids[next() % n]));
                 const float marks[4] = {0.0F, 1.0F, -1.0F, std::numeric_limits<float>::quiet_NaN()};
-                putf(kGame + 0x13F78, marks[next() % 4]);
-                put32(kGame + 0x13F7C, static_cast<std::uint32_t>(next() % 2));
-                put64(kGame + 0x13E30, base + kTroops);
+                putf(kGame + 0x13F78 + b.game_shift, marks[next() % 4]);
+                put32(kGame + 0x13F7C + b.game_shift, static_cast<std::uint32_t>(next() % 2));
+                put64(kGame + 0x13E30 + b.game_shift, base + kTroops);
                 put64(kGame + 0x4E0, base + kAttTab);
                 put32(kGame + 0x4F8 + 0x138BC, static_cast<std::uint32_t>(n));
                 put64(kGame + 0x4F8 + 0x138D8, base + kPageTab);

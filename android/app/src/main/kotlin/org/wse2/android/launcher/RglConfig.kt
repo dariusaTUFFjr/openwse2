@@ -6,7 +6,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * WSE2's `rgl_config.ini` as its lines, kept verbatim. WSE2 v1.1.5.6 and v1.1.5.8 read
+ * WSE2's `rgl_config.ini` as its lines, kept verbatim. WSE2 v1.1.5.6, v1.1.5.8 and v1.1.5.9 read
  * `Documents/Mount&Blade Warband WSE2/rgl_config.ini` (`[Section]` headers, `key=value` lines,
  * `b`/`i`/`f`/`s`/`u`/`v` type prefixes) and never the old Warband `rgl_config.txt`.
  *

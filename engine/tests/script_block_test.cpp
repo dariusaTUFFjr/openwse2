@@ -6,7 +6,7 @@
 // replaced in the mapped exe by recording stubs; everything else the block calls (startLoop,
 // endLoop, canLoop, analyze, parseOperand, returnValue, the party hash vector) is the exe's own.
 // Run for every supported build found (WSE_WARBAND_ROOT or the GOG folder: v1.1.5.6;
-// WSE_WARBAND_1158_ROOT or the work folder: v1.1.5.8).
+// WSE_WARBAND_1158_ROOT or the work folder: v1.1.5.8; WSE_WARBAND_1159_ROOT or the work folder: v1.1.5.9).
 
 #include <cstdint>
 #include <cstdio>
@@ -57,11 +57,13 @@ std::uint64_t va_of(const void* p) { return static_cast<std::uint64_t>(reinterpr
 struct TestVas {
     std::uint64_t analyze, start_profiling, lua_hook, memset_fn, rgl_error, rgl_warning, num_players_limit, mp_data;
 };
-constexpr TestVas kTestVas[2] = {
+constexpr TestVas kTestVas[3] = {
     {0x1401F68C0ULL, 0x140351150ULL, 0x14033DE50ULL, 0x14049E430ULL, 0x140330210ULL, 0x14032FDA0ULL, 0x140618458ULL,
      0x14065EFD0ULL},
     {0x1401FD180ULL, 0x14036CEA0ULL, 0x140359BA0ULL, 0x1404B18C0ULL, 0x14034BB40ULL, 0x14034B6D0ULL, 0x1406304D4ULL,
      0x140677270ULL},
+    {0x14022D380ULL, 0x1403B7060ULL, 0x1403A3CF0ULL, 0x1404FBB90ULL, 0x140395B80ULL, 0x140395710ULL, 0x140690070ULL,
+     0x1406D7FE0ULL},
 };
 
 // What the stubs see, the same way in both runs.
@@ -438,7 +440,7 @@ void run_build(const std::string& exe_path) {
     }
     const std::uint64_t delta = va_of(map) - 0x140000000ULL;
     int build = -1;
-    for (int b = 0; b < 2; ++b) {
+    for (int b = 0; b < 3; ++b) {
         if (sb::detail::code_hash(sb::kBuilds[b], delta) == sb::kBuilds[b].code_hash) build = b;
     }
     if (build < 0) {
@@ -757,15 +759,19 @@ void run_all() {
     const char* root = std::getenv("WSE_WARBAND_ROOT");
     run_build(std::string(root != nullptr ? root : "/mnt/c/GOG Games/Mount and Blade - Warband") + "/mb_warband_wse2_x64.exe");
     const char* root8 = std::getenv("WSE_WARBAND_1158_ROOT");
-    run_build(std::string(root8 != nullptr ? root8 : "/mnt/c/Users/Laptop Supplier PH/source/wse2-work/wse2-1158") +
+    run_build(std::string(root8 != nullptr ? root8 : ".") +
+              "/mb_warband_wse2_x64.exe");
+    const char* root9 = std::getenv("WSE_WARBAND_1159_ROOT");
+    run_build(std::string(root9 != nullptr ? root9 : ".") +
               "/mb_warband_wse2_x64.exe");
 #else
     std::printf("SKIP  script_block: the exe comparison runs on x86-64 Linux only\n");
 #endif
-    // Both builds' layouts stay distinct and complete.
+    // The builds' layouts stay distinct and complete.
     expect(sb::kBuilds[0].code_hash != sb::kBuilds[1].code_hash && sb::kBuilds[0].block_execute == 0x1401F6B50ULL &&
-               sb::kBuilds[1].block_execute == 0x1401FD410ULL,
-           "script_block: two builds, v1.1.5.6 and v1.1.5.8");
+               sb::kBuilds[1].block_execute == 0x1401FD410ULL && sb::kBuilds[2].block_execute == 0x14022D610ULL &&
+               sb::kBuilds[2].code_hash != sb::kBuilds[1].code_hash,
+           "script_block: three builds, v1.1.5.6, v1.1.5.8 and v1.1.5.9");
 }
 
 }  // namespace

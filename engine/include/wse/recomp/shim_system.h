@@ -188,6 +188,11 @@ public:
         bind("KERNEL32.dll", "WriteProcessMemory", fails(kErrorNotSupported));
         bind("KERNEL32.dll", "FreeLibraryWhenCallbackReturns", [](CpuState& s) { win64_return(s, 0); });  // modules never unload
 
+        // VERSION.dll (v1.1.5.9's crash report): no file here has version information.
+        for (const char* f : {"GetFileVersionInfoSizeA", "GetFileVersionInfoA", "VerQueryValueA"}) {
+            bind("VERSION.dll", f, fails(1813));  // ERROR_RESOURCE_TYPE_NOT_FOUND
+        }
+
         // PSAPI GetProcessMemoryInfo(hProcess, PROCESS_MEMORY_COUNTERS*, cb): zeros, cb filled in.
         bind("PSAPI.DLL", "GetProcessMemoryInfo", [](CpuState& s) {
             const std::uint64_t pmc = win64_arg(s, 1);

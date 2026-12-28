@@ -165,20 +165,19 @@ enum class TouchScene : std::uint8_t {
 // `m_windows : mbGameWindow*[38]` at +0x0 and `m_openWindows : rglVector<int>` at +0x130.
 // `mbGameScreen::isWindowOpen` (`0x1400f0db0`) compares the int before `end` (+0x138) with
 // `begin` (+0x130) as the guard, so the vector is {begin, end, capacity} and the top window is
-// `end[-1]`.
-inline constexpr std::size_t kGameScreenOpenWindowsBegin = 0x130U;
-inline constexpr std::size_t kGameScreenOpenWindowsEnd = 0x138U;
-inline constexpr std::int32_t kGameScreenWindowCount = 38;
+// `end[-1]`. 1.1.5.9 has one window more (38, the scene editor), so the vector is 8 bytes further:
+// `game_build::Build::open_windows`.
+inline constexpr std::int32_t kGameScreenWindowCount = 39;
 
 // The window open on top, or -1 when the stack is empty or does not look like one (read while
 // the game thread may be changing it: a torn read yields -1 or a stale id, never a wild pointer
 // beyond `end[-1]`).
-inline std::int32_t top_open_window(const std::uint8_t* game_screen) noexcept {
+inline std::int32_t top_open_window(const std::uint8_t* game_screen, std::size_t open_windows = 0x130U) noexcept {
     if (game_screen == nullptr) return -1;
     std::uint64_t begin = 0;
     std::uint64_t end = 0;
-    std::memcpy(&begin, game_screen + kGameScreenOpenWindowsBegin, sizeof(begin));
-    std::memcpy(&end, game_screen + kGameScreenOpenWindowsEnd, sizeof(end));
+    std::memcpy(&begin, game_screen + open_windows, sizeof(begin));
+    std::memcpy(&end, game_screen + open_windows + 8, sizeof(end));
     if (begin < 0x10000U || end <= begin || ((end - begin) % sizeof(std::int32_t)) != 0U ||
         (end - begin) > 256U * sizeof(std::int32_t)) {
         return -1;
@@ -216,7 +215,7 @@ inline TouchScene scene_for_open_window(std::int32_t slot) noexcept {
 }
 
 // The inventory's window slot in `mbGameScreen::m_windows` (pointers from +0), and where
-// `mbInventoryWindow` keeps whether an item is picked up (int32, the same in 1.1.5.6 and 1.1.5.8:
+// `mbInventoryWindow` keeps whether an item is picked up (int32, the same in 1.1.5.6, 1.1.5.8 and 1.1.5.9:
 // read by its `frameMove`, set by its `updateItemAction`). A picked up item is drawn at the cursor,
 // and the window does not close while there is one.
 inline constexpr std::size_t kGameScreenInventoryWindow = 7U * 8U;
@@ -231,14 +230,18 @@ enum class ActiveInputMode : std::uint8_t {
 // Where `mbTacticalWindow` keeps its use state (type, object number, in range: three int32),
 // read from `mbTacticalWindow::updateUse`'s own code: the one `mov qword ptr [reg + disp32], -1`
 // in it clears type and number together. 1.1.5.6 has it at +0x3F0, 1.1.5.8 at +0x400 (its window
-// grew); `fallback` when the pattern is not found exactly once.
+// grew), 1.1.5.9 too, through r12, whose instruction has one byte more (49 C7 84 24); `fallback` when the pattern is not found exactly once.
 [[nodiscard]] inline std::uint32_t use_state_offset_from_code(const std::uint8_t* code, std::size_t n,
                                                               std::uint32_t fallback) noexcept {
     std::uint32_t found = 0U;
     int hits = 0;
     for (std::size_t i = 0; code != nullptr && i + 11U <= n; ++i) {
         const std::uint8_t modrm = code[i + 2U];
-        if (code[i] != 0x48U || code[i + 1U] != 0xC7U || modrm < 0x80U || modrm > 0x87U || modrm == 0x84U) continue;
+        if ((code[i] != 0x48U && code[i] != 0x49U) || code[i + 1U] != 0xC7U || modrm < 0x80U || modrm > 0x87U) continue;
+        if (modrm == 0x84U) {
+            if (code[i] != 0x49U || code[i + 3U] != 0x24U || i + 12U > n) continue;
+            ++i;  // the displacement is one byte further
+        }
         if (code[i + 7U] != 0xFFU || code[i + 8U] != 0xFFU || code[i + 9U] != 0xFFU || code[i + 10U] != 0xFFU) continue;
         std::uint32_t disp = 0U;
         std::memcpy(&disp, code + i + 3U, sizeof(disp));

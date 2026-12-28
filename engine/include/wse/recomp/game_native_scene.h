@@ -243,11 +243,16 @@ inline void skeleton_async_fn(CpuState* s) {
 inline bool run_batches(CpuState& s, std::uint64_t scene, float dt, bool systems, std::uint32_t n, std::uint32_t least) {
     if (n == 0) return true;
     const game_build::Build& b = game_build::current();
-    st<std::int32_t>(at.task_pool + 0x78, 0);  // as rglScene::frameMove starts its batch
-    if (b.pool_unreleased_off != 0) st<std::int32_t>(at.task_pool + b.pool_unreleased_off, 0);
-    st<std::int32_t>(at.task_pool + b.pool_started_off, 0);
-    st<std::int32_t>(at.task_pool + b.pool_completed_off, 0);
-    st<std::uint8_t>(at.task_pool + b.pool_in_batch_off, 1);
+    // As rglScene::frameMove starts its batch. With `pool_owner` another thread may have one open: then
+    // addTask below runs each part here and now, and endBatch leaves the other thread's batch alone.
+    std::uint32_t none = 0;
+    if (!b.pool_owner || std::atomic_ref(*reinterpret_cast<std::uint32_t*>(at.task_pool + b.pool_in_batch_off)).compare_exchange_strong(none, kernel::Kernel::tid_of(s))) {
+        st<std::int32_t>(at.task_pool + 0x78, 0);
+        if (b.pool_unreleased_off != 0) st<std::int32_t>(at.task_pool + b.pool_unreleased_off, 0);
+        st<std::int32_t>(at.task_pool + b.pool_started_off, 0);
+        st<std::int32_t>(at.task_pool + b.pool_completed_off, 0);
+        if (!b.pool_owner) st<std::uint8_t>(at.task_pool + b.pool_in_batch_off, 1);
+    }
     const std::uint32_t size = std::max(least, (n + kChunks - 1) / kChunks);
     std::uint32_t used = 0;
     for (std::uint32_t i = 0; i < n; i += size, ++used) {
@@ -275,13 +280,14 @@ inline bool runs_script(std::uint64_t ent) noexcept {
     bool deforms = false;
     for (std::uint64_t i = 0; !deforms && i < list_size(ent + 0x148); ++i) deforms = ld<std::int32_t>(list_at(ent + 0x148, i) + 0xC) > 0;
     if (!deforms) return false;
-    const std::uint64_t object = ld<std::uint64_t>(ld<std::uint64_t>(ld<std::uint64_t>(at.mission) + 0xA6A0) + 8ULL * static_cast<std::uint32_t>(no >> 4)) +
+    const std::uint64_t object = ld<std::uint64_t>(ld<std::uint64_t>(ld<std::uint64_t>(at.mission) + layout().mission_objects) + 8ULL * static_cast<std::uint32_t>(no >> 4)) +
                                  static_cast<std::uint64_t>(no & 15) * 0x220;
     const auto kind = ld<std::int32_t>(object + 0x160);
     if (kind != 0 && kind != 10) return false;
-    const std::uint64_t prop = ld<std::uint64_t>(at.scene_props) + static_cast<std::uint64_t>(ld<std::int32_t>(object + 0x164) * std::int64_t{0x98});
-    const auto triggers = ld<std::uint64_t>(prop + 0x88);
-    for (std::int32_t i = 0; i < ld<std::int32_t>(prop + 0x80); ++i) {
+    const std::uint64_t prop = ld<std::uint64_t>(at.scene_props) + static_cast<std::uint64_t>(ld<std::int32_t>(object + 0x164)) * layout().prop_size;
+    const std::uint64_t count = prop + layout().prop_triggers;
+    const auto triggers = ld<std::uint64_t>(count + 8);
+    for (std::int32_t i = 0; i < ld<std::int32_t>(count); ++i) {
         const float v = ld<float>(triggers + 0x78ULL * static_cast<std::uint32_t>(i));
         if (std::fabs(v + 76.0F) <= 0.5F || std::fabs(v + 108.0F) <= 0.5F) return true;
     }
@@ -490,21 +496,40 @@ inline constexpr Symbol kSymbols[] = {
     {"?initializeParticle@rglParticleSystem@@QEAAXAEAVrglParticle@@@Z", &Addr::particle_init},
     {"?resize@?$vector@VrglParticle@@V?$allocator@VrglParticle@@@std@@@std@@QEAAX_K@Z", &Addr::particle_resize}};
 
+// rglEntity::render in 1.1.5.9, with one more argument.
+inline constexpr std::string_view kEntityRender1159 =
+    "?render@rglEntity@@QEAAXPEAVrglRenderContext@@AEAVrglSceneReflectionsData@@_NPEBVrglSkeletonSubmission@@@Z";
+
 // Installs all of `kHooks` or, when a name is missing, nothing; `kVirtualHooks` one by one, not counted in
 // the result. `find(name)`: its address in the exe, or 0.
 // Call after `set_current(build)` and before guest threads run. Returns how many functions.
 template <class Find>
 inline std::size_t install(Runtime& rt, const Find& find) {
+    // Left to the game where it is faster by itself (`own_speedups`): sorting, mesh copies and the triggers.
+    // hasTrigger was replaced before this; it goes back (`has_trigger_own_bits` stays if it was not kept).
+    const bool own = layout().own_speedups;
+    const auto left = [own](const Hook& h) {
+        return own && (h.original == &Originals::sort || h.original == &Originals::set_mesh || h.original == &Originals::read_triggers ||
+                       h.original == &Originals::add_trigger || h.original == &Originals::remove_trigger);
+    };
     for (const Symbol& s : kSymbols) {
         at.*s.to = find(s.name);
+        if (at.*s.to == 0 && own && s.to == &Addr::entity_render) at.*s.to = find(kEntityRender1159);
         if (at.*s.to == 0) return 0;
     }
+    std::size_t on = 0;
     for (const Hook& h : kHooks) {
+        if (left(h)) continue;
         const std::uint64_t va = find(h.name);
         orig.*h.original = va != 0 ? rt.find(va) : nullptr;
         if (orig.*h.original == nullptr) return 0;
     }
-    for (const Hook& h : kHooks) (void)rt.override_function(find(h.name), h.fn);
+    for (const Hook& h : kHooks) {
+        if (left(h)) continue;
+        (void)rt.override_function(find(h.name), h.fn);
+        ++on;
+    }
+    if (own && game_build::own_has_trigger != nullptr) (void)rt.override_function(game_build::current().has_trigger, game_build::own_has_trigger);
     at.cfg_max_frame_rate = find("?iMaxFrameRate@General@rglConfig@@2HA");
     at.d3d_app = find("?g_D3DApp@@3VCD3DApplication@@A");
     at.vt_pair_cache = find("??_7btHashedOverlappingPairCache@@6B@");
@@ -513,7 +538,7 @@ inline std::size_t install(Runtime& rt, const Find& find) {
         orig.*h.original = va != 0 ? rt.find(va) : nullptr;
         if (at.vt_pair_cache != 0 && orig.*h.original != nullptr) (void)rt.override_function(va, h.fn);
     }
-    return std::size(kHooks);
+    return on;
 }
 
 }  // namespace wse::recomp::game_native::opt

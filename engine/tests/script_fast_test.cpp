@@ -100,9 +100,9 @@ std::uint64_t ref_pdb_va(const sf::BuildRef& ref, const char* name) {
     return 0;
 }
 
-// Both build tables: a synthetic image (PDB publics and jump-table entries from the table) picks
+// The build tables: a synthetic image (PDB publics and jump-table entries from the table) picks
 // its build; a wrong entry or global matches none. Then, for each game folder given
-// (WSE_WARBAND_ROOT, WSE_WARBAND_ROOT_1158), the real exe and PDB must match a table.
+// (WSE_WARBAND_ROOT, WSE_WARBAND_ROOT_1158, WSE_WARBAND_ROOT_1159), the real exe and PDB must match a table.
 void test_builds() {
     constexpr std::uint64_t kBase = 0x140000000ULL;
     for (int b = 0; b < sf::kBuilds; ++b) {
@@ -110,9 +110,9 @@ void test_builds() {
         std::uint32_t bad_op = 0;
         auto entry = [&](std::uint64_t va) -> std::uint32_t {
             if (va < ref.jump_table || va >= ref.jump_table + 4ULL * 2738U) return 0;
-            const auto op = static_cast<std::uint32_t>((va - ref.jump_table) / 4U) + 30U;
+            const auto op = static_cast<std::uint32_t>((va - ref.jump_table) / 4U) + ref.first_opcode;
             for (const sf::Handled& h : sf::kHandled) {
-                if (h.opcode == op) return static_cast<std::uint32_t>((b == 0 ? h.handler_va : h.handler_va_1158) - kBase) + (op == bad_op ? 1U : 0U);
+                if (h.opcode == op) return h.handler(b) == 0 ? 0U : static_cast<std::uint32_t>(h.handler(b) - kBase) + (op == bad_op ? 1U : 0U);
             }
             return 0;
         };
@@ -121,13 +121,18 @@ void test_builds() {
         const bool ok = fp.matches_build(pdb, kBase, entry) && fp.layout.game == ref.layout.game &&
                         fp.layout.agent_size == ref.layout.agent_size && fp.layout.identity_rows == ref.layout.identity_rows &&
                         fp.build_name != nullptr && std::string(fp.build_name) == ref.name;
-        bad_op = 2123;
+        bad_op = 2281;
         sf::ScriptFastPath fp2;
         const bool bad_entry = !fp2.matches_build(pdb, kBase, entry) && fp2.build_name == nullptr;
         // A trial operation with another entry leaves only itself out (its flag, not the build).
         bad_op = 1541;
         sf::ScriptFastPath fp3;
         const bool trial_entry = fp3.matches_build(pdb, kBase, entry) && fp3.is_off_for_test(1541) && !fp3.is_off_for_test(2171);
+        // The operations 1.1.5.9 made fast itself run as the game's own.
+        int left = 0;
+        for (const sf::Handled& h : sf::kHandled) left += fp.is_off_for_test(h.opcode) ? 1 : 0;
+        expect(left == (b == 2 ? 45 : 0) && fp.is_off_for_test(2133) == (b == 2) && !fp.is_off_for_test(2281),
+               "script fast: the operations a build made fast itself are left to it");
         expect(trial_entry, "script fast: a trial operation's wrong entry turns off that operation alone");
         bad_op = 0;
         auto pdb_off = [&](const char* name) { return std::string(name) == "?g_game@@3PEAVmbGame@@EA" ? 0 : ref_pdb_va(ref, name); };
@@ -137,13 +142,14 @@ void test_builds() {
                       ref.name);
         expect(ok && bad_entry && bad_global, what);
     }
-    expect(sf::build_ref(0).layout.agent_size == 0x9620U && sf::build_ref(1).layout.agent_size == 0x9640U,
-           "script fast: mbAgent is 0x9620 bytes in 1.1.5.6, 0x9640 in 1.1.5.8");
+    expect(sf::build_ref(0).layout.agent_size == 0x9620U && sf::build_ref(1).layout.agent_size == 0x9640U &&
+               sf::build_ref(2).layout.agent_size == 0x9640U,
+           "script fast: mbAgent is 0x9620 bytes in 1.1.5.6, 0x9640 since 1.1.5.8");
     expect(sf::agent_size_for_mission_va(0x140620078ULL) == 0x9620U &&
                sf::agent_size_for_mission_va(0x1406381A8ULL) == 0x9640U && sf::agent_size_for_mission_va(0x140000000ULL) == 0U,
            "script fast: g_mission's address gives the build's mbAgent size, 0 when unknown (issue 17)");
 
-    for (const char* env : {"WSE_WARBAND_ROOT", "WSE_WARBAND_ROOT_1158"}) {
+    for (const char* env : {"WSE_WARBAND_ROOT", "WSE_WARBAND_ROOT_1158", "WSE_WARBAND_ROOT_1159"}) {
         const char* root = std::getenv(env);
         if (root == nullptr) {
             std::printf("SKIP  script fast: %s not set (real exe build check)\n", env);
