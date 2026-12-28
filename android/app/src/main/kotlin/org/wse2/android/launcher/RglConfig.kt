@@ -662,6 +662,15 @@ internal object RglConfigStore {
         false
     }
 
+    /** The frame-rate limit in WSE2's active file (0 = none); null when it is not there. */
+    fun activeFrameRateLimit(filesDir: File): Int? = try {
+        configFile(filesDir).takeIf { it.isFile }
+            ?.let { RglIni.parse(it.readText(Charsets.UTF_8)).get("General", "iMaxFrameRate") }
+            ?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+    } catch (_: Throwable) {
+        null
+    }
+
     // Which module the active `rgl_config.ini` belongs to (`profiles/.active_rgl_owner`).
     private fun activeOwnerFile(filesDir: File): File =
         File(UserStorage.profilesRoot(filesDir), ".active_rgl_owner")

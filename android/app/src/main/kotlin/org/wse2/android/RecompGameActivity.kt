@@ -153,6 +153,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var pictureSharpen = true
     private var pictureFxaa = false
     private var pictureTargetFps = 60
+    private var savedFrameRateLimit = 60  // WSE2's own, until the running game tells it
 
     // 30-second battery drain telemetry sampler for sustained phone benchmarks.
     private val telemetryHandler = Handler(Looper.getMainLooper())
@@ -162,6 +163,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         override fun run() {
             if (isFinishing || isDestroyed || R4Native.loadError != null) return
             sampleBatteryTelemetry()
+            // The limit may have changed in the game's own options.
+            applyDisplayFrameRateIfOptedIn(null)
             telemetryHandler.postDelayed(this, 30_000L)
         }
     }
@@ -234,6 +237,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         loadPrefs()
         GameKeepAliveService.start(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        savedFrameRateLimit = RglConfigStore.activeFrameRateLimit(filesDir) ?: 60
         applyDisplayFrameRateIfOptedIn(null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
@@ -669,12 +673,34 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
-    // Opt-in display refresh-rate lock for A/B testing (`<work>/r4/lock_refresh.on`, OFF by default
-    // so 120 Hz fine pacing during 45-55 fps battles stays untouched unless explicitly enabled).
+    // Some phones (OnePlus) keep an app at 60 Hz until it asks for more, so a limit above 60 FPS was
+    // never reached. Up to 60 the choice stays with the phone, which saves battery.
+    @Suppress("DEPRECATION")
+    private fun askForScreenRate() {
+        val now = if (R4Native.loadError == null) R4Native.nativeGetFrameRateLimit() else -1
+        val limit = if (now >= 0) now else savedFrameRateLimit
+        val d: Display = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay)
+            ?: return
+        val cur = d.mode
+        val rates = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .associate { it.modeId to it.refreshRate }
+        val wanted = screenModeForLimit(limit, rates)
+        val attrs = window.attributes
+        if (attrs.preferredDisplayModeId != wanted) {
+            attrs.preferredDisplayModeId = wanted
+            window.attributes = attrs
+        }
+    }
+
+    // Opt-in display refresh-rate lock for A/B testing (`<work>/r4/lock_refresh.on`, OFF by default).
     @Suppress("DEPRECATION")
     private fun applyDisplayFrameRateIfOptedIn(surface: Surface?) {
         val workDir = intent.getStringExtra(EXTRA_WORK_DIR).orEmpty()
-        if (workDir.isEmpty() || !File(workDir, "r4/lock_refresh.on").isFile) return
+        if (workDir.isEmpty() || !File(workDir, "r4/lock_refresh.on").isFile) {
+            askForScreenRate()
+            return
+        }
         val targetHz = pictureTargetFps.coerceIn(30, 120).toFloat()
         val d: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display

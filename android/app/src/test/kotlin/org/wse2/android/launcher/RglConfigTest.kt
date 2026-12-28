@@ -459,6 +459,22 @@ class RglConfigTest {
     }
 
     @Test
+    fun theSavedFrameRateLimitIsReadBack() {
+        val dir = kotlin.io.path.createTempDirectory("limit").toFile()
+        try {
+            assertNull("no file yet", RglConfigStore.activeFrameRateLimit(dir))
+            val file = RglConfigStore.configFile(dir)
+            file.parentFile?.mkdirs()
+            file.writeText("[General]\r\niMaxFrameRate=60\r\n")
+            assertEquals(60, RglConfigStore.activeFrameRateLimit(dir))
+            assertTrue(RglConfigStore.saveActiveFrameRateLimit(dir, 90))
+            assertEquals(90, RglConfigStore.activeFrameRateLimit(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun reportStartTimeIsReadBack() {
         assertEquals(1700000000123L, RunDiagnostics.startedMs("app version: 1\nrun: now, module Native, started_ms=1700000000123\nx\n"))
         assertNull(RunDiagnostics.startedMs("app version: 1\n"))
