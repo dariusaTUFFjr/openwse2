@@ -1367,6 +1367,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 onKeyPulse = { dik, vk, ctrl, alt ->
                     pulseKey(dik, vk, ctrl, alt)
                 },
+                // Back closed the phone's keyboard: one that a text box opened goes away whole, so the
+                // next tap on the box opens it again. One the player opened keeps its row of keys.
+                onSystemKeyboardClosed = {
+                    if (keyboardOpenedByGame) keyboardOverlay?.dismiss()
+                },
                 onDismissed = {
                     keyboardOverlay = null
                     keyboardOpenedByGame = false

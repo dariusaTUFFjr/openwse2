@@ -882,6 +882,7 @@ internal class InGameKeyboardOverlay(
     private val parent: FrameLayout,
     private val onText: (String) -> Unit,
     private val onKeyPulse: (dik: Int, vk: Int, ctrl: Boolean, alt: Boolean) -> Unit,
+    private val onSystemKeyboardClosed: () -> Unit,
     private val onDismissed: () -> Unit
 ) {
     private val s = InGameStyle(activity)
@@ -894,6 +895,10 @@ internal class InGameKeyboardOverlay(
     private var stickyAlt = false
     private var ignoreWatcher = false
     private var lastLiveText = ""
+    private var systemKeyboardShown = false
+    private val systemKeyboardClosed = Runnable {
+        if (rootView != null && activity.hasWindowFocus()) onSystemKeyboardClosed()
+    }
 
     val isShowing: Boolean get() = rootView != null
 
@@ -903,6 +908,7 @@ internal class InGameKeyboardOverlay(
         stickyCtrl = false
         stickyAlt = false
         lastLiveText = ""
+        systemKeyboardShown = false
 
         val overlay = FrameLayout(activity).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -1180,6 +1186,7 @@ internal class InGameKeyboardOverlay(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             overlay.setOnApplyWindowInsetsListener { _, insets ->
                 val imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                trackSystemKeyboard(imeBottom)
                 dockLp.bottomMargin = imeBottom
                 dock.layoutParams = dockLp
                 insets
@@ -1189,6 +1196,7 @@ internal class InGameKeyboardOverlay(
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 parent.getWindowVisibleDisplayFrame(rect)
                 val imeBottom = (parent.height - rect.bottom).coerceAtLeast(0)
+                trackSystemKeyboard(imeBottom)
                 if (dockLp.bottomMargin != imeBottom) {
                     dockLp.bottomMargin = imeBottom
                     dock.layoutParams = dockLp
@@ -1208,6 +1216,17 @@ internal class InGameKeyboardOverlay(
         input.post {
             val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    // The wait skips the moment in which the system swaps one keyboard for another.
+    private fun trackSystemKeyboard(height: Int) {
+        if (height > 0) {
+            systemKeyboardShown = true
+            handler.removeCallbacks(systemKeyboardClosed)
+        } else if (systemKeyboardShown) {
+            systemKeyboardShown = false
+            handler.postDelayed(systemKeyboardClosed, 250L)
         }
     }
 
