@@ -11839,6 +11839,90 @@ int run_recomp_suite(const char* fixture_path) {
             expect(!latched("map_look"), "map look: hiding its button turns it off");
         }
 
+        // Issue #28: no button leaves Ctrl, Shift or Alt down after its finger lifts, however long it stayed.
+        {
+            for (const int frames : {0, 1, 6}) {
+                RecompInputHub hub;
+                hub.set_screen_size(1920, 1080);
+                hub.update_config([](TouchControlConfig& c) {
+                    c.show_touch_controls = true;
+                    c.trade_ctrl_mode = 0U;
+                    c.aim_hold = false;
+                });
+                hub.set_cheats_enabled(true, true);
+                std::uint8_t keys[256]{};
+                const auto run = [&](int n) {
+                    for (int i = 0; i < n; ++i) {
+                        hub.tick_frame();
+                        hub.fill_dinput_keyboard_state(keys, sizeof(keys));
+                    }
+                };
+                const auto touch = [&hub](std::string_view id, int action) {
+                    for (const auto& b : hub.visible_buttons_snapshot()) {
+                        if (b.id == id) hub.on_touch_event(3, action, b.nx * 1920.0F, b.ny * 1080.0F);
+                    }
+                };
+                const auto tap = [&](std::string_view id) {
+                    touch(id, 0);
+                    run(frames);
+                    touch(id, 1);
+                    run(12);
+                };
+                const auto scene = [&hub](TouchScene s) {
+                    hub.on_show_cursor(s != TouchScene::battle);
+                    hub.set_inferred_scene(s);
+                };
+                const auto held = [&keys] {
+                    return keys[dik::kLCtrl] != 0U || keys[dik::kLShift] != 0U || keys[dik::kLAlt] != 0U;
+                };
+                const auto check = [&](TouchScene s, std::string_view id, bool toggle) {
+                    scene(s);
+                    if (toggle) {
+                        tap(id);
+                        expect(held(), ("issue 28: " + std::string(id) + " is on after one tap").c_str());
+                    }
+                    tap(id);
+                    expect(!held(), ("issue 28: " + std::string(id) + " leaves no key down").c_str());
+                };
+                check(TouchScene::trade, "trade_ctrl", true);
+                check(TouchScene::party, "party_stack", true);
+                check(TouchScene::party, "party_ten", true);
+                check(TouchScene::campaign_map, "cheat_teleport", true);
+                check(TouchScene::battle, "zoom", true);
+                check(TouchScene::trade, "cheat_gold", false);
+                check(TouchScene::battle, "cheat_heal_horse", false);
+                check(TouchScene::battle, "cheat_ko_all", false);
+
+                // A button that is on and then goes away lets go, and is off when it comes back.
+                scene(TouchScene::trade);
+                tap("trade_ctrl");
+                hub.update_config([](TouchControlConfig& c) { c.show_touch_controls = false; });
+                run(12);
+                expect(!held(), "issue 28: hiding the touch controls lets Ctrl go");
+                hub.update_config([](TouchControlConfig& c) { c.show_touch_controls = true; });
+                tap("trade_ctrl");
+                expect(held(), "issue 28: the button works again when it is back");
+                hub.import_layout_json(R"({"version":2,"buttons":{"trade_ctrl":[0.9,0.5,0.1,0]}})");
+                run(12);
+                expect(!held(), "issue 28: a layout without the button lets Ctrl go");
+                hub.reset_layout_to_defaults();
+                hub.update_config([](TouchControlConfig& c) { c.trade_ctrl_mode = 1U; });
+                touch("trade_ctrl", 0);
+                run(2);
+                expect(held(), "issue 28: a hold button holds Ctrl");
+                hub.set_edit_mode(true);
+                hub.set_edit_mode(false);
+                run(12);
+                expect(!held(), "issue 28: editing the layout lets a held button go");
+                touch("trade_ctrl", 0);
+                run(2);
+                hub.update_config([](TouchControlConfig& c) { c.trade_ctrl_mode = 0U; });
+                touch("trade_ctrl", 1);
+                run(12);
+                expect(!held(), "issue 28: changing the button's mode under a finger lets Ctrl go");
+            }
+        }
+
         // Issue #23: built-in button and wheel names in the app's language; the layout keeps English.
         {
             RecompInputHub hub;

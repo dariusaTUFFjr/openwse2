@@ -747,6 +747,7 @@ public:
                     b.dik_code != dik::kLShift && b.dik_code != dik::kLAlt) {
                     b.latched = false;
                 }
+                if (b.action == OverlayActionKind::zoom_hold) b.latched = false;  // `zoom_active_` ended above
             }
             radial_mode_ = RadialMode::none;
             radial_pointer_ = -1;
@@ -800,6 +801,16 @@ public:
         edit_drag_pointer_ = -1;
         edit_selected_btn_ = static_cast<std::size_t>(-1);
         if (enabled) {
+            // The fingers are forgotten below, so what they hold goes up here.
+            for (auto& b : buttons_) {
+                if (!b.pressed) continue;
+                b.pressed = false;
+                activate_button_up_locked(b);
+            }
+            radial_mode_ = RadialMode::none;
+            radial_pointer_ = -1;
+            radial_open_ = false;
+            radial_selected_ = -1;
             touches_.clear();
             stick_pointer_ = -1;
             stick_lost_ = false;
@@ -821,6 +832,7 @@ public:
         init_default_buttons();
         for (auto& b : buttons_) {
             if (b.action == OverlayActionKind::map_look_toggle) b.latched = map_look_mode_;
+            if (b.action == OverlayActionKind::zoom_hold) b.latched = zoom_active_;
         }
         cfg_.theme = TouchThemeColors{};
         last_layout_json_.clear();
@@ -2258,6 +2270,7 @@ public:
                 relative_cursor_read_ = false;
             }
 
+            drop_hidden_latches_locked();
             tick_late_releases_locked();
             // Pulse release for discrete UI & cheat chord actions, once the game has read the key.
             if (pulse_release_dik_ != 0U && keys_read_[pulse_release_dik_] == 0U && ++pulse_wait_frames_ < kUnreadFrames) {
@@ -3670,14 +3683,36 @@ private:
         recompute_modifiers_locked();
     }
 
+    // A button that is on but no longer shown (the touch controls went off, a controller took over, the
+    // layout or the game hid it) could not be turned off, so it lets go.
+    void drop_hidden_latches_locked() {
+        const bool shown = cfg_.show_touch_controls && input_mode_ == ActiveInputMode::touch;
+        bool changed = false;
+        for (auto& b : buttons_) {
+            if (!b.latched || (shown && is_button_visible_locked(b))) continue;
+            if (b.action == OverlayActionKind::key_toggle) {
+                if (!is_left_modifier(b.dik_code)) set_key_locked(b.dik_code, false);
+            } else if (b.action == OverlayActionKind::zoom_hold) {
+                if (!pad_zoom_) zoom_active_ = false;
+            } else {
+                continue;
+            }
+            b.latched = false;
+            changed = true;
+        }
+        if (changed) recompute_modifiers_locked();
+    }
+
     // `wait`: one that goes up stays until the game has read it and the keys pressed with it.
     void recompute_modifiers_locked(bool wait = true) {
         bool ctrl = phys_ctrl_ || pulse_release_ctrl_ || pad_ctrl_;
         bool shift = phys_shift_ || pulse_release_shift_ || pad_shift_ || zoom_active_;
         bool alt = phys_alt_ || pulse_release_alt_ || pad_alt_;
         for (const auto& b : buttons_) {
-            // A toggle counts by its latch alone: the tap that turns it off is still on the button (issue 28).
-            if (b.pressed && b.action != OverlayActionKind::key_toggle) {
+            // Only a hold button counts by the finger on it. The others keep their own state (latch, pulse,
+            // zoom), which can end while the finger is still there, and nothing looks again when it lifts:
+            // the tap that turned Ctrl off left it held (issue 28).
+            if (b.pressed && b.action == OverlayActionKind::key_hold) {
                 if (b.need_ctrl || b.dik_code == dik::kLCtrl) ctrl = true;
                 if (b.need_shift || b.dik_code == dik::kLShift) shift = true;
                 if (b.need_alt || b.dik_code == dik::kLAlt) alt = true;
@@ -4146,19 +4181,18 @@ private:
     }
 
     void sync_trade_ctrl_mode_locked() {
-        bool cleared_latch = false;
+        bool changed = false;
         for (auto& b : buttons_) {
             if (b.id == "trade_ctrl") {
-                b.action = (cfg_.trade_ctrl_mode == 1U) ? OverlayActionKind::key_hold
-                                                        : OverlayActionKind::key_toggle;
-                if (cfg_.trade_ctrl_mode != 0U && b.latched) {
-                    b.latched = false;
-                    cleared_latch = true;
-                }
+                const OverlayActionKind action = (cfg_.trade_ctrl_mode == 1U) ? OverlayActionKind::key_hold
+                                                                              : OverlayActionKind::key_toggle;
+                changed = b.action != action || (cfg_.trade_ctrl_mode != 0U && b.latched);
+                b.action = action;
+                if (cfg_.trade_ctrl_mode != 0U) b.latched = false;
                 break;
             }
         }
-        if (cleared_latch) {
+        if (changed) {
             recompute_modifiers_locked();
         }
     }
