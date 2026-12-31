@@ -11821,6 +11821,12 @@ int run_recomp_suite(const char* fixture_path) {
             hub.update_config([](TouchControlConfig& c) { c.show_touch_controls = true; c.trade_ctrl_mode = 0U; });
             hub.on_show_cursor(true);
             hub.set_inferred_scene(TouchScene::trade);
+            expect(tap("trade_ctrl") && ctrl(), "Ctrl button: the first tap holds Ctrl");
+            expect(tap("trade_ctrl") && !ctrl(), "Ctrl button: the second tap lets it go (issue 28)");
+            hub.set_inferred_scene(TouchScene::party);
+            expect(tap("party_stack") && ctrl(), "Stack button: the first tap holds Ctrl");
+            expect(tap("party_stack") && !ctrl(), "Stack button: the second tap lets it go (issue 28)");
+            hub.set_inferred_scene(TouchScene::trade);
             expect(tap("trade_ctrl") && ctrl(), "reset: the Ctrl button stays down");
             hub.reset_layout_to_defaults();
             expect(!ctrl(), "reset: Ctrl goes up with the old layout");

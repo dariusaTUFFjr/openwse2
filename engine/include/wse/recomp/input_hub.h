@@ -3676,7 +3676,8 @@ private:
         bool shift = phys_shift_ || pulse_release_shift_ || pad_shift_ || zoom_active_;
         bool alt = phys_alt_ || pulse_release_alt_ || pad_alt_;
         for (const auto& b : buttons_) {
-            if (b.pressed) {
+            // A toggle counts by its latch alone: the tap that turns it off is still on the button (issue 28).
+            if (b.pressed && b.action != OverlayActionKind::key_toggle) {
                 if (b.need_ctrl || b.dik_code == dik::kLCtrl) ctrl = true;
                 if (b.need_shift || b.dik_code == dik::kLShift) shift = true;
                 if (b.need_alt || b.dik_code == dik::kLAlt) alt = true;

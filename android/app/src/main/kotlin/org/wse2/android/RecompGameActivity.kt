@@ -673,7 +673,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
-    // Some phones (OnePlus) keep an app at 60 Hz until it asks for more, so a limit above 60 FPS was
+    // Some phones (OPPO) keep an app at 60 Hz until it asks for more, so a limit above 60 FPS was
     // never reached. Up to 60 the choice stays with the phone, which saves battery.
     @Suppress("DEPRECATION")
     private fun askForScreenRate() {
